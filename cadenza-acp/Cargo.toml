@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 description = "A terminal client for Agent Client Protocol agents that reports its status over OSC 7501"
+license = "MIT"
 publish = false
 
 [dependencies]
