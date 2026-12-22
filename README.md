@@ -1,8 +1,12 @@
 # Cadenza
 
-`cadenza-acp` este un client de terminal pentru agenți ACP. Îi spune terminalului ce face agentul
-prin [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status),
-revizia 0.4. [Specificația produsului](SPEC.md)
+**Un singur terminal pentru orice agent ACP, cu aceleași taste și aceleași instrumente.**
+
+`cadenza-acp` este un client de terminal pentru agenți
+[ACP v1](https://agentclientprotocol.com/protocol/v1/initialization). Îi spune
+terminalului ce face agentul prin
+[OSC 7501](https://www.superlogical.com/rex/docs/build/program-status), revizia
+0.4. [Ce am verificat, cu ce agenți și de ce un client propriu](EVALUARE.md)
 
 ```sh
 cargo run                          # alegi dintre agenții instalați
@@ -47,7 +51,11 @@ clientului, se scrie cu două bare: `//model` ajunge la agent ca `/model`.
 
 `/resume` cere agentului celelalte sesiuni din folderul curent și refolosește
 `session/load`. Istoricul primit se afișează, dar nu schimbă starea. Dacă
-sesiunea nu se deschide, clientul arată motivul și nu creează alta în loc.
+sesiunea nu se deschide, clientul arată motivul și nu creează alta în loc. Un
+agent care nu poate încărca sesiuni nu primește cererea deloc.
+
+O sesiune părăsită nu mai apare în cea nouă. Ce mai spune agentul în ea, sau
+subagenții ei, nu se afișează, iar cererile întârziate se anulează.
 
 ## Agenții tăi
 
@@ -89,13 +97,14 @@ trimit exact cum sunt scrise, fără înlocuirea variabilelor. Lista se citește
 primește la fiecare sesiune nouă sau reluată. Conversația începe cu numele
 serverelor date agentului.
 
-Browserul a mers cu Devin și Vibe, iar un instrument de test și cu Grok. Muse
+Browserul a mers cu Devin, Vibe și OpenCode, iar un instrument de test și cu Grok. Muse
 Code 1.5.1 nu folosește serverele primite de la un client, deși numele lor
 apar în conversație.
 
 Agentul hotărăște când cere permisiune. Grok preia modul automat din
 `~/.claude/settings.json`, dacă acolo `defaultMode` este `auto`, și atunci
-poate folosi un instrument fără să întrebe.
+poate folosi un instrument fără să întrebe. OpenCode nu întreabă implicit
+pentru instrumentele MCP: [regula care îl face să întrebe](EVALUARE.md#opencode-267-22-decembrie).
 
 ## Aspect
 
@@ -114,7 +123,8 @@ fișiere rămân text.
 | Cu linkuri OSC 8 | cum cere terminalul, de obicei Cmd+click |
 | Terminal-ul Apple | [Cmd+dublu-clic](https://support.apple.com/guide/terminal/trmlshtcts/mac) pe adresa scrisă după fiecare link. Încă neverificat cu clientul. |
 
-O cerere de permisiune arată comanda întreagă sau modificarea din fișier.
+O cerere de permisiune arată comanda întreagă sau fiecare modificare, sub calea
+completă a fișierului.
 
 ## OSC 7501
 
@@ -136,7 +146,8 @@ nu primește răspuns, nu trimite nicio stare.
 Fiecare subagent anunțat prin [`subagent_update`](https://agentclientprotocol.com/protocol/v1/subagents)
 are înregistrarea lui, `agent-1`, iar cei porniți de el stau dedesubt,
 `agent-1/agent-2`. Când un subagent așteaptă o permisiune, el este `blocked`,
-iar sesiunea rămâne `working`.
+iar sesiunea rămâne `working`. Esc oprește tura, dar cererea unui subagent
+rămâne până îi răspunzi sau până când agentul anunță că l-a oprit și pe el.
 
 Între două cereri una după alta clientul trimite `working`. Altfel, două
 cereri cu același text ar părea terminalului una singură.
@@ -144,7 +155,19 @@ cereri cu același text ar părea terminalului una singură.
 Dacă agentul continuă de la sine după sfârșitul turei, sesiunea rămâne
 `done`: ACP v1 nu anunță când se termină o astfel de lucrare.
 
-## Cod
+## Cum este construit
+
+```text
+Om ── terminal ── Cadenza ── ACP v1 / stdio ── agent ── model și instrumente
+         ▲           │                           └── servere MCP din lista ta
+         └ OSC 7501 ─┘
+```
+
+Agentul păstrează autentificarea, execuția instrumentelor și istoricul. Clientul
+nu execută instrumente și nu salvează nimic: ID-ul sesiunii apare la ieșire, iar
+lista sesiunilor vine de la agent. Fiecare client pornește un singur proces de
+agent și la ieșire oprește numai ce a pornit. Comanda agentului și lista de
+servere vin numai de la tine, niciodată din proiectul deschis.
 
 Patru pachete, fiecare construit numai pe cele de deasupra lui:
 

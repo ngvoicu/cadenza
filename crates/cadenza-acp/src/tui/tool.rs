@@ -1,5 +1,6 @@
 //! A tool call as it is shown: what it does, and what came of it.
 
+use std::path::Path;
 use std::time::Duration;
 
 use cadenza_core::text;
@@ -51,7 +52,10 @@ pub fn lines(call: &ToolCall, expanded: bool) -> Vec<Line<'static>> {
                 }
                 last(output(&written), expanded)
             }
-            ToolContent::Diff { old, new } => first(changes(old, new), expanded),
+            // Its title need not say which file it is, nor which of two of the same name.
+            ToolContent::Diff { path, old, new } => {
+                std::iter::once(file(path)).chain(first(changes(old, new), expanded)).collect()
+            }
         };
         if !part.is_empty() {
             lines.push(Line::default());
@@ -72,6 +76,19 @@ pub fn asked(call: &ToolCall, expanded: bool) -> Vec<Line<'static>> {
         lines.extend(given.map(|given| text::cut(&text::line(&given), MAX_BYTES).fg(theme::MUTED).into()));
     }
     lines
+}
+
+/// The same in short: its title, and every file that it changes.
+pub fn asked_in_short(call: &ToolCall) -> Vec<Line<'static>> {
+    let changed = call.content.iter().filter_map(|content| match content {
+        ToolContent::Diff { path, .. } => Some(file(path)),
+        ToolContent::Text(_) => None,
+    });
+    std::iter::once(heading(call)).chain(changed).collect()
+}
+
+fn file(path: &Path) -> Line<'static> {
+    text::line(&path.display().to_string()).fg(theme::ACCENT).into()
 }
 
 /// Its title, in which the files it touches stand out.
@@ -157,6 +174,10 @@ mod tests {
         ToolCall { title: title.to_owned(), ..ToolCall::unknown("1".into()) }
     }
 
+    fn diff(path: &str, old: &str, new: &str) -> ToolContent {
+        ToolContent::Diff { path: path.into(), old: old.to_owned(), new: new.to_owned() }
+    }
+
     fn written(text: &str) -> Vec<ToolContent> {
         vec![ToolContent::Text(text.to_owned())]
     }
@@ -225,12 +246,35 @@ mod tests {
     fn a_change_is_shown_with_the_lines_around_it() {
         let old = (1..=20).map(|n| format!("{n}\n")).collect::<String>();
         let new = old.replace("\n5\n", "\nfive\n").replace("\n15\n", "\n");
-        let changed = ToolCall { content: vec![ToolContent::Diff { old: old.clone(), new }], ..call("Edit a") };
-        let expected =
-            ["Edit a", "", "  3", "  4", "- 5", "+ five", "  6", "  7", "  …", "  13", "  14", "- 15", "  16", "  17"];
+        let changed = ToolCall { content: vec![diff("/work/a", &old, &new)], ..call("Edit a") };
+        let expected = [
+            "Edit a", "", "/work/a", "  3", "  4", "- 5", "+ five", "  6", "  7", "  …", "  13", "  14", "- 15",
+            "  16", "  17",
+        ];
         assert_eq!(shown(&changed, false), expected);
-        let made = ToolCall { content: vec![ToolContent::Diff { old: String::new(), new: old }], ..call("Write a") };
-        assert_eq!(shown(&made, false).len(), 2 + DIFF_LINES);
+        let made = ToolCall { content: vec![diff("/work/a", "", &old)], ..call("Write a") };
+        assert_eq!(shown(&made, false).len(), 3 + DIFF_LINES);
         assert_eq!(shown(&made, false).last().map(String::as_str), Some("+ 20"));
+    }
+
+    #[test]
+    fn a_change_names_its_file_whatever_the_title_says() {
+        let content = vec![diff("/work/a/mod.rs", "1\n", "2\n"), diff("/work/b/mod.rs", "1\n", "2\n")];
+        let places = vec!["/work/a/mod.rs".into(), "/work/b/mod.rs".into()];
+        let both = ToolCall { content, places, ..call("Edit file") };
+        let expected = ["Edit file", "", "/work/a/mod.rs", "- 1", "+ 2", "", "/work/b/mod.rs", "- 1", "+ 2"];
+        for expanded in [false, true] {
+            assert_eq!(shown(&both, expanded), expected);
+            let asked = asked(&both, expanded);
+            assert_eq!(asked.iter().map(|line| line.to_string().trim_end().to_owned()).collect::<Vec<_>>(), expected);
+        }
+        // However narrow the terminal, all of it is there to be read.
+        let path = format!("/work/{}/mod.rs", "a-long-name/".repeat(9));
+        let far = ToolCall { content: vec![diff(&path, "1\n", "2\n")], ..call("Edit file") };
+        let rows = asked(&far, false).into_iter().flat_map(|line| crate::tui::layout::wrap(&line.into(), 30));
+        assert!(rows.map(|row| row.text().trim_end().to_owned()).collect::<String>().contains(&path));
+        // There is nothing to show of one that is made empty, but that it is.
+        let empty = ToolCall { content: vec![diff("/work/new\u{1b}[2J", "", "")], ..call("Write file") };
+        assert_eq!(shown(&empty, false), ["Write file", "", "/work/new[2J"]);
     }
 }

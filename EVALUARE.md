@@ -1,10 +1,12 @@
 # Cadenza · Evaluarea clienților și agenților ACP
 
-20 decembrie 2026, actualizat pe 22 decembrie · macOS arm64 · [Specificația produsului](SPEC.md)
+20 decembrie 2026, actualizat pe 22 decembrie · macOS arm64 · [Folosire și cod](README.md)
 
 **Verdict.** Am ales un client propriu în Rust, [`cadenza-acp`](README.md).
-Același client duce fluxul complet cu doi agenți, Devin și Vibe: ture,
-permisiuni, același browser, oprire și reluare.
+Același client duce fluxul complet cu trei agenți, Devin, Vibe și OpenCode:
+ture, permisiuni, același browser, oprire și reluare. La OpenCode, permisiunile
+pentru instrumentele MCP trebuie [cerute din configurația lui](#opencode-267-22-decembrie),
+iar subagenții nu apar separat.
 Măsurătorile din 20 decembrie, făcute înaintea alegerii, rămân ca reper.
 
 ## 1. Ce putem refolosi
@@ -22,9 +24,12 @@ reluare cu `mcpServers: []`. În Toad, `toad/acp/agent.py` la liniile 748–751
 servere MCP proprii. Cerința noastră este să adăugăm un server **pentru
 rularea curentă**, fără să modificăm setările personale.
 
-**Nu am adaptat acp-tui.** Serverele MCP ale utilizatorului ar fi cerut o
-copie divergentă.
-[Motivele complete](SPEC.md#de-ce-un-client-propriu) sunt în specificație.
+**Nu am adaptat acp-tui.** Decizia este din 22 decembrie, după codul versiunii
+0.13.0. Lista `mcpServers: []` este fixată acolo la creare, încărcare și
+reluare, deci serverele utilizatorului nu ar ajunge la agent. În documentație
+nu am găsit puncte de extensie, iar proiectul are circa 61.000 de linii și un
+singur autor. O copie divergentă ar fi costat mai mult decât un client mic. OSC
+7501 nu a fost motivul, fiindcă se putea adăuga și acolo.
 
 **acpx rămâne de evaluat** pentru o integrare fără interfață, separat de
 clientul interactiv. Nu am testat în această probă modul partajat al acpx.
@@ -148,8 +153,8 @@ socketurile locale interzise.
 | `session/load` cu ID-ul anterior și configurația MCP retransmisă | `-32016 Session not found` | Reușit. Serverul a primit din nou `tools/list` |
 
 La Devin am reprodus lipsa sesiunii goale și fără MCP. O
-conversație care conține o tură se reia, după cum arată probele de mai jos. La OpenCode nu am
-verificat încă fidelitatea istoricului. Serverul de test a declarat un singur
+conversație care conține o tură se reia, după cum arată probele de mai jos, și
+la OpenCode. Serverul de test a declarat un singur
 instrument inert. Descoperirea lui și executarea unui instrument cu
 autorizația corectă sunt verificări separate.
 
@@ -178,8 +183,8 @@ l-a inițializat, iar Muse nu l-a pornit. La primul prompt, Muse a spus că nu
 are instrumentul, și când l-am dat prin opțiunea lui `--config`. Un server dat
 prin adresă web nu a fost contactat la deschiderea sesiunii.
 
-Apoi `cadenza-acp` a dat lui Devin și lui Vibe serverul de browser
-`@playwright/mcp` 0.0.88, din `~/.config/cadenza/mcp.json`. Amândoi au deschis
+Apoi `cadenza-acp` a dat lui Devin, lui Vibe și lui OpenCode serverul de browser
+`@playwright/mcp` 0.0.88, din `cadenza/mcp.json`. Toți trei au deschis
 o pagină locală, au apăsat butonul și au spus cuvântul apărut. Serverul
 paginii a înregistrat clicul de fiecare dată.
 
@@ -187,23 +192,24 @@ paginii a înregistrat clicul de fiecare dată.
 
 Un server MCP de test a dat un cuvânt aleatoriu și a notat fiecare apel.
 Rezultatele de mai jos vin din notele lui, nu din ce a spus agentul. Am rulat
-Devin 3000.18.2 cu SWE-2.1, Vibe 3.2.7 și Grok 2.0.25, prin `cadenza-acp`.
+Devin 3000.18.2 cu SWE-2.1, Vibe 3.2.7, Grok 2.0.25 și OpenCode 2.6.7, prin
+`cadenza-acp`.
 
-| Probă | Devin | Vibe | Grok |
-|---|---|---|---|
-| Ieșire după tură, proces nou, `--resume` | Cuvântul redat, un singur apel | Cuvântul redat, un singur apel | Cuvântul redat, un singur apel |
-| Reluare fără server în listă, apoi cerem instrumentul | Niciun apel. Agentul a primit `Server not found` | Niciun apel. Agentul spune că nu îl are | Niciun apel. Agentul a primit `Tool not found` |
-| Reluare cu serverul în listă, apoi cerem instrumentul | Al doilea apel, cuvânt nou | Al doilea apel, cuvânt nou | Al doilea apel, cuvânt nou |
-| Permisiune refuzată | Niciun apel | Niciun apel | Neverificat: nu a cerut permisiune |
-| Client închis cât se cerea permisiunea, apoi `/resume` | Niciun apel | Niciun apel | Neverificat: nu a cerut permisiune |
-| Client închis după efect, înaintea răspunsului, apoi `/resume` | Un singur apel | Un singur apel | Un singur apel |
-| Esc după efect, apoi o tură nouă | Un singur apel, sesiunea continuă | Un singur apel, sesiunea continuă | Un singur apel, sesiunea continuă |
-| `--resume` cu un ID inexistent | Eroare cu motivul, nicio sesiune în loc | Eroare cu motivul, nicio sesiune în loc | Eroare cu motivul, nicio sesiune în loc |
+| Probă | Devin | Vibe | Grok | OpenCode |
+|---|---|---|---|---|
+| Ieșire după tură, proces nou, `--resume` | Cuvântul redat, un singur apel | Cuvântul redat, un singur apel | Cuvântul redat, un singur apel | Cuvântul redat, un singur apel |
+| Reluare fără server în listă, apoi cerem instrumentul | Niciun apel. Agentul a primit `Server not found` | Niciun apel. Agentul spune că nu îl are | Niciun apel. Agentul a primit `Tool not found` | Niciun apel. Agentul spune că nu îl are |
+| Reluare cu serverul în listă, apoi cerem instrumentul | Al doilea apel, cuvânt nou | Al doilea apel, cuvânt nou | Al doilea apel, cuvânt nou | Al doilea apel, cuvânt nou |
+| Permisiune refuzată | Niciun apel | Niciun apel | Neverificat: nu a cerut permisiune | Niciun apel |
+| Client închis cât se cerea permisiunea, apoi `/resume` | Niciun apel | Niciun apel | Neverificat: nu a cerut permisiune | Niciun apel |
+| Client închis după efect, înaintea răspunsului, apoi `/resume` | Un singur apel | Un singur apel | Un singur apel | Un singur apel |
+| Esc după efect, apoi o tură nouă | Un singur apel, sesiunea continuă | Un singur apel, sesiunea continuă | Un singur apel, sesiunea continuă | Un singur apel, sesiunea continuă |
+| `--resume` cu un ID inexistent | Eroare cu motivul, nicio sesiune în loc | Eroare cu motivul, nicio sesiune în loc | Eroare cu motivul, nicio sesiune în loc | Eroare cu motivul, nicio sesiune în loc |
 
 La fiecare închidere s-au oprit clientul, agentul și, dacă pornise, serverul.
 Pentru întreruperi am închis clientul prin semnalul `SIGHUP`, pe care îl
 trimite un terminal la închidere. Tot fără nicio cerere, `/mode` a schimbat
-modul și înapoi: `Plan` la Devin și Grok, `Ask` la Vibe.
+modul și înapoi: `Plan` la Devin, Grok și OpenCode, `Ask` la Vibe.
 
 - După întreruperea cu efect, Devin a spus că apelul a fost anulat înainte de
   final. Efectul se produsese. Răspunsul agentului nu dovedește lipsa lui.
@@ -218,4 +224,41 @@ modul și înapoi: `Plan` la Devin și Grok, `Ask` la Vibe.
   `--permission-mode default` nu a schimbat asta, iar regulile dintr-un folder
   care nu este de încredere pentru Grok nu sunt citite.
 
-Reluarea unei sesiuni cu ture nu este încă verificată la Muse și OpenCode.
+Reluarea unei sesiuni cu ture nu este încă verificată la Muse.
+
+### OpenCode 2.6.7, 22 decembrie
+
+Am folosit programul din aplicația instalată, prin
+`cadenza-acp -- /Applications/OpenCode.app/Contents/Resources/opencode-cli acp`,
+cu profile separate și fără niciun cont. Modelul a fost DeepSeek V4.1 Flash
+1214 Free, verificat înaintea turelor. Costul afișat a rămas 0. Clientul este
+`fe415ca` cu corecțiile de permisiuni și sesiuni făcute după el.
+
+| Probă | Rezultat real |
+|---|---|
+| Două conversații, A în `Plan` și B în `Build`, în același director | ID-uri diferite. Fiecare își știe numai marcajul ei |
+| Trecere A → B → A → B, în același proces | Istoricul și modul fiecăreia, nimic din cealaltă |
+| A și B reluate simultan, în două procese | Istoricul și modul fiecăreia. Amândouă continuă, fără amestec |
+| Permisiune refuzată, apoi acordată o dată | Niciun apel, apoi un singur apel |
+| Editarea unui fișier, cu permisiune | Cererea arată calea completă și modificarea. După acord, fișierul s-a schimbat |
+| Instrument folosit de un subagent, cu permisiune | Cererea a venit după sfârșitul turei. După acord, un singur apel |
+| Pagina locală, prin browser | Un singur clic la pagină, cuvântul corect. Stările au alternat `working` și `blocked`, apoi `done` |
+| Alt model și înapoi, în aceeași sesiune | Modelul și nivelurile de efort sunt cele confirmate. Conversația continuă |
+| Oprire în repaus, în timpul unui instrument și cu browserul pornit | S-au oprit toate procesele, 11 în cazul browserului |
+
+Ciorna din timpul unei permisiuni și autentificarea expirată sunt verificate
+numai cu agentul simulat. Comportamentele de mai jos sunt ale lui OpenCode:
+
+- **Nu cere permisiune pentru instrumentele MCP** în configurația implicită. Cu
+  regula `"permission": {"vault_*": "ask"}` în `opencode.json`, unde `vault`
+  este numele serverului, le cere pe toate. Rezultatele despre permisiuni sunt
+  cu astfel de reguli, iar la editare cu `"edit": "ask"`.
+- **Serverele MCP sunt comune sesiunilor dintr-un proces.** O sesiune creată cu
+  lista goală a folosit serverul dat alteia, din același director. `cadenza-acp`
+  dă aceeași listă tuturor sesiunilor unui proces, iar un proces nou, fără
+  server în listă, nu l-a mai avut.
+- **Textul și cererile unui subagent vin sub ID-ul sesiunii principale**, marcate
+  numai în `_meta`, la `opencode/child-session`. Clientul nu citește acest câmp,
+  deci arată textul amestecat cu al agentului și nu anunță subagentul
+  terminalului. Din cod, Esc și sfârșitul turei anulează și o cerere deschisă a
+  subagentului. Nu am reprodus acest caz cu OpenCode.

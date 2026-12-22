@@ -10,6 +10,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Padding};
 
 use super::app::App;
+use super::conversation;
 use super::layout::{self, Row};
 use super::theme;
 
@@ -35,6 +36,8 @@ struct Prompt {
     rows: Vec<Row>,
     /// Which of them has to be seen.
     needed: usize,
+    /// What it is about has no room in it, and is to be read in the conversation.
+    is_in_short: bool,
 }
 
 impl Screen {
@@ -44,9 +47,10 @@ impl Screen {
         let draft = if has_query { 1 } else { app.draft.lines().len().min(MAX_DRAFT_LINES) };
         let menu = app.menu.as_ref().map(|open| menu(&open.menu, width)).unwrap_or_default();
         let (prompt, left_out) = lay_prompt(app, width, usize::from(area.height) / 2);
+        let to_read = if prompt.as_ref().is_some_and(|prompt| prompt.is_in_short) { area.height / 5 } else { 0 };
         let rows = |rows: usize| u16::try_from(rows).unwrap_or(u16::MAX);
         let [conversation, asked, input, choices, foot] = Layout::vertical([
-            Constraint::Fill(1),
+            Constraint::Min(to_read),
             Constraint::Max(prompt.as_ref().map_or(0, |prompt| rows(prompt.rows.len() + 2))),
             Constraint::Length(rows(draft + 2)),
             Constraint::Length(rows(menu.len())),
@@ -61,7 +65,7 @@ impl Screen {
 
     pub fn draw(self, app: &App, records: &Records, frame: &mut Frame) {
         layout::draw(frame, app.conversation.seen(self.conversation.height), self.conversation);
-        if let Some(Prompt { rows, needed }) = &self.prompt {
+        if let Some(Prompt { rows, needed, .. }) = &self.prompt {
             let block =
                 Block::new().padding(Padding::uniform(1)).style(Style::new().fg(theme::TEXT).bg(theme::PENDING_BG));
             let within = block.inner(self.asked);
@@ -159,13 +163,13 @@ fn lay_prompt(app: &mut App, width: u16, most: usize) -> (Option<Prompt>, Option
     let lay =
         |text: &str, style: Style| layout::wrap(&Line::from(text.to_owned()).style(style).into(), layout::inner(width));
     let mut rows: Vec<Row> = said.lines().flat_map(|line| lay(line, Style::new().bold())).collect();
-    let mut left_out = call;
+    let mut is_in_short = false;
     if let Some(at) = call {
         let asked = app.conversation.asked(app.engine.transcript(), at, width);
         if asked.len() > most {
-            rows.extend(asked.first().cloned());
+            rows.extend(conversation::asked_in_short(app.engine.transcript(), at, width));
             rows.extend(lay("all of it is above · pgup pgdn go through it", Style::new().fg(theme::MUTED)));
-            left_out = None;
+            is_in_short = true;
         } else {
             rows.extend_from_slice(asked);
         }
@@ -184,7 +188,7 @@ fn lay_prompt(app: &mut App, width: u16, most: usize) -> (Option<Prompt>, Option
     let keys = if has_keys { "↑↓ choose · enter confirm · tab to your text" } else { "tab to answer" };
     rows.extend(lay(keys, Style::new().fg(theme::MUTED)));
     let needed = current.unwrap_or(rows.len() - 1);
-    (Some(Prompt { rows, needed }), left_out)
+    (Some(Prompt { rows, needed, is_in_short }), call.filter(|_| !is_in_short))
 }
 
 /// What the agent is at, in the words the terminal is told too.

@@ -29,7 +29,12 @@ pub enum ToolStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolContent {
     Text(String),
-    Diff { old: String, new: String },
+    /// A file that is to be other than it was.
+    Diff {
+        path: PathBuf,
+        old: String,
+        new: String,
+    },
 }
 
 /// What the tool is given.

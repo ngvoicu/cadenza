@@ -47,6 +47,11 @@ impl Transcript {
         &self.entries
     }
 
+    /// The sessions that have said or done anything in it.
+    pub fn sessions(&self) -> impl Iterator<Item = &SessionId> {
+        self.entries.iter().filter_map(|entry| entry.session.as_ref())
+    }
+
     pub fn person(&mut self, said: &str) {
         self.push(Kind::Said(Speaker::Person, None), text::block(said));
     }

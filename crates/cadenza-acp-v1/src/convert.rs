@@ -169,7 +169,7 @@ fn contents(contents: Vec<ToolCallContent>) -> Vec<ToolContent> {
     let contents = contents.into_iter().filter_map(|it| match it {
         ToolCallContent::Content(it) => Some(ToolContent::Text(content(&it.content))),
         ToolCallContent::Diff(diff) => {
-            Some(ToolContent::Diff { old: diff.old_text.unwrap_or_default(), new: diff.new_text })
+            Some(ToolContent::Diff { path: diff.path, old: diff.old_text.unwrap_or_default(), new: diff.new_text })
         }
         _ => None,
     });
@@ -366,7 +366,7 @@ mod tests {
             is_read: false,
             content: vec![
                 ToolContent::Text("out".to_owned()),
-                ToolContent::Diff { old: String::new(), new: "new".to_owned() },
+                ToolContent::Diff { path: "/a".into(), old: String::new(), new: "new".to_owned() },
             ],
             places: vec!["/a".into()],
             input: Some(ToolInput { command: Some("ls".to_owned()), all }),

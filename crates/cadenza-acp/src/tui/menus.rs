@@ -38,6 +38,9 @@ pub enum Action {
 const NEW: &str = "new";
 const RESUME: &str = "resume";
 const QUIT: &str = "quit";
+const MODEL: &str = "model";
+const EFFORT: &str = "effort";
+const MODE: &str = "mode";
 
 impl App {
     /// Opens the menu of commands while the draft is the start of one.
@@ -158,7 +161,10 @@ impl App {
     pub(super) fn run_own(&mut self, text: &str) -> Option<String> {
         let Some(command) = text.strip_prefix('/') else { return Some(text.to_owned()) };
         let (name, rest) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
-        if self.own_commands().iter().any(|(own, _)| own == name) {
+        // Some are the client's even where there is no use for them, unless the agent has one like it.
+        let is_known = [MODEL, EFFORT, MODE, RESUME].contains(&name)
+            && !self.engine.commands().iter().any(|command| command.name == name);
+        if is_known || self.own_commands().iter().any(|(own, _)| own == name) {
             self.write("");
             self.run(name, rest.trim());
             return None;
@@ -171,17 +177,17 @@ impl App {
         match name {
             QUIT => self.leaving = true,
             NEW => self.open(None),
-            RESUME if !rest.is_empty() => self.open(Some(rest.into())),
+            // Where none can be gone on with, this says so.
+            RESUME if !rest.is_empty() || !self.engine.can().load => self.open(Some(rest.into())),
             RESUME if self.engine.can().list => self.engine.look_up_sessions(),
             RESUME => {
                 let notice = format!("{} does not list its sessions: /resume and an id.", self.engine.name());
                 self.engine.notify(notice);
             }
-            _ => {
-                if let Some(setting) = settings::named(self.engine.settings(), name).cloned() {
-                    self.change(setting, rest);
-                }
-            }
+            _ => match settings::named(self.engine.settings(), name).cloned() {
+                Some(setting) => self.change(setting, rest),
+                None => self.nothing_to_choose(name),
+            },
         }
     }
 
@@ -230,20 +236,20 @@ impl App {
 
     /// Lets the person choose the model.
     pub(super) fn choose_model(&mut self) {
-        if let Some(setting) = self.setting(About::Model, "model") {
+        if let Some(setting) = self.setting(About::Model, MODEL) {
             self.change(setting, "");
         }
     }
 
     /// Goes to the next level of effort, and from the last to the first.
     pub(super) fn next_effort(&mut self) {
-        let setting = self.setting(About::Effort, "effort");
+        let setting = self.setting(About::Effort, EFFORT);
         self.next(setting);
     }
 
     /// Goes to the next mode, and from the last to the first.
     pub(super) fn next_mode(&mut self) {
-        let setting = self.setting(About::Mode, "mode");
+        let setting = self.setting(About::Mode, MODE);
         self.next(setting);
     }
 
@@ -259,9 +265,13 @@ impl App {
     fn setting(&mut self, about: About, called: &str) -> Option<Setting> {
         let setting = settings::of(self.engine.settings(), about).cloned();
         if setting.is_none() {
-            self.engine.notify(format!("{} has no {called} to choose here.", self.engine.name()));
+            self.nothing_to_choose(called);
         }
         setting
+    }
+
+    fn nothing_to_choose(&mut self, called: &str) {
+        self.engine.notify(format!("{} has no {called} to choose here.", self.engine.name()));
     }
 }
 

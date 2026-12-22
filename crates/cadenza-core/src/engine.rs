@@ -1,12 +1,12 @@
 //! What goes on between the person and the agent, and how it stands.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use cadenza_osc7501::{Kind, Records};
 
 use crate::agent::{
-    AgentCommand, AgentHandle, Answer, Ask, Asked, Can, Command, Earlier, Ending, Event, Permission, PermissionId,
-    SessionId, SignIn, Update, Usage,
+    AgentCommand, AgentHandle, Answer, Ask, Asked, Can, Command, Doing, Earlier, Ending, Event, Permission,
+    PermissionId, SessionId, SignIn, Update, Usage,
 };
 use crate::config::{McpServer, ServerAt};
 use crate::form::{Content, Form, Outcome, Row};
@@ -24,6 +24,9 @@ pub struct Engine {
     /// What the agent is given besides its own tools.
     servers: Vec<McpServer>,
     session: Session,
+    /// The sessions the person has left, and all that was beneath them, each with the one they
+    /// talked to there. The agent may go on in them, which has no part in what is open now.
+    left: HashMap<SessionId, SessionId>,
     settings: Vec<Setting>,
     commands: Vec<AgentCommand>,
     transcript: Transcript,
@@ -100,6 +103,7 @@ impl Engine {
             can: Can::default(),
             servers,
             session: Session::new(session),
+            left: HashMap::new(),
             settings: Vec::new(),
             commands: Vec::new(),
             transcript: Transcript::default(),
@@ -210,26 +214,19 @@ impl Engine {
             Event::Connected { sign_ins, can } => {
                 (self.is_connected, self.sign_ins, self.can) = (true, sign_ins, can);
                 self.leave_out_servers();
-                self.send(Command::Open(self.session.id().cloned(), self.servers.clone()));
+                match self.cannot_open(self.session.id()) {
+                    Some(why) => self.not_opened(why),
+                    None => self.send(Command::Open(self.session.id().cloned(), self.servers.clone())),
+                }
             }
             Event::Opened(session, settings) => {
                 self.signed_in();
+                self.come_back_to(&session);
                 self.session.opened(session);
                 self.settings = settings;
                 self.failure = None;
             }
-            Event::NotOpened(why) => {
-                let again = match self.session.id() {
-                    Some(session) => format!(
-                        "/resume {} tries again, /new starts another session.",
-                        text::line(&session.to_string())
-                    ),
-                    None => "/new tries again.".to_owned(),
-                };
-                self.transcript.error(&format!("The session did not open: {why}\n{again}"));
-                self.session.not_opened(why.clone());
-                self.failure = Some(why);
-            }
+            Event::NotOpened(why) => self.not_opened(why),
             Event::Configured(session, settings) => {
                 if self.session.id() == Some(&session) {
                     self.settings = settings;
@@ -279,13 +276,42 @@ impl Engine {
         None
     }
 
+    /// Why `session` cannot be opened, when the agent has said that it cannot. No other one is
+    /// opened in its place: that is for the person to do.
+    fn cannot_open(&self, session: Option<&SessionId>) -> Option<String> {
+        session.filter(|_| !self.can.load).map(|_| format!("{} cannot go on with earlier sessions.", self.name))
+    }
+
+    fn not_opened(&mut self, why: String) {
+        let again = match self.session.id() {
+            Some(session) if self.can.load => {
+                format!("/resume {} tries again, /new starts another session.", text::line(&session.to_string()))
+            }
+            Some(_) => "/new starts another session.".to_owned(),
+            None => "/new tries again.".to_owned(),
+        };
+        self.transcript.error(&format!("The session did not open: {why}\n{again}"));
+        self.session.not_opened(why.clone());
+        self.failure = Some(why);
+    }
+
     fn update(&mut self, session: &SessionId, update: Update) -> Option<News> {
+        if let Some(within) = self.left.get(session).cloned() {
+            if let Update::Subagent { session: child, .. } = update {
+                self.left.insert(child, within);
+            }
+            return None;
+        }
         // What is told of a session before it is open has happened long ago: it is shown, and
         // changes nothing of what is so now.
         if self.session.is_open() {
             self.session.apply(session, &update);
         }
         self.transcript.apply(session, &self.session, &update);
+        // What it asked before it was stopped is answered as cancelled, by being dropped.
+        if let Update::Subagent { session: child, doing: Some(Doing::Ended(Ending::Cancelled)), .. } = &update {
+            self.prompts.retain(|prompt| prompt.wait.session.as_ref() != Some(child));
+        }
         if self.session.id().is_some_and(|own| own != session) {
             return None;
         }
@@ -303,19 +329,35 @@ impl Engine {
 
     /// Leaves the session, and goes on with another or with a new one. False when it cannot be now.
     pub fn open(&mut self, session: Option<SessionId>) -> bool {
-        if let Some(why) = self.refusal() {
+        if let Some(why) = self.refusal().or_else(|| self.cannot_open(session.as_ref())) {
             self.notice = Some(why);
             return false;
         }
         self.prompts.clear();
-        if let Some(left) = self.session.id().filter(|_| self.session.is_open() && self.can.close) {
-            self.send(Command::Close(left.clone()));
+        self.leave();
+        if let Some(session) = &session {
+            self.come_back_to(session);
         }
         self.session = Session::new(session.clone());
         (self.settings, self.commands, self.usage) = (Vec::new(), Vec::new(), None);
         self.begin();
         self.send(Command::Open(session, self.servers.clone()));
         true
+    }
+
+    fn leave(&mut self) {
+        let Some(session) = self.session.id() else { return };
+        if self.session.is_open() && self.can.close {
+            self.send(Command::Close(session.clone()));
+        }
+        let all = self.transcript.sessions().chain(self.session.subagents()).chain([session]);
+        self.left.extend(all.map(|left| (left.clone(), session.clone())));
+    }
+
+    /// What `session` says counts again, and what all beneath it says. It may have been beneath
+    /// another itself.
+    fn come_back_to(&mut self, session: &SessionId) {
+        self.left.retain(|left, within| left != session && within != session);
     }
 
     /// Asks for the sessions there were before.
@@ -351,14 +393,16 @@ impl Engine {
         true
     }
 
-    /// Stops the work under way. What it asked is answered as cancelled, by being dropped.
+    /// Stops the work under way. What it asked is answered as cancelled, by being dropped. What a
+    /// subagent asked stands: it may go on, and the agent says so when it does not.
     pub fn cancel(&mut self) {
         let asks = self.prompts.iter().any(|prompt| prompt.wait.id.is_some());
         if let Some(session) = self.session.id().filter(|_| self.session.is_working() || asks) {
             self.send(Command::Cancel(session.clone()));
             self.notify("Stopping…");
         }
-        self.prompts.retain(|prompt| prompt.wait.id.is_none());
+        let is_of_subagent = |prompt: &Prompt| prompt.wait.session.as_ref().is_some_and(|it| self.session.has(it));
+        self.prompts.retain(|prompt| prompt.wait.id.is_none() || is_of_subagent(prompt));
     }
 
     /// Leaves the question that is shown without an answer, and the work to go on. False when none
@@ -424,6 +468,14 @@ impl Engine {
     }
 
     fn ask(&mut self, Ask { id, what }: Ask) {
+        let asker = match &what {
+            Asked::Permission { session, .. } => Some(session),
+            Asked::Question { session, .. } => session.as_ref(),
+        };
+        // Dropping the answer cancels it.
+        if asker.is_some_and(|asker| self.left.contains_key(asker)) {
+            return;
+        }
         let prompt = match what {
             Asked::Permission { session, call, change, options, answer } => {
                 let line = self.transcript.ask(&session, &self.session, &call, change);
@@ -435,7 +487,6 @@ impl Engine {
                 let wait = Wait { id: Some(id), session, kind: Kind::Question, line: text::line(&message) };
                 Prompt { wait, panel: Panel::Question { message: text::block(&message), form, answer } }
             }
-            // Dropping the answer cancels it: the agent goes on without one.
             Asked::Question { form: None, .. } => {
                 self.transcript.error(&format!("{} asked something this client has no form for.", self.name));
                 return;
@@ -571,11 +622,11 @@ mod tests {
         (engine, told)
     }
 
-    fn permission(id: u64) -> (Event, Receiver<PermissionId>) {
+    fn permission(id: u64, session: &str) -> (Event, Receiver<PermissionId>) {
         let (sender, answered) = mpsc::channel();
         let options = [("yes", "Allow"), ("no", "Reject")];
         let what = Asked::Permission {
-            session: "s".into(),
+            session: session.into(),
             call: "t".into(),
             change: ToolChange { title: Some("rm a".to_owned()), ..ToolChange::default() },
             options: options.map(|(id, name)| Permission { id: id.into(), name: name.to_owned() }).into(),
@@ -611,7 +662,7 @@ mod tests {
         assert!(!engine.say("And that"), "one thing at a time");
         assert_eq!(engine.notice(), Some("fake is working. Esc stops it."));
 
-        let (ask, answered) = permission(1);
+        let (ask, answered) = permission(1, "s");
         engine.hear(ask);
         assert_eq!(root(&engine), "blocked rm a");
         engine.answer(Key::Confirm);
@@ -633,7 +684,7 @@ mod tests {
     fn what_is_asked_is_cancelled_with_the_turn_and_told_of_once() {
         let (mut engine, told) = opened();
         engine.say("Go");
-        let ((first, first_answer), (second, second_answer)) = (permission(1), permission(2));
+        let ((first, first_answer), (second, second_answer)) = (permission(1, "s"), permission(2, "s"));
         engine.hear(first);
         engine.hear(second);
         assert!(engine.prompt().unwrap().heading.ends_with("asks for permission (+1 more)"));
@@ -644,6 +695,103 @@ mod tests {
         assert_eq!(told.take()[1..], [Command::Cancel("s".into())]);
         engine.hear(Event::TurnEnded(Ending::Cancelled));
         assert_eq!((root(&engine), engine.notice()), ("idle".to_owned(), None));
+    }
+
+    fn subagent(of: &str, session: &str, doing: Doing) -> Event {
+        Event::Update(of.into(), Update::Subagent { session: session.into(), title: None, doing: Some(doing) })
+    }
+
+    #[test]
+    fn what_a_subagent_asks_goes_with_the_subagent_and_not_with_the_turn() {
+        let (mut engine, told) = opened();
+        engine.say("Go");
+        engine.hear(subagent("s", "a", Doing::Working));
+        engine.hear(subagent("a", "b", Doing::Working));
+        let [own, a, b] = [(1, "s"), (2, "a"), (3, "b")].map(|(id, session)| {
+            let (ask, answered) = permission(id, session);
+            engine.hear(ask);
+            answered
+        });
+        engine.cancel();
+        assert_eq!(told.take()[1..], [Command::Cancel("s".into())]);
+        assert_eq!(own.try_recv(), Err(TryRecvError::Disconnected));
+        engine.hear(Event::TurnEnded(Ending::Cancelled));
+        // That it rests does not say that what it asked is done with.
+        engine.hear(subagent("s", "a", Doing::Ended(Ending::Finished)));
+        assert_eq!((a.try_recv(), b.try_recv()), (Err(TryRecvError::Empty), Err(TryRecvError::Empty)));
+
+        engine.hear(subagent("a", "b", Doing::Ended(Ending::Cancelled)));
+        assert_eq!((a.try_recv(), b.try_recv()), (Err(TryRecvError::Empty), Err(TryRecvError::Disconnected)));
+        assert_eq!(engine.records().len(), 2, "the session's and that of the one that still asks");
+        engine.answer(Key::Down);
+        engine.answer(Key::Confirm);
+        assert_eq!((a.try_recv(), engine.is_asking()), (Ok("yes".into()), false));
+    }
+
+    #[test]
+    fn a_session_that_was_left_is_heard_again_only_when_it_is_gone_back_to() {
+        let (mut engine, _) = opened();
+        let words = |engine: &Engine| {
+            let said = engine
+                .transcript()
+                .entries()
+                .iter()
+                .filter(|entry| matches!(entry.kind, crate::transcript::Kind::Said(..)));
+            said.map(|entry| entry.text.clone()).collect::<Vec<_>>()
+        };
+        // One that is announced, and one that is not.
+        engine.hear(subagent("s", "a", Doing::Working));
+        engine.hear(Event::Update("b".into(), said(Speaker::Agent, "Before")));
+        assert!(engine.open(None));
+        let late = |engine: &mut Engine| {
+            engine.hear(subagent("a", "c", Doing::Working));
+            for session in ["s", "a", "b", "c"] {
+                engine.hear(Event::Update(session.into(), said(Speaker::Agent, "Late")));
+                let command = AgentCommand { name: "late".to_owned(), about: String::new(), takes: None };
+                assert_eq!(engine.hear(Event::Update(session.into(), Update::Commands(vec![command]))), None);
+                let (ask, answered) = permission(1, session);
+                engine.hear(ask);
+                assert_eq!(answered.try_recv(), Err(TryRecvError::Disconnected), "{session}");
+            }
+        };
+        // Neither before the next one has an id nor after.
+        late(&mut engine);
+        engine.hear(Event::Opened("t".into(), Vec::new()));
+        late(&mut engine);
+        engine.hear(Event::Update("t".into(), said(Speaker::Agent, "Mine")));
+        engine.hear(subagent("t", "d", Doing::Working));
+        engine.hear(Event::Update("d".into(), said(Speaker::Agent, "Helping")));
+        assert_eq!((words(&engine), engine.commands().len()), (vec!["Mine".to_owned(), "Helping".to_owned()], 0));
+        assert_eq!((root(&engine), engine.records().len()), ("idle".to_owned(), 2));
+
+        assert!(engine.open(Some("s".into())));
+        engine.hear(Event::Update("s".into(), said(Speaker::Person, "Mend it")));
+        engine.hear(Event::Update("b".into(), said(Speaker::Agent, "Before")));
+        engine.hear(Event::Update("t".into(), said(Speaker::Agent, "Late")));
+        engine.hear(Event::Opened("s".into(), Vec::new()));
+        let (ask, answered) = permission(2, "s");
+        engine.hear(ask);
+        assert_eq!((words(&engine), engine.is_asking()), (vec!["Mend it".to_owned(), "Before".to_owned()], true));
+        assert_eq!(answered.try_recv(), Err(TryRecvError::Empty));
+
+        // One that was a subagent's can be gone on with by itself.
+        engine.hear(Event::Withdrawn(2));
+        assert!(engine.open(Some("b".into())));
+        engine.hear(Event::Update("b".into(), said(Speaker::Agent, "Before")));
+        engine.hear(Event::Opened("b".into(), Vec::new()));
+        assert_eq!(words(&engine), ["Before"]);
+    }
+
+    #[test]
+    fn an_agent_that_cannot_load_is_asked_only_for_new_sessions() {
+        let told = Told::default();
+        let mut engine = Engine::new("fake".to_owned(), Vec::new(), Some("s".into()), told.clone());
+        engine.hear(Event::Connected { sign_ins: Vec::new(), can: Can { load: false, ..ALL } });
+        assert_eq!((told.take(), root(&engine)), (vec![], "error fake cannot go on with earlier sessions.".to_owned()));
+        assert!(!engine.open(Some("s".into())));
+        assert_eq!((told.take(), engine.notice()), (vec![], Some("fake cannot go on with earlier sessions.")));
+        assert!(engine.open(None));
+        assert_eq!(told.take(), [Command::Open(None, Vec::new())]);
     }
 
     #[test]

@@ -6,17 +6,20 @@
 //!
 //! `--auth` makes it want a sign-in before it opens a session. `--slow` makes it tell of a session
 //! a while before it opens it, as Devin does. `--modes` makes it tell of modes in the protocol's
-//! older way, as Grok does.
+//! older way, as Grok does. `--capabilities <json>` is what it says it can do, and `--log <file>`
+//! where it writes down what it is sent.
 
 #![allow(clippy::expect_used, reason = "a client that breaks the protocol is to fail loudly")]
 
 use std::io::{BufRead as _, Write as _};
+use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
-const ROOT: &str = "sess/root:1";
+/// The session that `session/new` opens first. Each one after it has a number of its own.
+const FIRST: &str = "sess/root:1";
 /// A session of before, that `session/load` opens again.
 const EARLIER: &str = "calm-otter";
 
@@ -48,6 +51,22 @@ or https://github.com/openai/codex/issues/1.
 > Nothing else uses it.
 ";
 
+/// The session that is open.
+static CURRENT: Mutex<String> = Mutex::new(String::new());
+
+fn current() -> String {
+    CURRENT.lock().expect("no panic in it").clone()
+}
+
+fn open(session: &str) {
+    *CURRENT.lock().expect("no panic in it") = session.to_owned();
+}
+
+/// What follows `name` among the arguments.
+fn argument(name: &str) -> Option<String> {
+    std::env::args().skip_while(|arg| arg != name).nth(1)
+}
+
 struct Agent {
     messages: Receiver<Value>,
     signed_in: bool,
@@ -56,12 +75,18 @@ struct Agent {
     effort: String,
     /// The names and programs of the servers the last session was given.
     servers: String,
+    /// How many sessions were opened anew.
+    opened: usize,
+    /// The session whose subagent works on after the turn.
+    behind: Option<String>,
 }
 
 fn main() {
     let (sender, messages) = channel();
     std::thread::spawn(move || {
+        let mut log = argument("--log").map(|log| std::fs::File::create(log).expect("a file"));
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            log.iter_mut().for_each(|log| writeln!(log, "{line}").expect("written down"));
             if sender.send(serde_json::from_str(&line).expect("a message")).is_err() {
                 return;
             }
@@ -69,7 +94,8 @@ fn main() {
     });
     let signed_in = !std::env::args().any(|arg| arg == "--auth");
     let (model, effort) = ("fake-1".to_owned(), "high".to_owned());
-    let mut agent = Agent { messages, signed_in, next_id: 100, model, effort, servers: String::new() };
+    let mut agent =
+        Agent { messages, signed_in, next_id: 100, model, effort, servers: String::new(), opened: 0, behind: None };
     while let Ok(message) = agent.messages.recv() {
         agent.answer(&message);
     }
@@ -93,7 +119,7 @@ fn update(session: &str, update: Value) {
 }
 
 fn say(text: &str) {
-    update(ROOT, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}));
+    update(&current(), json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}));
 }
 
 fn subagent(parent: &str, id: &str, title: &str, state: Value) {
@@ -141,13 +167,13 @@ fn tools() {
         ("w3", "execute", "cargo test parser", json!([]), written(&tests)),
     ] {
         update(
-            ROOT,
+            &current(),
             json!({"sessionUpdate": "tool_call", "toolCallId": id, "kind": kind, "title": title,
             "status": "in_progress", "locations": places}),
         );
         pause();
         update(
-            ROOT,
+            &current(),
             json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed",
             "content": content}),
         );
@@ -173,24 +199,35 @@ impl Agent {
                 let capabilities = &message["params"]["clientCapabilities"];
                 assert!(capabilities["subagents"].is_object() && capabilities["elicitation"]["form"].is_object());
                 let methods = json!([{"id": "browser", "name": "Sign in with a browser"}]);
-                let capabilities = json!({"loadSession": true, "sessionCapabilities": {"list": {}, "close": {}}});
+                let all = json!({"loadSession": true, "sessionCapabilities": {"list": {}, "close": {}}});
+                let capabilities = argument("--capabilities")
+                    .map_or(all, |capabilities| serde_json::from_str(&capabilities).expect("capabilities"));
                 respond(id, json!({"protocolVersion": 1, "agentCapabilities": capabilities, "authMethods": methods}));
             }
             Some("session/new") if self.signed_in => {
                 self.servers = servers(&message["params"]["mcpServers"]);
-                commands(ROOT);
+                let left = self.behind.take();
+                left.iter().for_each(|left| self.go_on(left));
+                self.opened += 1;
+                open(&format!("sess/root:{}", self.opened));
+                commands(&current());
                 if std::env::args().any(|arg| arg == "--slow") {
-                    update(ROOT, json!({"sessionUpdate": "config_option_update", "configOptions": self.options()}));
+                    update(
+                        &current(),
+                        json!({"sessionUpdate": "config_option_update", "configOptions": self.options()}),
+                    );
                     std::thread::sleep(Duration::from_millis(500));
                 }
                 let modes = std::env::args().any(|arg| arg == "--modes").then(|| {
                     let mode = |id: &str, name: &str| json!({"id": id, "name": name});
                     json!({"currentModeId": "default", "availableModes": [mode("default", "Agent"), mode("plan", "Plan"), mode("ask", "Ask")]})
                 });
-                respond(id, json!({"sessionId": ROOT, "configOptions": self.options(), "modes": modes}));
+                respond(id, json!({"sessionId": current(), "configOptions": self.options(), "modes": modes}));
+                left.iter().for_each(|left| self.go_on(left));
             }
             Some("session/load") if message["params"]["sessionId"] == EARLIER => {
                 self.servers = servers(&message["params"]["mcpServers"]);
+                open(EARLIER);
                 earlier();
                 respond(id, json!({"configOptions": self.options()}));
                 commands(EARLIER);
@@ -199,7 +236,7 @@ impl Agent {
             Some("session/list") => {
                 let session = |id: &str, title: &str, at: &str| json!({"sessionId": id, "cwd": message["params"]["cwd"], "title": title, "updatedAt": at});
                 let sessions = json!([
-                    session(ROOT, "The one that is open", "2026-05-06T10:00:00Z"),
+                    session(FIRST, "The one that is open", "2026-05-06T10:00:00Z"),
                     session("lost-fox", "Lost for good", "2026-01-02T10:00:00Z"),
                     session(EARLIER, "Mend the parser", "2026-03-04T10:00:00+02:00")
                 ]);
@@ -254,35 +291,35 @@ impl Agent {
                 for (first, second) in [("in_progress", "pending"), ("completed", "in_progress")] {
                     let entry = |content, status| json!({"content": content, "priority": "medium", "status": status});
                     let entries = [entry("Read the code", first), entry("Mend it", second)];
-                    update(ROOT, json!({"sessionUpdate": "plan", "entries": entries}));
+                    update(&current(), json!({"sessionUpdate": "plan", "entries": entries}));
                     pause();
                 }
                 tools();
                 update(
-                    ROOT,
+                    &current(),
                     json!({"sessionUpdate": "usage_update", "used": 26_400, "size": 272_000,
                     "cost": {"amount": 0.0761, "currency": "USD"}}),
                 );
                 say("Mended.\nIt was a typo.");
             }
             "servers" => say(&format!("Given: {}", self.servers)),
-            "begin" => update(ROOT, json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"})),
+            "begin" => update(&current(), json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"})),
             "permit a long one" => {
                 let command: String = (1..=40).map(|n| format!("rm part-{n}\n")).collect();
                 let tool = json!({"toolCallId": "t1", "title": "Ran rm", "rawInput": {"command": command}});
-                self.request_permission(ROOT, &tool);
+                self.request_permission(&current(), &tool);
                 self.response();
             }
             "permit" => {
                 // The question says only which call it is about, as Devin's does.
                 let command = json!({"command": "cargo publish --token \"$TOKEN\""});
                 update(
-                    ROOT,
+                    &current(),
                     json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "cargo publish",
                     "kind": "execute", "rawInput": command}),
                 );
                 let tool = json!({"toolCallId": "t1"});
-                self.request_permission(ROOT, &tool);
+                self.request_permission(&current(), &tool);
                 reason = match self.response() {
                     Some(answer) if answer["outcome"]["outcome"] == "selected" => {
                         say(&format!("Chose {}", answer["outcome"]["optionId"]));
@@ -293,14 +330,14 @@ impl Agent {
             }
             "permit twice" => {
                 for _ in 0..2 {
-                    self.request_permission(ROOT, &json!({"toolCallId": "t1", "title": "ls"}));
+                    self.request_permission(&current(), &json!({"toolCallId": "t1", "title": "ls"}));
                 }
                 self.response();
                 self.response();
                 say("Both answered");
             }
             "withdraw" => {
-                let asked = self.request_permission(ROOT, &json!({"toolCallId": "t1", "title": "ls"}));
+                let asked = self.request_permission(&current(), &json!({"toolCallId": "t1", "title": "ls"}));
                 pause();
                 write(json!({"jsonrpc": "2.0", "method": "$/cancel_request", "params": {"requestId": asked}}));
                 self.response();
@@ -316,14 +353,14 @@ impl Agent {
                     "required": ["branch"],
                 });
                 let params = json!({
-                    "sessionId": ROOT, "mode": "form", "message": "Which branch?", "requestedSchema": schema,
+                    "sessionId": current(), "mode": "form", "message": "Which branch?", "requestedSchema": schema,
                 });
                 self.request("elicitation/create", params);
                 let answer = self.response().expect("an answer");
                 say(&format!("Answer: {}", answer));
             }
             "subagents" => {
-                subagent(ROOT, "child:1", "Reviewer", json!({"state": "running"}));
+                subagent(&current(), "child:1", "Reviewer", json!({"state": "running"}));
                 subagent("child:1", "child:2", "Tester", json!({"state": "running"}));
                 let task = json!([{"type": "text", "text": "Run the tests on Windows."}]);
                 update(
@@ -335,7 +372,7 @@ impl Agent {
                 self.response();
                 subagent("child:1", "child:2", "Tester", json!({"state": "idle", "stopReason": "end_turn"}));
                 subagent(
-                    ROOT,
+                    &current(),
                     "child:1",
                     "Reviewer",
                     json!({"state": "idle", "stopReason": "error",
@@ -343,16 +380,42 @@ impl Agent {
                 );
                 say("Reviewed");
             }
+            // It does not take its question back, as it need not.
+            "stop a subagent" => {
+                subagent(&current(), "child:1", "Reviewer", json!({"state": "running"}));
+                self.request_permission("child:1", &json!({"toolCallId": "t1", "title": "rm -r build"}));
+                pause();
+                subagent(&current(), "child:1", "Reviewer", json!({"state": "idle", "stopReason": "cancelled"}));
+                say("Stopped it");
+            }
+            "ask beside a subagent" => {
+                subagent(&current(), "child:1", "Reviewer", json!({"state": "running"}));
+                self.request_permission("child:1", &json!({"toolCallId": "t1", "title": "rm -r build"}));
+                self.request_permission(&current(), &json!({"toolCallId": "t1", "title": "cargo publish"}));
+                self.until_cancelled();
+                reason = "cancelled";
+            }
+            "leave a subagent" => {
+                subagent(&current(), "child:1", "Reviewer", json!({"state": "running"}));
+                self.behind = Some(current());
+                say("It goes on");
+            }
+            asked @ ("edit two" | "edit two at length") => {
+                let lines = if asked == "edit two" { 1 } else { 30 };
+                let [old, new] = ["1\n", "2\n"].map(|line| line.repeat(lines));
+                let paths = ["/work/a/mod.rs", "/work/b/mod.rs"];
+                let diffs = paths.map(|path| json!({"type": "diff", "path": path, "oldText": old, "newText": new}));
+                let places = paths.map(|path| json!({"path": path}));
+                let tool = json!({"toolCallId": "t1", "title": "Edit file", "kind": "edit", "content": diffs, "locations": places});
+                self.request_permission(&current(), &tool);
+                self.response();
+            }
             "wait" => {
                 update(
-                    ROOT,
+                    &current(),
                     json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "sleep", "status": "in_progress"}),
                 );
-                while let Ok(message) = self.messages.recv() {
-                    if message["method"] == "session/cancel" {
-                        break;
-                    }
-                }
+                self.until_cancelled();
                 reason = "cancelled";
             }
             "forge" => {
@@ -393,6 +456,26 @@ impl Agent {
             {"optionId": "no", "name": "Reject", "kind": "reject_once"},
         ]);
         self.request("session/request_permission", json!({"sessionId": session, "toolCall": tool, "options": options}))
+    }
+
+    /// What the subagent of the session `left` still says and asks once the person has gone on.
+    fn go_on(&mut self, left: &str) {
+        let text =
+            |text: &str| json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}});
+        subagent("child:1", "child:2", "Late helper", json!({"state": "running"}));
+        for session in [left, "child:1", "child:2"] {
+            commands(session);
+            update(session, text("Late words"));
+            self.request_permission(session, &json!({"toolCallId": "late", "title": "Late call"}));
+            let schema = json!({"type": "object", "properties": {"a": {"type": "string"}}});
+            let question =
+                json!({"sessionId": session, "mode": "form", "message": "Late question", "requestedSchema": schema});
+            self.request("elicitation/create", question);
+        }
+    }
+
+    fn until_cancelled(&self) {
+        while self.messages.recv().is_ok_and(|message| message["method"] != "session/cancel") {}
     }
 
     /// The client's next response; none when it is an error.

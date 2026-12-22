@@ -1,7 +1,6 @@
 //! The conversation as it is shown.
 
 use cadenza_core::agent::Speaker;
-use cadenza_core::tool::ToolCall;
 use cadenza_core::transcript::{Entry, Kind, Transcript};
 use ratatui::style::{Style, Stylize as _};
 use ratatui::text::Line;
@@ -96,7 +95,7 @@ impl Conversation {
     /// The tool call `at` in `transcript`, laid out for the question about it.
     pub fn asked(&mut self, transcript: &Transcript, at: usize, width: u16) -> &[Row] {
         if let Some(Entry { kind: Kind::Tool(call), revision, .. }) = transcript.entries().get(at) {
-            self.asked.keep((*revision, width), || lay_asked(call, width, self.is_expanded));
+            self.asked.keep((*revision, width), || wrapped(tool::asked(call, self.is_expanded), width));
         }
         &self.asked.rows
     }
@@ -107,9 +106,16 @@ impl Conversation {
     }
 }
 
-fn lay_asked(call: &ToolCall, width: u16, is_expanded: bool) -> Vec<Row> {
-    let lines = tool::asked(call, is_expanded).into_iter();
-    lines.flat_map(|line| layout::wrap(&line.into(), layout::inner(width))).collect()
+/// The tool call `at` in `transcript`, for a question that has no room for all of it.
+pub fn asked_in_short(transcript: &Transcript, at: usize, width: u16) -> Vec<Row> {
+    match transcript.entries().get(at).map(|entry| &entry.kind) {
+        Some(Kind::Tool(call)) => wrapped(tool::asked_in_short(call), width),
+        _ => Vec::new(),
+    }
+}
+
+fn wrapped(lines: Vec<Line<'static>>, width: u16) -> Vec<Row> {
+    lines.into_iter().flat_map(|line| layout::wrap(&line.into(), layout::inner(width))).collect()
 }
 
 fn lay(entry: &Entry, width: u16, is_expanded: bool, is_spelled_out: bool) -> Vec<Row> {
@@ -160,7 +166,7 @@ fn lay(entry: &Entry, width: u16, is_expanded: bool, is_spelled_out: bool) -> Ve
 mod tests {
     use cadenza_core::agent::Update;
     use cadenza_core::session::Session;
-    use cadenza_core::tool::{ToolChange, ToolContent};
+    use cadenza_core::tool::{ToolCall, ToolChange, ToolContent};
 
     use super::*;
 

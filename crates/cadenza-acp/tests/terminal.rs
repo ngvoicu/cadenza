@@ -5,7 +5,7 @@
 
 mod support;
 
-use support::{FULL_REPLY, Terminal, fake_agent};
+use support::{FULL_REPLY, Terminal, Wire, fake_agent};
 
 const DOWN: &str = "\x1b[B";
 const UP: &str = "\x1b[A";
@@ -588,4 +588,111 @@ fn children_of(pid: u32) -> Vec<u32> {
 
 fn is_alive(pid: u32) -> bool {
     std::process::Command::new("kill").args(["-0", &pid.to_string()]).output().is_ok_and(|out| out.status.success())
+}
+
+const ALL: &str = r#"{"loadSession": true, "sessionCapabilities": {"list": {}, "close": {}}}"#;
+
+#[test]
+fn a_subagent_that_was_cancelled_asks_for_nothing_any_more() {
+    let wire = Wire::of("cancelled");
+    let mut terminal = wire.start(&[], ALL);
+    terminal.wait_root("idle");
+    terminal.press(&format!("stop a subagent{ENTER}"));
+    terminal.wait_root("done Stopped it");
+    terminal.wait("only the session's record", |held| {
+        held.log.iter().any(|told| told.starts_with("agent-1: blocked permission"))
+            && held.records.keys().eq([""])
+            && !held.shows("asks for permission")
+    });
+    // What would have allowed it.
+    terminal.press(&format!("{DOWN}{ENTER}Hello{ENTER}"));
+    terminal.wait_screen("You said: Hello");
+    assert_eq!(wire.answers(), [(101, "cancelled".to_owned())]);
+}
+
+#[test]
+fn a_subagent_that_goes_on_can_still_be_answered_once_the_turn_is_stopped() {
+    let wire = Wire::of("goes-on");
+    let mut terminal = wire.start(&[], ALL);
+    terminal.wait_root("idle");
+    terminal.press(&format!("ask beside a subagent{ENTER}"));
+    terminal.wait_root("blocked permission cargo publish");
+    terminal.wait_screen("Reviewer asks for permission (+1 more)");
+    terminal.press(&format!("{TAB}{ESC}"));
+    terminal.wait_root("idle");
+    terminal.wait("the subagent's question alone", |held| {
+        held.shows("Reviewer asks for permission") && !held.shows("more)") && held.records["agent-1"].state == "blocked"
+    });
+    assert_eq!(wire.answers(), [(102, "cancelled".to_owned())]);
+
+    terminal.press(&format!("{TAB}{DOWN}{ENTER}"));
+    terminal.wait("the subagent at work", |held| held.records["agent-1"].state == "working");
+    terminal.press(&format!("Hello{ENTER}"));
+    terminal.wait_screen("You said: Hello");
+    assert_eq!(wire.answers(), [(102, "cancelled".to_owned()), (101, "yes".to_owned())]);
+    assert_eq!(wire.methods().iter().filter(|method| *method == "session/cancel").count(), 1);
+}
+
+#[test]
+fn a_session_that_was_left_has_no_part_in_the_next() {
+    let wire = Wire::of("left");
+    let mut terminal = wire.start(&[], r#"{"loadSession": true}"#);
+    terminal.wait_root("idle");
+    terminal.press(&format!("leave a subagent{ENTER}"));
+    terminal.wait_root("done It goes on");
+    terminal.press(&format!("/new{ENTER}"));
+    terminal.wait("another session", |held| !held.shows("It goes on") && held.root().as_deref() == Some("idle"));
+    terminal.press(&format!("Hello{ENTER}"));
+    terminal.wait_root("done You said: Hello");
+    terminal.wait("nothing of the one before", |held| {
+        !held.shows("Late") && !held.shows("asks") && !held.log.iter().any(|told| told.contains("blocked"))
+    });
+    // Three sessions ask twice each, before the next is open and after.
+    let answers = wire.answers();
+    assert_eq!(answers.iter().map(|(id, _)| *id).collect::<Vec<_>>(), (101..=112).collect::<Vec<_>>());
+    assert!(answers.iter().all(|(_, said)| said == "cancelled" || said == "cancel"), "{answers:?}");
+    assert!(!wire.methods().contains(&"session/close".to_owned()));
+}
+
+#[test]
+fn an_agent_that_cannot_load_a_session_is_not_asked_to() {
+    for (at, capabilities) in ["{}", r#"{"loadSession": false}"#].into_iter().enumerate() {
+        let wire = Wire::of(&format!("load-{at}"));
+        let mut terminal = wire.start(&["--resume", "calm-otter"], capabilities);
+        terminal.wait_root("error fake_agent cannot go on with earlier sessions.");
+        terminal.wait_screen("/new starts another session.");
+        terminal.wait("no way to try again", |held| !held.shows("tries again"));
+        assert_eq!(wire.methods(), ["initialize"]);
+        terminal.press(&format!("/new{ENTER}"));
+        terminal.wait_root("idle");
+        assert_eq!(wire.methods(), ["initialize", "session/new"]);
+    }
+    let wire = Wire::of("load");
+    let mut terminal = wire.start(&["--resume", "calm-otter"], r#"{"loadSession": true}"#);
+    terminal.wait_root("idle");
+    terminal.wait_screen("Any time.");
+    assert_eq!(wire.methods(), ["initialize", "session/load"]);
+}
+
+#[test]
+fn a_command_there_is_no_use_for_is_not_said_to_the_agent() {
+    let wire = Wire::of("no-use");
+    let mut terminal = wire.start(&[], "{}");
+    terminal.wait_screen("Fake 1 • High");
+    terminal.press(&format!("/model fake 2 mini{ENTER}"));
+    terminal.wait_screen("(fake_agent) Fake 2 Mini");
+    terminal.press(&format!("/effort{ENTER}/resume{ENTER}hello{ENTER}"));
+    terminal.wait_root("done You said: hello");
+    assert_eq!(wire.methods(), ["initialize", "session/new", "session/set_config_option", "session/prompt"]);
+}
+
+#[test]
+fn a_question_names_every_file_that_is_to_change() {
+    let mut terminal = started("edit two");
+    terminal.wait_screen("asks for permission");
+    terminal.wait("both files", |held| held.shows("/work/a/mod.rs") && held.shows("/work/b/mod.rs"));
+
+    let mut terminal = started("edit two at length");
+    terminal.wait_screen("all of it is above");
+    terminal.wait("both files", |held| held.shows("/work/a/mod.rs") && held.shows("/work/b/mod.rs"));
 }

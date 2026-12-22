@@ -12,6 +12,7 @@ use base64::Engine as _;
 use base64::engine::DecodePaddingMode;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use serde_json::Value;
 
 pub const FULL_REPLY: &str = "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
 
@@ -65,6 +66,50 @@ pub fn fake_agent() -> String {
     let agent = PathBuf::from(CLIENT).with_file_name("examples").join("fake_agent");
     assert!(agent.exists(), "the fake agent is not built: run `cargo test` or `cargo build --examples`");
     agent.into_os_string().into_string().expect("a path in UTF-8")
+}
+
+/// What the fake agent is sent, as it writes it down.
+pub struct Wire(PathBuf);
+
+impl Wire {
+    pub fn of(test: &str) -> Self {
+        Self(std::env::temp_dir().join(format!("cadenza-wire-{test}-{}", std::process::id())))
+    }
+
+    /// The arguments of the client before `--`, and then of the fake agent, that is to say it can do
+    /// `capabilities`.
+    pub fn start(&self, args: &[&str], capabilities: &str) -> Terminal {
+        let (agent, log) = (fake_agent(), self.0.to_str().expect("a path in UTF-8"));
+        let agent = ["--", &agent, "--log", log, "--capabilities", capabilities];
+        Terminal::run_client(&[args, &agent].concat(), &[], Some(FULL_REPLY), "")
+    }
+
+    fn sent(&self) -> Vec<Value> {
+        let log = std::fs::read_to_string(&self.0).unwrap_or_default();
+        log.split_inclusive('\n').map_while(|line| serde_json::from_str(line).ok()).collect()
+    }
+
+    /// Every method that was called, in order.
+    pub fn methods(&self) -> Vec<String> {
+        self.sent().iter().filter_map(|message| Some(message["method"].as_str()?.to_owned())).collect()
+    }
+
+    /// Every response there was, in order: which request it is to, and what it says.
+    pub fn answers(&self) -> Vec<(u64, String)> {
+        let answer = |message: &Value| {
+            let outcome = &message["result"]["outcome"];
+            let said = [&outcome["optionId"], &outcome["outcome"], &message["result"]["action"]];
+            let said = said.into_iter().find_map(Value::as_str).map_or_else(|| message.to_string(), str::to_owned);
+            message["method"].is_null().then(|| Some((message["id"].as_u64()?, said)))?
+        };
+        self.sent().iter().filter_map(answer).collect()
+    }
+}
+
+impl Drop for Wire {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.0).ok();
+    }
 }
 
 impl Terminal {

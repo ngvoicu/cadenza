@@ -135,6 +135,16 @@ impl Session {
         }
     }
 
+    /// The sessions of the subagents the agent has announced.
+    pub fn subagents(&self) -> impl Iterator<Item = &SessionId> {
+        self.children.iter().map(|child| &child.session)
+    }
+
+    /// Whether `session` is one of these.
+    pub fn has(&self, session: &SessionId) -> bool {
+        self.child(session).is_some()
+    }
+
     pub fn apply(&mut self, session: &SessionId, update: &Update) {
         if let Update::Subagent { session: child, title, doing } = update {
             self.subagent(session, child, title.as_deref(), doing.as_ref());
@@ -174,7 +184,7 @@ impl Session {
             !dropped
         });
 
-        let own = waits.iter().filter(|wait| wait.session.as_ref().is_none_or(|session| self.child(session).is_none()));
+        let own = waits.iter().filter(|wait| !wait.session.as_ref().is_some_and(|session| self.has(session)));
         let root = self.root.record(own, None).map(|record| (None, record));
         let beneath = children.into_iter().filter_map(|(child, record)| Some((Some(child.id.clone()?), record)));
         root.into_iter().chain(beneath).collect()
