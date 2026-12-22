@@ -207,6 +207,8 @@ impl App {
     }
 
     pub(super) fn choose_session(&mut self, mut sessions: Vec<SessionInfo>) {
+        // Some agents list the one that is open too, and there is nothing to go back to in it.
+        sessions.retain(|session| !self.session.is_open() || self.session.id() != Some(&session.session_id));
         let time = |session: &SessionInfo| OffsetDateTime::parse(session.updated_at.as_deref()?, &Rfc3339).ok();
         sessions.sort_by_key(|session| std::cmp::Reverse(time(session)));
         let now = OffsetDateTime::now_utc();
@@ -217,13 +219,13 @@ impl App {
                 name: title.unwrap_or_else(|| id.clone()),
                 id,
                 detail: time(&session).map(|time| age(now - time)).unwrap_or_default(),
-                is_current: self.session.id() == Some(&session.session_id),
+                is_current: false,
                 does: Action::Resume(session.session_id),
             }
         });
         let items: Vec<Item<Action>> = items.collect();
         match items.is_empty() {
-            true => self.notice = Some("There are no sessions in this folder.".to_owned()),
+            true => self.notice = Some("There are no other sessions in this folder.".to_owned()),
             false => self.choose("Resume".to_owned(), items, ""),
         }
     }

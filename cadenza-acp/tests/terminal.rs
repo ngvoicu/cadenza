@@ -169,6 +169,7 @@ fn a_turn_the_person_stops_is_idle_and_no_success() {
     terminal.wait_root("working sleep");
     terminal.press(ESC);
     terminal.wait_root("idle");
+    terminal.wait("no word of stopping", |held| !held.shows("Stopping…"));
     let (_, log) = terminal.leave();
     assert_eq!(root(&log), ["idle", "working", "working sleep", "idle", "clear"]);
 }
@@ -406,7 +407,8 @@ fn an_earlier_session_is_shown_and_gone_on_with() {
     terminal.press(&format!("hello{ENTER}"));
     terminal.wait_root("done You said: hello");
     terminal.press(&format!("/resume{ENTER}"));
-    terminal.wait_screen("→ Mend the parser");
+    terminal
+        .wait("the last of the others", |held| held.shows("→ Mend the parser") && !held.shows("The one that is open"));
     terminal.press(ENTER);
     terminal.wait("what was in it", |held| {
         ["Mend the parser", "It is mended.", "Thanks", "Any time."].iter().all(|said| held.shows(said))

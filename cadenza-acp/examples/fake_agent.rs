@@ -194,6 +194,7 @@ impl Agent {
             Some("session/list") => {
                 let session = |id: &str, title: &str, at: &str| json!({"sessionId": id, "cwd": message["params"]["cwd"], "title": title, "updatedAt": at});
                 let sessions = json!([
+                    session(ROOT, "The one that is open", "2026-05-06T10:00:00Z"),
                     session("lost-fox", "Lost for good", "2026-01-02T10:00:00Z"),
                     session(EARLIER, "Mend the parser", "2026-03-04T10:00:00+02:00")
                 ]);

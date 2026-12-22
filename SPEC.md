@@ -36,10 +36,10 @@ vizual există deja în alte produse.
 - Un editor cu text pe mai multe linii, lipire, istoric de intrare și
   anulare. Răspunsurile apar progresiv. Apelurile de instrumente, erorile,
   întrebările și cererile de permisiune au reprezentări distincte.
-- Selector de agent la pornire. În conversație, `/model` și `/effort`
-  controlează opțiunile disponibile. `/resume` încarcă o sesiune existentă.
-  Comenzile proprii agentului rămân accesibile. Interfața distinge clar
-  comenzile clientului de cele ale agentului când numele coincid.
+- Selector de agent la pornire. În conversație, `/model`, `/effort` și
+  `/mode` controlează opțiunile disponibile. `/resume` încarcă o sesiune
+  existentă. Comenzile proprii agentului rămân accesibile. Interfața distinge
+  clar comenzile clientului de cele ale agentului când numele coincid.
 - O listă proprie de [servere MCP](#5-instrumentele), dată oricărui agent.
 - Starea agentului și a subagenților, spusă terminalului prin OSC 7501.
 
@@ -70,8 +70,8 @@ PiCadenza rămâne un proiect separat pentru utilizatorii Pi.
 
 | Agent | Lansare ACP | Verificat în Cadenza, cu contul real | Ce rămâne |
 |---|---|---|---|
-| Devin | `devin acp --process-model in-process` | Ture, permisiuni, model, reluare, server MCP | Întreruperea primei ture |
-| Mistral Vibe | `vibe-acp` | Ture, permisiuni, server MCP | Reluare, anulare, interpretarea consumului |
+| Devin | `devin acp --process-model in-process` | Ture, permisiuni, model, server MCP, oprire, reluare | Costul de operare |
+| Mistral Vibe | `vibe-acp` | Ture, permisiuni, server MCP, oprire, reluare | Costul de operare, interpretarea consumului |
 | Grok Build | `grok agent stdio` | Deschiderea sesiunii, conectarea la un server MCP. O tură numai cu un client de probă. | Modurile vechi din protocol, reluare, folosirea unui server MCP |
 | Muse Code | `muse acp` | Deschiderea sesiunii. Ture numai cu un client de probă. | Reluare. Versiunea 1.5.1 nu folosește serverele MCP primite. |
 | OpenCode | `opencode acp` | Neinstalat | Tot fluxul, cu două sesiuni în același director |
@@ -177,6 +177,9 @@ permisiune acordată o dată nu devine permanentă.
   serverele MCP din lista de acum, nu pe cele de la crearea sesiunii.
 - Evenimentele istorice nu declanșează comenzi, aprobări sau consum nou.
   Numai utilizatorul poate crea o sesiune înlocuitoare.
+- După o întrerupere, agentul poate spune că un instrument nu s-a terminat,
+  deși efectul lui s-a produs. Clientul nu are de unde să știe. Istoricul
+  arată apelul ca întrerupt, iar efectul se verifică la sursă.
 - Clientul nu salvează nimic: ID-ul sesiunii apare la ieșire, iar lista
   sesiunilor vine de la agent. Ciornele stau în memorie.
 - Afișăm separat informațiile disponibile despre consum, cost și context. O
@@ -190,14 +193,14 @@ permisiune acordată o dată nu devine permanentă.
 | ID | Probă | Rezultat necesar | Stadiu |
 |---|---|---|---|
 | T1 | Omul scrie când agentul cere o permisiune | Ciorna și cursorul rămân intacte. | Test automat |
-| T2 | Un instrument produce o valoare aleatorie. Repornim după tură și cerem valoarea. | Agentul reia ID-ul și redă valoarea. Instrumentul a rulat o singură dată. | De făcut. La Devin am verificat istoricul, modelul și tura următoare. |
-| T3 | Întrerupere înaintea primei ture, în timpul ei și după un efect extern | Sesiunea lipsă este vizibilă. Nu apare o conversație înlocuitoare sau o reexecuție automată. | Parțial, cu agent simulat |
-| T4 | Scoatem un server din listă, apoi reluăm sesiunea | Instrumentul lui nu mai poate fi apelat. | De făcut |
-| T5 | Refuz, permisiune unică, autentificare expirată | Niciun efect după refuz. Autentificarea se face în agent. | Test automat pentru blocaje. Refuzul pe agent real este de făcut. |
+| T2 | Un instrument produce o valoare aleatorie. Repornim după tură și cerem valoarea. | Agentul reia ID-ul și redă valoarea. Instrumentul a rulat o singură dată. | Reușit cu Devin și Vibe |
+| T3 | Întrerupere înaintea primei ture, în timpul ei și după un efect extern | Sesiunea lipsă este vizibilă. Nu apare o conversație înlocuitoare sau o reexecuție automată. | Reușit cu Devin și Vibe, în timpul unei permisiuni și după efect. Fără nicio tură, clientul nu propune reluarea. |
+| T4 | Scoatem un server din listă, apoi reluăm sesiunea | Instrumentul lui nu mai poate fi apelat. | Reușit cu Devin și Vibe |
+| T5 | Refuz, permisiune unică, autentificare expirată | Niciun efect după refuz. Autentificarea se face în agent. | Refuzul și permisiunea unică, reușite cu Devin și Vibe. Autentificarea expirată, test automat. |
 | T6 | Schimbăm între modele cu și fără variante. Agentul respinge o valoare | Selecția reflectă opțiunile confirmate și păstrează sesiunea. | Test automat. Schimbarea modelului, și pe Devin. |
-| T7 | Stări, limită de consum, anulare, text cu secvențe de terminal și proces oprit | Stările provin doar din client. | Test automat |
+| T7 | Stări, limită de consum, anulare, text cu secvențe de terminal și proces oprit | Stările provin doar din client. | Test automat. Anularea, și cu Devin și Vibe. |
 | T8 | Același server de browser la doi agenți: deschide pagina, apasă butonul, citește rezultatul | Pagina a primit clicul, iar agentul spune cuvântul apărut. | Reușit cu Devin și Vibe |
-| T9 | Închidem terminalul în repaus și sub sarcină | Clientul, agentul și serverele lui se opresc. | Test automat pentru client și agent. Serverele și sarcina sunt de făcut. |
+| T9 | Închidem terminalul în repaus și sub sarcină | Clientul, agentul și serverele lui se opresc. | Test automat pentru client și agent. Cu Devin și Vibe s-a oprit și serverul, în timpul unui instrument. |
 
 ### De ce un client propriu
 
@@ -211,10 +214,13 @@ mult decât un client mic. OSC 7501 nu a fost motivul, fiindcă se putea adăuga
 
 ### Ce rămâne de demonstrat
 
-1. **Reluarea cu efecte și drepturi**, adică T2–T4, pe Devin și Vibe.
-2. **Al doilea flux complet.** Vibe are ture, permisiuni și browser. Îi
-   lipsește reluarea pentru a îndeplini criteriul de produs alături de Devin.
-3. **Costul de operare.** Măsurăm cel puțin 20 de lansări pe aceeași
+[Criteriul de produs](#1-experiența-care-justifică-produsul) este îndeplinit
+cu Devin și Vibe, în versiunile testate. Păstrarea ciornei în timpul unei
+permisiuni este verificată numai automat.
+
+1. **Al treilea agent.** Grok are nevoie de modurile vechi din protocol și de
+   aceleași probe. Muse are nevoie de reluare, iar OpenCode de tot fluxul.
+2. **Costul de operare.** Măsurăm cel puțin 20 de lansări pe aceeași
    mașină, timpul până la sesiunea pregătită, RSS în repaus și în lucru și
    consumul întregului arbore. Raportăm mediana și p95, separat pentru client
    și agent.

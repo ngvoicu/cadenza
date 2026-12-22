@@ -402,6 +402,7 @@ impl App {
         let session = self.session.id().cloned();
         self.drop_prompts(|prompt| prompt.wait.id.is_some() && prompt.wait.session == session);
         self.footer.look_up_branch();
+        self.notice = None;
         match ended {
             Ok(reason) => self.session.turn_ended(reason),
             Err(error) => {

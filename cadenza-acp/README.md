@@ -34,6 +34,9 @@ O cerere a agentului preia tastele numai dacă ciorna este goală.
 | `/new` · `/resume` · `/quit` | sesiune nouă · o sesiune anterioară · ieșire |
 
 `/model swe 2.1` deschide lista filtrată, iar `/effort high` schimbă direct.
+Modul se schimbă numai din `/mode`, pentru că Shift+Tab schimbă effortul. La
+Grok, `/mode` nu este încă disponibil.
+
 Celelalte setări ale agentului au câte o comandă cu numele lor. În listă apar
 numai comenzile pe care agentul le poate îndeplini, iar valorile afișate sunt
 cele confirmate de el.
@@ -41,7 +44,7 @@ cele confirmate de el.
 În același meniu sunt comenzile agentului. Dacă una are numele unei comenzi a
 clientului, se scrie cu două bare: `//model` ajunge la agent ca `/model`.
 
-`/resume` cere agentului sesiunile din folderul curent și refolosește
+`/resume` cere agentului celelalte sesiuni din folderul curent și refolosește
 `session/load`. Istoricul primit se afișează, dar nu schimbă starea. Dacă
 sesiunea nu se deschide, clientul arată motivul și nu creează alta în loc.
 

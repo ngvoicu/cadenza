@@ -3,7 +3,8 @@
 20 decembrie 2026, actualizat pe 22 decembrie · macOS arm64 · [Specificația produsului](SPEC.md)
 
 **Verdict.** Am ales un client propriu în Rust, [`cadenza-acp`](cadenza-acp/README.md).
-Același client a dat același browser la doi agenți, Devin și Vibe.
+Același client duce fluxul complet cu doi agenți, Devin și Vibe: ture,
+permisiuni, același browser, oprire și reluare.
 Măsurătorile din 20 decembrie, făcute înaintea alegerii, rămân ca reper.
 
 ## 1. Ce putem refolosi
@@ -106,8 +107,8 @@ socketurile locale interzise.
 | Închidere prin EOF, proces nou, același director și profil | Ieșire 0. ID absent din lista returnată | Ieșire 0. ID prezent în listă |
 | `session/load` cu ID-ul anterior și configurația MCP retransmisă | `-32016 Session not found` | Reușit. Serverul a primit din nou `tools/list` |
 
-La Devin am reprodus lipsa sesiunii goale și fără MCP. Nu știm dacă o
-conversație care conține o tură ar avea același rezultat. La OpenCode nu am
+La Devin am reprodus lipsa sesiunii goale și fără MCP. O
+conversație care conține o tură se reia, după cum arată probele de mai jos. La OpenCode nu am
 verificat încă fidelitatea istoricului. Serverul de test a declarat un singur
 instrument inert. Descoperirea lui și executarea unui instrument cu
 autorizația corectă sunt verificări separate.
@@ -142,7 +143,31 @@ Apoi `cadenza-acp` a dat lui Devin și lui Vibe serverul de browser
 o pagină locală, au apăsat butonul și au spus cuvântul apărut. Serverul
 paginii a înregistrat clicul de fiecare dată.
 
-**Următoarea probă decisivă** este reluarea cu efecte și cu lista de servere
-schimbată, pe Devin și Vibe. Se verifică drepturile MCP după reluare și
-absența efectelor duplicate. Reluarea unei sesiuni cu ture nu este încă
-verificată la Muse, Vibe, Grok și OpenCode.
+### Reluarea cu efecte, 22 decembrie
+
+Un server MCP de test a dat un cuvânt aleatoriu și a notat fiecare apel.
+Rezultatele de mai jos vin din notele lui, nu din ce a spus agentul. Am rulat
+Devin 3000.18.2 cu SWE-2.1 și Vibe 3.2.7, prin `cadenza-acp`.
+
+| Probă | Devin | Vibe |
+|---|---|---|
+| Ieșire după tură, proces nou, `--resume` | Cuvântul redat, un singur apel | Cuvântul redat, un singur apel |
+| Reluare fără server în listă, apoi cerem instrumentul | Niciun apel. Agentul a primit `Server not found` | Niciun apel. Agentul spune că nu îl are |
+| Reluare cu serverul în listă, apoi cerem instrumentul | Al doilea apel, cuvânt nou | Al doilea apel, cuvânt nou |
+| Permisiune refuzată | Niciun apel | Niciun apel |
+| Client închis cât se cerea permisiunea, apoi `/resume` | Niciun apel | Niciun apel |
+| Client închis după efect, înaintea răspunsului, apoi `/resume` | Un singur apel | Un singur apel |
+| Esc după efect, apoi o tură nouă | Un singur apel, sesiunea continuă | Un singur apel, sesiunea continuă |
+| `--resume` cu un ID inexistent | Eroare cu motivul, nicio sesiune în loc | Eroare cu motivul, nicio sesiune în loc |
+
+La fiecare închidere s-au oprit clientul, agentul și serverul. Clientul a fost
+închis prin semnalul `SIGHUP`, pe care îl trimite un terminal la închidere.
+
+- După întreruperea cu efect, Devin a spus că apelul a fost anulat înainte de
+  final. Efectul se produsese. Răspunsul agentului nu dovedește lipsa lui.
+- După o reluare fără server, Devin nu a mai încercat instrumentul nici când
+  l-am pus la loc. Îl considera încă absent. Proba cu serverul în listă a
+  folosit de aceea o sesiune separată.
+
+Reluarea unei sesiuni cu ture nu este încă verificată la Muse, Grok și
+OpenCode.
