@@ -160,8 +160,10 @@ Devin 3000.18.2 cu SWE-2.1 și Vibe 3.2.7, prin `cadenza-acp`.
 | Esc după efect, apoi o tură nouă | Un singur apel, sesiunea continuă | Un singur apel, sesiunea continuă |
 | `--resume` cu un ID inexistent | Eroare cu motivul, nicio sesiune în loc | Eroare cu motivul, nicio sesiune în loc |
 
-La fiecare închidere s-au oprit clientul, agentul și serverul. Clientul a fost
-închis prin semnalul `SIGHUP`, pe care îl trimite un terminal la închidere.
+La fiecare închidere s-au oprit clientul, agentul și, dacă pornise, serverul.
+Pentru întreruperi am închis clientul prin semnalul `SIGHUP`, pe care îl
+trimite un terminal la închidere. Tot fără nicio cerere, `/mode` a schimbat
+modul și înapoi: `Plan` la Devin, `Ask` la Vibe.
 
 - După întreruperea cu efect, Devin a spus că apelul a fost anulat înainte de
   final. Efectul se produsese. Răspunsul agentului nu dovedește lipsa lui.
