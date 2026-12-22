@@ -1,15 +1,18 @@
 //! How the session is set up, as the agent last told it: its model, its effort, its mode.
 
 use agent_client_protocol::v1::schema::{
-    SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory as Category, SessionConfigOptionValue,
-    SessionConfigSelectOptions,
+    SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory as Category,
+    SessionConfigOptionValue, SessionConfigSelectOption, SessionConfigSelectOptions, SessionModeId, SessionModeState,
 };
 
 use crate::text;
 
-/// The agent always tells of all of it at once: one choice may change what the others are.
 #[derive(Debug, Default)]
-pub struct Settings(Vec<SessionConfigOption>);
+pub struct Settings {
+    options: Vec<SessionConfigOption>,
+    /// The mode, of an agent that tells of it in the protocol's older way: apart from the options.
+    mode: Option<SessionConfigOption>,
+}
 
 /// One of the values a setting can have.
 #[derive(Debug, PartialEq)]
@@ -23,22 +26,50 @@ pub struct Choice {
 }
 
 impl Settings {
-    pub fn new(options: Vec<SessionConfigOption>) -> Self {
-        Self(options)
+    pub fn new(options: Vec<SessionConfigOption>, modes: Option<SessionModeState>) -> Self {
+        let mode = modes.map(|modes| {
+            let choices = modes.available_modes.into_iter().map(|mode| {
+                SessionConfigSelectOption::new(mode.id.to_string(), mode.name).description(mode.description)
+            });
+            SessionConfigOption::select("mode", "Mode", modes.current_mode_id.to_string(), choices.collect::<Vec<_>>())
+                .category(Category::Mode)
+        });
+        Self { options, mode }
     }
 
+    /// The agent always tells of all the options at once: one choice may change what the others are.
+    pub fn configured(&mut self, options: Vec<SessionConfigOption>) {
+        self.options = options;
+    }
+
+    /// The agent is in this mode now, it says in the older way.
+    pub fn mode_changed(&mut self, now: &SessionModeId) {
+        if let Some(SessionConfigKind::Select(select)) = self.mode.as_mut().map(|mode| &mut mode.kind) {
+            select.current_value = now.to_string().into();
+        }
+    }
+
+    /// An option for the mode is the one that counts, when there is one.
     pub fn iter(&self) -> impl Iterator<Item = &SessionConfigOption> {
-        self.0.iter()
+        let mode = self.mode.iter().filter(|mode| self.options.iter().all(|option| command(option) != command(mode)));
+        self.options.iter().chain(mode)
+    }
+
+    /// The mode that this choice stands for, when it is to be set in the older way.
+    pub fn older_mode(&self, setting: &SessionConfigId, value: &SessionConfigOptionValue) -> Option<SessionModeId> {
+        let is_mode = self.mode.as_ref().is_some_and(|mode| mode.id == *setting);
+        let is_option = self.options.iter().any(|option| option.id == *setting);
+        value.as_value_id().filter(|_| is_mode && !is_option).map(|value| SessionModeId::new(value.to_string()))
     }
 
     /// The setting that `/{name}` is the command of.
     pub fn named(&self, name: &str) -> Option<&SessionConfigOption> {
-        self.0.iter().find(|option| command(option) == name)
+        self.iter().find(|option| command(option) == name)
     }
 
     /// The name of what the setting of this category is set to.
     pub fn current(&self, category: &Category) -> Option<String> {
-        current(self.0.iter().find(|option| option.category.as_ref() == Some(category))?)
+        current(self.iter().find(|option| option.category.as_ref() == Some(category))?)
     }
 }
 
@@ -99,7 +130,7 @@ mod tests {
                 {"group": "g", "name": "All", "options": [{"value": "a", "name": "A 1"}, {"value": "b", "name": "B 2"}]}]},
             {"id": "web search", "name": "Web search", "type": "boolean", "currentValue": true},
         ]);
-        let settings = Settings::new(serde_json::from_value(options).unwrap());
+        let settings = Settings::new(serde_json::from_value(options).unwrap(), None);
         assert_eq!(settings.iter().map(command).collect::<Vec<_>>(), ["model", "web-search"]);
         assert_eq!(settings.current(&Category::Model).as_deref(), Some("B 2"));
         assert_eq!(settings.current(&Category::ThoughtLevel), None);
@@ -108,5 +139,24 @@ mod tests {
             search.iter().map(|choice| (&*choice.name, choice.is_current)).collect::<Vec<_>>(),
             [("On", true), ("Off", false)]
         );
+    }
+
+    #[test]
+    fn a_mode_told_of_apart_is_a_setting_unless_an_option_is_the_mode() {
+        let modes = json!({"currentModeId": "a", "availableModes": [{"id": "a", "name": "Agent"}, {"id": "p", "name": "Plan"}]});
+        let mut settings = Settings::new(Vec::new(), serde_json::from_value(modes).unwrap());
+        assert_eq!(settings.current(&Category::Mode).as_deref(), Some("Agent"));
+        settings.mode_changed(&SessionModeId::new("p"));
+        assert_eq!(settings.current(&Category::Mode).as_deref(), Some("Plan"));
+        let value = SessionConfigOptionValue::value_id("a");
+        assert_eq!(settings.older_mode(&"mode".into(), &value), Some(SessionModeId::new("a")));
+        assert_eq!(settings.older_mode(&"effort".into(), &value), None);
+
+        let option = json!([{"id": "mode", "name": "Session Mode", "category": "mode", "type": "select",
+            "currentValue": "c", "options": [{"value": "c", "name": "Code"}]}]);
+        settings.configured(serde_json::from_value(option).unwrap());
+        assert_eq!(settings.iter().count(), 1);
+        assert_eq!(settings.current(&Category::Mode).as_deref(), Some("Code"));
+        assert_eq!(settings.older_mode(&"mode".into(), &value), None);
     }
 }

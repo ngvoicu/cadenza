@@ -5,7 +5,8 @@
 //! not against the library the client is built with.
 //!
 //! `--auth` makes it want a sign-in before it opens a session. `--slow` makes it tell of a session
-//! a while before it opens it, as Devin does.
+//! a while before it opens it, as Devin does. `--modes` makes it tell of modes in the protocol's
+//! older way, as Grok does.
 
 #![allow(clippy::expect_used, reason = "a client that breaks the protocol is to fail loudly")]
 
@@ -182,7 +183,11 @@ impl Agent {
                     update(ROOT, json!({"sessionUpdate": "config_option_update", "configOptions": self.options()}));
                     std::thread::sleep(Duration::from_millis(500));
                 }
-                respond(id, json!({"sessionId": ROOT, "configOptions": self.options()}));
+                let modes = std::env::args().any(|arg| arg == "--modes").then(|| {
+                    let mode = |id: &str, name: &str| json!({"id": id, "name": name});
+                    json!({"currentModeId": "default", "availableModes": [mode("default", "Agent"), mode("plan", "Plan"), mode("ask", "Ask")]})
+                });
+                respond(id, json!({"sessionId": ROOT, "configOptions": self.options(), "modes": modes}));
             }
             Some("session/load") if message["params"]["sessionId"] == EARLIER => {
                 self.servers = servers(&message["params"]["mcpServers"]);
@@ -210,6 +215,10 @@ impl Agent {
                 }
                 respond(id, json!({"configOptions": self.options()}));
             }
+            Some("session/set_mode") => match message["params"]["modeId"].as_str() {
+                Some("ask") => fail(id, -32602, "Not in your plan"),
+                _ => respond(id, json!({})),
+            },
             Some("session/new") => fail(id, -32000, "Authentication required"),
             Some("authenticate") => {
                 self.signed_in = true;
@@ -257,6 +266,7 @@ impl Agent {
                 say("Mended.\nIt was a typo.");
             }
             "servers" => say(&format!("Given: {}", self.servers)),
+            "begin" => update(ROOT, json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"})),
             "permit a long one" => {
                 let command: String = (1..=40).map(|n| format!("rm part-{n}\n")).collect();
                 let tool = json!({"toolCallId": "t1", "title": "Ran rm", "rawInput": {"command": command}});

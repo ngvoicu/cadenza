@@ -255,10 +255,10 @@ impl App {
                 self.leave_out_servers();
                 self.send(Command::Open(self.session.id().cloned(), self.servers.clone()));
             }
-            agent::Event::Opened { session, options } => {
+            agent::Event::Opened { session, options, modes } => {
                 self.signed_in();
                 self.session.opened(session);
-                self.settings = Settings::new(options);
+                self.settings = Settings::new(options, modes);
                 self.failure = None;
             }
             agent::Event::NotOpened(why) => {
@@ -275,7 +275,13 @@ impl App {
             }
             agent::Event::Configured(session, options) => {
                 if self.session.id() == Some(&session) {
-                    self.settings = Settings::new(options);
+                    self.settings.configured(options);
+                    self.notice = None;
+                }
+            }
+            agent::Event::ModeSet(session, mode) => {
+                if self.session.id() == Some(&session) {
+                    self.settings.mode_changed(&mode);
                     self.notice = None;
                 }
             }
@@ -327,7 +333,8 @@ impl App {
         if self.session.id().is_none_or(|own| own == session) {
             self.footer.apply(&update);
             match update {
-                SessionUpdate::ConfigOptionUpdate(update) => self.settings = Settings::new(update.config_options),
+                SessionUpdate::ConfigOptionUpdate(update) => self.settings.configured(update.config_options),
+                SessionUpdate::CurrentModeUpdate(update) => self.settings.mode_changed(&update.current_mode_id),
                 SessionUpdate::AvailableCommandsUpdate(update) => {
                     self.agent_commands = update.available_commands;
                     if self.menu.as_ref().is_some_and(|open| open.title.is_none()) {

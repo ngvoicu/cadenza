@@ -248,7 +248,11 @@ impl App {
     fn set(&mut self, setting: SessionConfigId, value: SessionConfigOptionValue) {
         let notice = match self.open_session() {
             Ok(session) => {
-                self.send(Command::Set(session.clone(), setting, value));
+                let session = session.clone();
+                self.send(match self.settings.older_mode(&setting, &value) {
+                    Some(mode) => Command::SetMode(session, mode),
+                    None => Command::Set(session, setting, value),
+                });
                 "Changing it…".to_owned()
             }
             Err(why) => why,

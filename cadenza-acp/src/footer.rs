@@ -121,7 +121,7 @@ mod tests {
                 "options": [{"value": "w", "name": "Other"}, {"value": "x", "name": name}]})
         };
         let options = json!([select("m", "model", "Fast 2"), select("t", "thought_level", "High")]);
-        let settings = Settings::new(serde_json::from_value(options).unwrap());
+        let settings = Settings::new(serde_json::from_value(options).unwrap(), None);
         footer.lines("devin", &settings, width).iter().map(ToString::to_string).collect()
     }
 

@@ -147,23 +147,23 @@ paginii a înregistrat clicul de fiecare dată.
 
 Un server MCP de test a dat un cuvânt aleatoriu și a notat fiecare apel.
 Rezultatele de mai jos vin din notele lui, nu din ce a spus agentul. Am rulat
-Devin 3000.18.2 cu SWE-2.1 și Vibe 3.2.7, prin `cadenza-acp`.
+Devin 3000.18.2 cu SWE-2.1, Vibe 3.2.7 și Grok 2.0.25, prin `cadenza-acp`.
 
-| Probă | Devin | Vibe |
-|---|---|---|
-| Ieșire după tură, proces nou, `--resume` | Cuvântul redat, un singur apel | Cuvântul redat, un singur apel |
-| Reluare fără server în listă, apoi cerem instrumentul | Niciun apel. Agentul a primit `Server not found` | Niciun apel. Agentul spune că nu îl are |
-| Reluare cu serverul în listă, apoi cerem instrumentul | Al doilea apel, cuvânt nou | Al doilea apel, cuvânt nou |
-| Permisiune refuzată | Niciun apel | Niciun apel |
-| Client închis cât se cerea permisiunea, apoi `/resume` | Niciun apel | Niciun apel |
-| Client închis după efect, înaintea răspunsului, apoi `/resume` | Un singur apel | Un singur apel |
-| Esc după efect, apoi o tură nouă | Un singur apel, sesiunea continuă | Un singur apel, sesiunea continuă |
-| `--resume` cu un ID inexistent | Eroare cu motivul, nicio sesiune în loc | Eroare cu motivul, nicio sesiune în loc |
+| Probă | Devin | Vibe | Grok |
+|---|---|---|---|
+| Ieșire după tură, proces nou, `--resume` | Cuvântul redat, un singur apel | Cuvântul redat, un singur apel | Cuvântul redat, un singur apel |
+| Reluare fără server în listă, apoi cerem instrumentul | Niciun apel. Agentul a primit `Server not found` | Niciun apel. Agentul spune că nu îl are | Niciun apel. Agentul a primit `Tool not found` |
+| Reluare cu serverul în listă, apoi cerem instrumentul | Al doilea apel, cuvânt nou | Al doilea apel, cuvânt nou | Al doilea apel, cuvânt nou |
+| Permisiune refuzată | Niciun apel | Niciun apel | Neverificat: nu a cerut permisiune |
+| Client închis cât se cerea permisiunea, apoi `/resume` | Niciun apel | Niciun apel | Neverificat: nu a cerut permisiune |
+| Client închis după efect, înaintea răspunsului, apoi `/resume` | Un singur apel | Un singur apel | Un singur apel |
+| Esc după efect, apoi o tură nouă | Un singur apel, sesiunea continuă | Un singur apel, sesiunea continuă | Un singur apel, sesiunea continuă |
+| `--resume` cu un ID inexistent | Eroare cu motivul, nicio sesiune în loc | Eroare cu motivul, nicio sesiune în loc | Eroare cu motivul, nicio sesiune în loc |
 
 La fiecare închidere s-au oprit clientul, agentul și, dacă pornise, serverul.
 Pentru întreruperi am închis clientul prin semnalul `SIGHUP`, pe care îl
 trimite un terminal la închidere. Tot fără nicio cerere, `/mode` a schimbat
-modul și înapoi: `Plan` la Devin, `Ask` la Vibe.
+modul și înapoi: `Plan` la Devin și Grok, `Ask` la Vibe.
 
 - După întreruperea cu efect, Devin a spus că apelul a fost anulat înainte de
   final. Efectul se produsese. Răspunsul agentului nu dovedește lipsa lui.
@@ -171,5 +171,10 @@ modul și înapoi: `Plan` la Devin, `Ask` la Vibe.
   l-am pus la loc. Îl considera încă absent. Proba cu serverul în listă a
   folosit de aceea o sesiune separată.
 
-Reluarea unei sesiuni cu ture nu este încă verificată la Muse, Grok și
-OpenCode.
+- Grok a folosit instrumentul fără să ceară permisiune, inclusiv pornit cu
+  `--permission-mode default` și cu o regulă `ask` în folderul de probă, care
+  nu era marcat ca sigur în Grok. După `grok inspect`, regulile veneau din
+  `~/.claude/settings.json`. Nu am confirmat că de acolo vine și lipsa
+  întrebării.
+
+Reluarea unei sesiuni cu ture nu este încă verificată la Muse și OpenCode.

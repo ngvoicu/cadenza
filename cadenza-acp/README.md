@@ -34,8 +34,9 @@ O cerere a agentului preia tastele numai dacă ciorna este goală.
 | `/new` · `/resume` · `/quit` | sesiune nouă · o sesiune anterioară · ieșire |
 
 `/model swe 2.1` deschide lista filtrată, iar `/effort high` schimbă direct.
-Modul se schimbă numai din `/mode`, pentru că Shift+Tab schimbă effortul. La
-Grok, `/mode` nu este încă disponibil.
+Modul se schimbă numai din `/mode`, pentru că Shift+Tab schimbă effortul.
+`/mode` merge și la agenții care își anunță modurile în forma mai veche a
+protocolului, cum face Grok.
 
 Celelalte setări ale agentului au câte o comandă cu numele lor. În listă apar
 numai comenzile pe care agentul le poate îndeplini, iar valorile afișate sunt
@@ -68,9 +69,13 @@ fără înlocuirea variabilelor. Lista se citește la pornire, iar agentul o
 primește la fiecare sesiune nouă sau reluată. Conversația începe cu numele
 serverelor date agentului.
 
-Browserul a mers cu Devin și Vibe. Grok se conectează și cere lista de
-instrumente, dar nu l-am pus să folosească unul. Muse Code 1.5.1 nu folosește
-serverele primite de la un client, deși numele lor apar în conversație.
+Browserul a mers cu Devin și Vibe, iar un instrument de test și cu Grok. Muse
+Code 1.5.1 nu folosește serverele primite de la un client, deși numele lor
+apar în conversație.
+
+Agentul hotărăște când cere permisiune. În probele noastre, Grok a folosit
+instrumentul fără să întrebe. El citește și regulile din
+`~/.claude/settings.json`.
 
 ## Aspect
 
@@ -143,4 +148,4 @@ cargo clippy --all-targets
 
 ## Încă neimplementat
 
-Modurile vechi din protocol, folosite de Grok, și Windows.
+Windows.

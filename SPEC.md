@@ -72,7 +72,7 @@ PiCadenza rămâne un proiect separat pentru utilizatorii Pi.
 |---|---|---|---|
 | Devin | `devin acp --process-model in-process` | Ture, permisiuni, model, server MCP, oprire, reluare | Costul de operare |
 | Mistral Vibe | `vibe-acp` | Ture, permisiuni, server MCP, oprire, reluare | Costul de operare, interpretarea consumului |
-| Grok Build | `grok agent stdio` | Deschiderea sesiunii, conectarea la un server MCP. O tură numai cu un client de probă. | Modurile vechi din protocol, reluare, folosirea unui server MCP |
+| Grok Build | `grok agent stdio` | Ture, mod, server MCP, oprire, reluare | O cerere de permisiune. În probe nu a cerut niciuna. |
 | Muse Code | `muse acp` | Deschiderea sesiunii. Ture numai cu un client de probă. | Reluare. Versiunea 1.5.1 nu folosește serverele MCP primite. |
 | OpenCode | `opencode acp` | Neinstalat | Tot fluxul, cu două sesiuni în același director |
 
@@ -123,6 +123,9 @@ care îl reproduce.
    lista la `config_option_update`. Dacă noul model pierde o opțiune,
    eliminăm controlul și vechea valoare. Agentul rămâne utilizabil când nu
    există selector de model sau de raționament.
+5. Un mod anunțat numai prin câmpul mai vechi `modes`, ca la Grok, este o
+   setare la fel ca celelalte și se schimbă prin `session/set_mode`. Dacă
+   agentul are și opțiunea, contează opțiunea.
 
 ## 5. Instrumentele
 
@@ -193,14 +196,14 @@ permisiune acordată o dată nu devine permanentă.
 | ID | Probă | Rezultat necesar | Stadiu |
 |---|---|---|---|
 | T1 | Omul scrie când agentul cere o permisiune | Ciorna și cursorul rămân intacte. | Test automat |
-| T2 | Un instrument produce o valoare aleatorie. Repornim după tură și cerem valoarea. | Agentul reia ID-ul și redă valoarea. Instrumentul a rulat o singură dată. | Reușit cu Devin și Vibe |
-| T3 | Întrerupere înaintea primei ture, în timpul ei și după un efect extern | Sesiunea lipsă este vizibilă. Nu apare o conversație înlocuitoare sau o reexecuție automată. | Reușit cu Devin și Vibe, în timpul unei permisiuni și după efect. Fără nicio tură, clientul nu propune reluarea. |
-| T4 | Scoatem un server din listă, apoi reluăm sesiunea | Instrumentul lui nu mai poate fi apelat. | Reușit cu Devin și Vibe |
+| T2 | Un instrument produce o valoare aleatorie. Repornim după tură și cerem valoarea. | Agentul reia ID-ul și redă valoarea. Instrumentul a rulat o singură dată. | Reușit cu Devin, Vibe și Grok |
+| T3 | Întrerupere înaintea primei ture, în timpul ei și după un efect extern | Sesiunea lipsă este vizibilă. Nu apare o conversație înlocuitoare sau o reexecuție automată. | Reușit după efect cu Devin, Vibe și Grok, iar în timpul unei permisiuni cu Devin și Vibe. Fără nicio tură, clientul nu propune reluarea. |
+| T4 | Scoatem un server din listă, apoi reluăm sesiunea | Instrumentul lui nu mai poate fi apelat. | Reușit cu Devin, Vibe și Grok |
 | T5 | Refuz, permisiune unică, autentificare expirată | Niciun efect după refuz. Autentificarea se face în agent. | Refuzul și permisiunea unică, reușite cu Devin și Vibe. Autentificarea expirată, test automat. |
 | T6 | Schimbăm între modele cu și fără variante. Agentul respinge o valoare | Selecția reflectă opțiunile confirmate și păstrează sesiunea. | Test automat. Schimbarea modelului, și pe Devin. |
-| T7 | Stări, limită de consum, anulare, text cu secvențe de terminal și proces oprit | Stările provin doar din client. | Test automat. Anularea, și cu Devin și Vibe. |
+| T7 | Stări, limită de consum, anulare, text cu secvențe de terminal și proces oprit | Stările provin doar din client. | Test automat. Anularea, și cu Devin, Vibe și Grok. |
 | T8 | Același server de browser la doi agenți: deschide pagina, apasă butonul, citește rezultatul | Pagina a primit clicul, iar agentul spune cuvântul apărut. | Reușit cu Devin și Vibe |
-| T9 | Închidem terminalul în repaus și sub sarcină | Clientul, agentul și serverele lui se opresc. | Test automat pentru client și agent. Cu Devin și Vibe s-a oprit și serverul, în timpul unui instrument. |
+| T9 | Închidem terminalul în repaus și sub sarcină | Clientul, agentul și serverele lui se opresc. | Test automat pentru client și agent. Cu Devin, Vibe și Grok s-a oprit și serverul, în timpul unui instrument. |
 
 ### De ce un client propriu
 
@@ -218,8 +221,8 @@ mult decât un client mic. OSC 7501 nu a fost motivul, fiindcă se putea adăuga
 cu Devin și Vibe, în versiunile testate. Păstrarea ciornei în timpul unei
 permisiuni este verificată numai automat.
 
-1. **Al treilea agent.** Grok are nevoie de modurile vechi din protocol și de
-   aceleași probe. Muse are nevoie de reluare, iar OpenCode de tot fluxul.
+1. **Al treilea agent.** La Grok lipsește o cerere de permisiune, acordată și
+   refuzată. Muse are nevoie de reluare, iar OpenCode de tot fluxul.
 2. **Costul de operare.** Măsurăm cel puțin 20 de lansări pe aceeași
    mașină, timpul până la sesiunea pregătită, RSS în repaus și în lucru și
    consumul întregului arbore. Raportăm mediana și p95, separat pentru client

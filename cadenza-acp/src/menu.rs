@@ -45,19 +45,20 @@ impl<T> Menu<T> {
         (self.query, self.at) = (query, 0);
     }
 
-    /// Those that have every word that is looked for, first those that start with it.
+    /// Those that have every word that is looked for: first the one that is called so, then those
+    /// that start with it.
     pub fn found(&self) -> Vec<&Item<T>> {
         let query = self.query.to_lowercase();
         let has_all = |item: &&Item<T>| {
             let text = format!("{} {}", item.name, item.id).to_lowercase();
             query.split_whitespace().all(|word| text.contains(word))
         };
-        let (first, rest): (Vec<_>, Vec<_>) = self
-            .items
-            .iter()
-            .filter(has_all)
-            .partition(|item| [&item.name, &item.id].iter().any(|text| text.to_lowercase().starts_with(&query)));
-        first.into_iter().chain(rest).collect()
+        let mut found: Vec<_> = self.items.iter().filter(has_all).collect();
+        found.sort_by_cached_key(|item| {
+            let called = [&item.name, &item.id].map(|text| text.to_lowercase());
+            (!called.contains(&query), !called.iter().any(|text| text.starts_with(&query)))
+        });
+        found
     }
 
     pub fn chosen(&self) -> Option<&Item<T>> {
@@ -109,7 +110,7 @@ mod tests {
     use super::*;
 
     fn menu(query: &str) -> Menu<usize> {
-        let names = ["Claude Opus 5.6", "SWE-2 High", "SWE-2.1 Medium", "XHigh", "High"];
+        let names = ["Claude Opus 5.6", "SWE-2 High", "SWE-2.1 Medium", "XHigh", "High Fast", "High"];
         let item = |(at, name): (usize, &str)| Item {
             name: name.to_owned(),
             id: format!("id-{at}"),
@@ -125,9 +126,9 @@ mod tests {
     }
 
     #[test]
-    fn it_finds_by_every_word_and_starts_with_what_starts_so() {
+    fn it_finds_by_every_word_and_starts_with_what_is_called_so() {
         assert_eq!(found("swe 2.1"), [2]);
-        assert_eq!(found("HIGH"), [4, 1, 3]);
+        assert_eq!(found("HIGH"), [5, 4, 1, 3]);
         assert_eq!(found("id-0"), [0]);
         assert_eq!(found("none"), [0; 0]);
         assert!(menu("none").chosen().is_none());
@@ -138,10 +139,10 @@ mod tests {
         let mut menu = menu("");
         let chosen = |menu: &Menu<usize>| menu.chosen().map(|item| item.does);
         assert_eq!(chosen(&menu), Some(2));
-        (0..3).for_each(|_| menu.down());
+        (0..4).for_each(|_| menu.down());
         assert_eq!(chosen(&menu), Some(0));
         menu.up();
-        assert_eq!((chosen(&menu), menu.place(3)), (Some(4), (4, 2)));
+        assert_eq!((chosen(&menu), menu.place(3)), (Some(5), (5, 3)));
         menu.search("swe".to_owned());
         assert_eq!((chosen(&menu), menu.place(3)), (Some(1), (0, 0)));
     }

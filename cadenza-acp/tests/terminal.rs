@@ -377,6 +377,25 @@ fn the_model_and_the_effort_are_what_the_agent_says_they_are() {
 }
 
 #[test]
+fn a_mode_in_the_older_way_is_one_of_the_settings() {
+    let mut terminal = Terminal::start(&["--modes"]);
+    terminal.wait_screen("Fake 1 • High • Agent");
+    terminal.press(&format!("/mode{ENTER}"));
+    terminal.wait_screen("→ Agent");
+    terminal.press(&format!("{DOWN}{ENTER}"));
+    terminal.wait("the mode, and nothing under way", |held| held.shows("High • Plan") && !held.shows("Changing it…"));
+    // Its other settings tell nothing of the mode.
+    terminal.press(&format!("/effort low{ENTER}"));
+    terminal.wait_screen("Fake 1 • Low • Plan");
+    terminal.press(&format!("/mode ask{ENTER}"));
+    terminal.wait_screen("Not in your plan");
+    terminal.wait_screen("Low • Plan");
+    // It may change by itself.
+    terminal.press(&format!("begin{ENTER}"));
+    terminal.wait_screen("Low • Agent");
+}
+
+#[test]
 fn a_session_that_is_told_of_before_it_is_open_is_not_ready() {
     let mut terminal = Terminal::run(&["--slow"], Some(FULL_REPLY), "");
     terminal.wait_screen("(fake_agent) Fake 1 • High");

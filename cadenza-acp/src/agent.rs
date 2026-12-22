@@ -14,8 +14,8 @@ use agent_client_protocol::v1::schema::{
     InitializeRequest, ListSessionsRequest, LoadSessionRequest, McpServer, NewSessionRequest, PermissionOption,
     PermissionOptionId, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     SelectedPermissionOutcome, SessionConfigId, SessionConfigOption, SessionConfigOptionValue, SessionId, SessionInfo,
-    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, StopReason, SubagentCapabilities,
-    ToolCallUpdate,
+    SessionModeId, SessionModeState, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
+    SetSessionModeRequest, StopReason, SubagentCapabilities, ToolCallUpdate,
 };
 use agent_client_protocol::{
     AcpAgent, AcpAgentConfig, Agent, Client, Error, ErrorCode, RequestCancellation, Result, is_connection_terminated,
@@ -37,11 +37,15 @@ pub enum Event {
         session: SessionId,
         /// How it is set up: its model, for one.
         options: Vec<SessionConfigOption>,
+        /// Its modes, when they are told of in the older way.
+        modes: Option<SessionModeState>,
     },
     /// It opened none, and why.
     NotOpened(String),
     /// The session is set up in another way, as the person asked.
     Configured(SessionId, Vec<SessionConfigOption>),
+    /// The same of its mode, which was set in the older way.
+    ModeSet(SessionId, SessionModeId),
     /// The sessions there are in this folder.
     Sessions(Vec<SessionInfo>),
     /// It did not do something the person asked for besides a turn, and why.
@@ -102,6 +106,7 @@ pub enum Command {
     /// Tell which sessions there are.
     List,
     Set(SessionId, SessionConfigId, SessionConfigOptionValue),
+    SetMode(SessionId, SessionModeId),
     Prompt(SessionId, String),
     Cancel(SessionId),
 }
@@ -225,7 +230,7 @@ fn run(command: Command, cx: &ConnectionTo<Agent>, cwd: &std::path::Path, tell: 
             let tell = Arc::clone(tell);
             cx.prepare_request(NewSessionRequest::new(cwd).mcp_servers(servers)).on_receiving_result(
                 async move |opened| {
-                    opened_or_not(opened.map(|opened| (opened.session_id, opened.config_options)), &tell);
+                    opened_or_not(opened.map(|opened| (opened.session_id, opened.config_options, opened.modes)), &tell);
                     Ok(())
                 },
             )
@@ -234,7 +239,7 @@ fn run(command: Command, cx: &ConnectionTo<Agent>, cwd: &std::path::Path, tell: 
             let tell = Arc::clone(tell);
             let request = LoadSessionRequest::new(session.clone(), cwd).mcp_servers(servers);
             cx.prepare_request(request).on_receiving_result(async move |opened| {
-                opened_or_not(opened.map(|opened| (session, opened.config_options)), &tell);
+                opened_or_not(opened.map(|opened| (session, opened.config_options, opened.modes)), &tell);
                 Ok(())
             })
         }
@@ -249,6 +254,17 @@ fn run(command: Command, cx: &ConnectionTo<Agent>, cwd: &std::path::Path, tell: 
             cx.prepare_request(request).on_receiving_result(async move |set| {
                 match set {
                     Ok(set) => tell(Event::Configured(session, set.config_options)),
+                    Err(error) => refused(&error, &tell),
+                }
+                Ok(())
+            })
+        }
+        Command::SetMode(session, mode) => {
+            let tell = Arc::clone(tell);
+            let request = SetSessionModeRequest::new(session.clone(), mode.clone());
+            cx.prepare_request(request).on_receiving_result(async move |set| {
+                match set {
+                    Ok(_) => tell(Event::ModeSet(session, mode)),
                     Err(error) => refused(&error, &tell),
                 }
                 Ok(())
@@ -282,9 +298,11 @@ fn is_gone(error: &Error) -> bool {
     is_connection_terminated(error) || is_incoming_transport_closed(error)
 }
 
-fn opened_or_not(opened: Result<(SessionId, Option<Vec<SessionConfigOption>>)>, tell: &Events) {
+type Opened = (SessionId, Option<Vec<SessionConfigOption>>, Option<SessionModeState>);
+
+fn opened_or_not(opened: Result<Opened>, tell: &Events) {
     match opened {
-        Ok((session, options)) => tell(Event::Opened { session, options: options.unwrap_or_default() }),
+        Ok((session, options, modes)) => tell(Event::Opened { session, options: options.unwrap_or_default(), modes }),
         Err(error) if error.code == ErrorCode::AUTH_REQUIRED => tell(Event::SignInNeeded(describe(&error))),
         Err(error) if is_gone(&error) => {}
         Err(error) => tell(Event::NotOpened(describe(&error))),
