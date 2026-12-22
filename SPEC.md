@@ -2,12 +2,12 @@
 
 **Un singur terminal pentru orice agent ACP, cu aceleași taste și aceleași instrumente.**
 
-Draft 0.3 · 22 decembrie 2026 · [Evaluare tehnică și măsurători](EVALUARE.md) · [Codul clientului](cadenza-acp/README.md)
+Draft 0.3 · 22 decembrie 2026 · [Evaluare tehnică și măsurători](EVALUARE.md) · [Folosire și cod](README.md)
 
 | Decizie | Stadiu |
 |---|---|
 | Produs independent, în `ngvoicu/cadenza` | Stabilit. Nu depinde de alt produs, serviciu sau cont propriu. |
-| Strategie de implementare | Client propriu în Rust, în [`cadenza-acp/`](cadenza-acp/README.md). [De ce](#de-ce-un-client-propriu). |
+| Strategie de implementare | Client propriu în Rust, în [`crates/`](README.md#cod). [De ce](#de-ce-un-client-propriu). |
 | Numele executabilului | `cadenza-acp`. [Un player de muzică](https://github.com/Qi-Zhan/cadenza) folosește deja `cadenza` în ecosistemul Rust. |
 
 ## 1. Experiența care justifică produsul
@@ -46,7 +46,8 @@ vizual există deja în alte produse.
 Agentul păstrează autentificarea, execuția instrumentelor, istoricul,
 compactarea și strategia de cache.
 
-Fără argumente, clientul arată agenții instalați. Toate formele de mai jos
+Fără argumente, clientul arată agenții instalați: cei cunoscuți și cei din
+[lista utilizatorului](README.md#agenții-tăi). Toate formele de mai jos
 sunt implementate.
 
 ```sh
@@ -70,8 +71,8 @@ PiCadenza rămâne un proiect separat pentru utilizatorii Pi.
 
 | Agent | Lansare ACP | Verificat în Cadenza, cu contul real | Ce rămâne |
 |---|---|---|---|
-| Devin | `devin acp --process-model in-process` | Ture, permisiuni, model, server MCP, oprire, reluare | Costul de operare |
-| Mistral Vibe | `vibe-acp` | Ture, permisiuni, server MCP, oprire, reluare | Costul de operare, interpretarea consumului |
+| Devin | `devin acp --process-model in-process` | Ture, permisiuni, model, server MCP, oprire, reluare | Costul cu agentul real |
+| Mistral Vibe | `vibe-acp` | Ture, permisiuni, server MCP, oprire, reluare | Costul cu agentul real, interpretarea consumului |
 | Grok Build | `grok agent stdio` | Ture, mod, server MCP, oprire, reluare | O cerere de permisiune. În probe nu a cerut niciuna. |
 | Muse Code | `muse acp` | Deschiderea sesiunii. Ture numai cu un client de probă. | Reluare. Versiunea 1.5.1 nu folosește serverele MCP primite. |
 | OpenCode | `opencode acp` | Neinstalat | Tot fluxul, cu două sesiuni în același director |
@@ -93,13 +94,18 @@ proprii. Un serviciu al furnizorului partajat cu alte aplicații rămâne sub
 controlul furnizorului.
 
 Clientul folosește [SDK-ul oficial Rust](https://agentclientprotocol.com/libraries/rust)
-cu funcția `process` (`agent-client-protocol` 5.9.0) și
+cu funcția `process` (`agent-client-protocol` 5.10) și
 [Ratatui](https://ratatui.rs/) 0.30.2, fără un runtime async separat.
 Rezultatul este un singur binar. Fiecare agent își păstrează dependențele.
 
+Codul are [patru pachete](README.md#cod). Nucleul conține sesiunea și
+conversația și nu știe nici de ACP, nici de ecran. O versiune nouă a
+protocolului sau altă interfață se adaugă lângă el, fără să îl schimbe.
+
 Pentru fiecare agent configurăm executabilul și argumentele separat. Pornim
 direct procesul, fără interpolarea textului conversației într-o comandă de
-shell. Comanda de lansare vine numai de la utilizator. Deschiderea unui
+shell. Comanda de lansare vine numai de la utilizator: din linia de comandă sau
+din lista lui de agenți. Deschiderea unui
 proiect nu instalează programe și nu pornește servere.
 
 Folosim [ACP v1](https://agentclientprotocol.com/protocol/v1/initialization).
@@ -140,7 +146,7 @@ singură dată în `~/.config/cadenza/mcp.json`. Cadenza nu execută instrumente
 | Controlul ecranului | De la agent, dacă îl are, sau dintr-un server MCP din listă. |
 
 - Lista folosește forma `mcpServers`, întâlnită și în alte programe.
-  [Formatul și un exemplu](cadenza-acp/README.md#servere-mcp).
+  [Formatul și un exemplu](README.md#servere-mcp).
 - Un program lipsă sau o listă greșită opresc pornirea, cu motivul exact.
   Conversația arată ce servere a primit agentul.
 - Un server cu adresă web ajunge numai la agenții care anunță că îl pot
@@ -161,7 +167,7 @@ singură dată în `~/.config/cadenza/mcp.json`. Cadenza nu execută instrumente
 
 Clientul implementează [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status)
 revizia 0.4 și emite stările doar către terminalele care răspund la
-interogare. [Corespondența completă](cadenza-acp/README.md#osc-7501) include
+interogare. [Corespondența completă](README.md#osc-7501) include
 subagenții ACP, fiecare cu înregistrarea lui. Textul agentului se redă ca
 text, fără a interpreta secvențe de control încorporate. Anularea cere
 `session/cancel` și așteaptă rezultatul turei. O anulare sau o limită atinsă
@@ -223,10 +229,10 @@ permisiuni este verificată numai automat.
 
 1. **Al treilea agent.** La Grok lipsește o cerere de permisiune, acordată și
    refuzată. Muse are nevoie de reluare, iar OpenCode de tot fluxul.
-2. **Costul de operare.** Măsurăm cel puțin 20 de lansări pe aceeași
-   mașină, timpul până la sesiunea pregătită, RSS în repaus și în lucru și
-   consumul întregului arbore. Raportăm mediana și p95, separat pentru client
-   și agent.
+2. **Costul cu un agent real.** Cu agentul simulat, sesiunea este pregătită în
+   6,8 ms, iar clientul ocupă 6,5 MiB în repaus și 20 MiB în lucru, ca mediane
+   din 30 de porniri. [Toate cifrele și metoda](EVALUARE.md#costul-cadenza-22-decembrie).
+   Rămâne de măsurat întregul arbore de procese cu Devin și Vibe.
 
 Pentru fiecare platformă și agent păstrăm versiunea, configurația fără
 secrete și rezultatul fiecărui test. Testele omise, blocate sau neaplicabile

@@ -1,0 +1,17 @@
+[package]
+name = "cadenza-core"
+description = "What a session with an agent is, whatever protocol the agent speaks and wherever it is shown"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cadenza-osc7501.workspace = true
+pulldown-cmark.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

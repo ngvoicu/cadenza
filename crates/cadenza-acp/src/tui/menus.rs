@@ -1,0 +1,287 @@
+//! The menus: commands, those of the client and of the agent, and what the client's have to
+//! choose from.
+
+use std::cmp::Reverse;
+use std::time::{Duration, SystemTime};
+
+use cadenza_core::agent::{AgentCommand, Earlier, SessionId};
+use cadenza_core::menu::{Item, Menu, Pressed};
+use cadenza_core::settings::{self, About, Setting, SettingId, Value};
+use cadenza_core::text;
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
+
+use super::app::App;
+use super::keys;
+
+/// A menu that is open.
+pub struct Open {
+    /// What is chosen in it. One without is of the commands, and is looked through by writing in
+    /// the draft.
+    pub title: Option<String>,
+    pub menu: Menu<Action>,
+}
+
+/// What choosing something does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    /// Does the client's command of this name.
+    Run(String),
+    /// Sends the agent's command, once what it takes is written when it takes something.
+    Write {
+        command: String,
+        takes_more: bool,
+    },
+    Set(SettingId, Value),
+    Resume(SessionId),
+}
+
+const NEW: &str = "new";
+const RESUME: &str = "resume";
+const QUIT: &str = "quit";
+
+impl App {
+    /// Opens the menu of commands while the draft is the start of one.
+    pub(super) fn look_up_commands(&mut self) {
+        let written = match self.draft.lines() {
+            [line] => line.strip_prefix('/').filter(|name| !name.contains(char::is_whitespace)),
+            _ => None,
+        };
+        self.menu = written.and_then(|written| {
+            // Only a command of the agent's that the client has too is written with two.
+            let (query, start) = written.strip_prefix('/').map_or((written, "/"), |name| (name, "//"));
+            let commands = self.commands().into_iter().filter(|command| command.name.starts_with(start));
+            let menu = Menu::new(commands.collect(), query);
+            (!menu.found().is_empty()).then_some(Open { title: None, menu })
+        });
+    }
+
+    /// Whether the key was one for the menu that is open.
+    pub(super) fn menu_key(&mut self, key: KeyEvent) -> bool {
+        let Some(Open { title, menu }) = &mut self.menu else { return false };
+        let is_choice = title.is_some();
+        match key.code {
+            KeyCode::PageUp | KeyCode::PageDown => return false,
+            KeyCode::Tab if is_choice => return false,
+            KeyCode::Tab => {
+                if let Some(item) = menu.chosen() {
+                    let name = format!("{} ", item.name);
+                    self.write(&name);
+                }
+                return true;
+            }
+            KeyCode::Up | KeyCode::Down | KeyCode::Esc => {}
+            KeyCode::Enter if key.modifiers.is_empty() => {}
+            // What a choice has no use for is not written in the draft, which is out of sight.
+            _ if is_choice => {}
+            _ => return false,
+        }
+        match keys::meaning(key).map(|key| menu.key(key)) {
+            Some(Pressed::Chosen(action)) => {
+                self.menu = None;
+                self.act(action);
+            }
+            Some(Pressed::Left) => self.menu = None,
+            Some(Pressed::Nothing) | None => {}
+        }
+        true
+    }
+
+    fn write(&mut self, text: &str) {
+        self.draft.clear();
+        self.draft.insert_str(text);
+        self.look_up_commands();
+    }
+
+    fn act(&mut self, action: Action) {
+        match action {
+            Action::Run(name) => {
+                self.write("");
+                self.run(&name, "");
+            }
+            Action::Write { command, takes_more } => {
+                // One that is written out already may well be meant without anything more.
+                let is_written = self.draft.lines().concat() == command;
+                self.write(&if takes_more && !is_written { format!("{command} ") } else { command });
+                self.menu = None;
+                if !takes_more || is_written {
+                    self.submit();
+                }
+            }
+            Action::Set(setting, value) => self.engine.set(setting, value),
+            Action::Resume(session) => self.open(Some(session)),
+        }
+    }
+
+    /// The client's own commands there are now, and what is said of each.
+    fn own_commands(&self) -> Vec<(String, String)> {
+        let settings = self.engine.settings().iter().map(|setting| {
+            let current = setting.current().map(|current| format!(" · {current}")).unwrap_or_default();
+            (setting.command(), format!("{}{current}", text::line(&setting.name)))
+        });
+        let mut commands: Vec<(String, String)> = settings.collect();
+        commands.push((NEW.to_owned(), "Start a new session".to_owned()));
+        if self.engine.can().load {
+            commands.push((RESUME.to_owned(), "Go on with an earlier session".to_owned()));
+        }
+        commands.push((QUIT.to_owned(), "Leave".to_owned()));
+        commands
+    }
+
+    fn commands(&self) -> Vec<Item<Action>> {
+        let own = self.own_commands();
+        let is_own = |name: &str| own.iter().any(|(own, _)| own == name);
+        let theirs = self.engine.commands().iter().map(|command| {
+            let name = text::line(&command.name);
+            let hint = command.takes.as_ref().map(|hint| format!(" {}", text::line(hint))).unwrap_or_default();
+            let written = if is_own(&name) { format!("//{name}") } else { format!("/{name}") };
+            Item {
+                id: name,
+                detail: format!("{}{hint}", text::line(&command.about)),
+                is_current: false,
+                does: Action::Write { command: written.clone(), takes_more: command.takes.is_some() },
+                name: written,
+            }
+        });
+        let theirs: Vec<Item<Action>> = theirs.collect();
+        let own = own.into_iter().map(|(name, detail)| Item {
+            name: format!("/{name}"),
+            id: name.clone(),
+            detail: format!("{detail} · cadenza"),
+            is_current: false,
+            does: Action::Run(name),
+        });
+        own.chain(theirs).collect()
+    }
+
+    /// Does what `text` says when it is a command of the client's own. When not, gives what it
+    /// says to the agent.
+    pub(super) fn run_own(&mut self, text: &str) -> Option<String> {
+        let Some(command) = text.strip_prefix('/') else { return Some(text.to_owned()) };
+        let (name, rest) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
+        if self.own_commands().iter().any(|(own, _)| own == name) {
+            self.write("");
+            self.run(name, rest.trim());
+            return None;
+        }
+        let theirs = |command: &AgentCommand| name.strip_prefix('/') == Some(&command.name);
+        Some(if self.engine.commands().iter().any(theirs) { command } else { text }.to_owned())
+    }
+
+    fn run(&mut self, name: &str, rest: &str) {
+        match name {
+            QUIT => self.leaving = true,
+            NEW => self.open(None),
+            RESUME if !rest.is_empty() => self.open(Some(rest.into())),
+            RESUME if self.engine.can().list => self.engine.look_up_sessions(),
+            RESUME => {
+                let notice = format!("{} does not list its sessions: /resume and an id.", self.engine.name());
+                self.engine.notify(notice);
+            }
+            _ => {
+                if let Some(setting) = settings::named(self.engine.settings(), name).cloned() {
+                    self.change(setting, rest);
+                }
+            }
+        }
+    }
+
+    /// Changes `setting` to the choice called `to`, or lets the person choose among those like it.
+    fn change(&mut self, setting: Setting, to: &str) {
+        let is_said = |said: &str| text::line(said).eq_ignore_ascii_case(to);
+        let is_it = |choice: &&settings::Choice| is_said(&choice.name) || is_said(&choice.value.to_string());
+        if let Some(choice) = setting.choices.iter().find(is_it) {
+            self.engine.set(setting.id, choice.value.clone());
+            return;
+        }
+        let items = setting.choices.into_iter().map(|choice| Item {
+            name: text::line(&choice.name),
+            id: text::line(&choice.value.to_string()),
+            detail: text::line(&choice.detail),
+            is_current: choice.is_current,
+            does: Action::Set(setting.id.clone(), choice.value),
+        });
+        self.choose(text::line(&setting.name), items.collect(), to);
+    }
+
+    fn choose(&mut self, title: String, items: Vec<Item<Action>>, query: &str) {
+        self.menu = Some(Open { title: Some(title), menu: Menu::new(items, query) });
+    }
+
+    pub(super) fn choose_session(&mut self, mut sessions: Vec<Earlier>) {
+        sessions.sort_by_key(|session| Reverse(session.updated));
+        let now = SystemTime::now();
+        let items = sessions.into_iter().map(|session| {
+            let id = text::line(&session.id.to_string());
+            let title = session.title.as_deref().map(text::line).filter(|title| !title.is_empty());
+            Item {
+                name: title.unwrap_or_else(|| id.clone()),
+                id,
+                detail: session.updated.map(|at| age(now.duration_since(at).unwrap_or_default())).unwrap_or_default(),
+                is_current: false,
+                does: Action::Resume(session.id),
+            }
+        });
+        let items: Vec<Item<Action>> = items.collect();
+        match items.is_empty() {
+            true => self.engine.notify("There are no other sessions in this folder."),
+            false => self.choose("Resume".to_owned(), items, ""),
+        }
+    }
+
+    /// Lets the person choose the model.
+    pub(super) fn choose_model(&mut self) {
+        if let Some(setting) = self.setting(About::Model, "model") {
+            self.change(setting, "");
+        }
+    }
+
+    /// Goes to the next level of effort, and from the last to the first.
+    pub(super) fn next_effort(&mut self) {
+        let setting = self.setting(About::Effort, "effort");
+        self.next(setting);
+    }
+
+    /// Goes to the next mode, and from the last to the first.
+    pub(super) fn next_mode(&mut self) {
+        let setting = self.setting(About::Mode, "mode");
+        self.next(setting);
+    }
+
+    fn next(&mut self, setting: Option<Setting>) {
+        let Some(Setting { id, mut choices, .. }) = setting else { return };
+        let next = choices.iter().position(|choice| choice.is_current).map_or(0, |at| (at + 1) % choices.len());
+        if next < choices.len() {
+            self.engine.set(id, choices.swap_remove(next).value);
+        }
+    }
+
+    /// The setting that is `about` something, which the person is told when there is none.
+    fn setting(&mut self, about: About, called: &str) -> Option<Setting> {
+        let setting = settings::of(self.engine.settings(), about).cloned();
+        if setting.is_none() {
+            self.engine.notify(format!("{} has no {called} to choose here.", self.engine.name()));
+        }
+        setting
+    }
+}
+
+fn age(age: Duration) -> String {
+    match age.as_secs() / 60 {
+        0 => "just now".to_owned(),
+        minutes @ 1..60 => format!("{minutes} min ago"),
+        minutes @ 60..1440 => format!("{} h ago", minutes / 60),
+        minutes @ 1440..2880 => format!("{} day ago", minutes / 1440),
+        minutes => format!("{} days ago", minutes / 1440),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_age_is_in_the_unit_it_is_read_best_in() {
+        let ages = [0, 59, 60, 60 * 24, 60 * 24 * 40].map(|minutes| age(Duration::from_secs(minutes * 60)));
+        assert_eq!(ages, ["just now", "59 min ago", "1 h ago", "1 day ago", "40 days ago"]);
+    }
+}

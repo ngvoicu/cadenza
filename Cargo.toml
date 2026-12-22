@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/cadenza-acp"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+cadenza-acp-v1 = { path = "crates/cadenza-acp-v1" }
+cadenza-core = { path = "crates/cadenza-core" }
+cadenza-osc7501 = { path = "crates/cadenza-osc7501" }
+
+agent-client-protocol = { version = "5.10", features = ["process"] }
+base64 = { version = "0.23", default-features = false, features = ["alloc"] }
+futures = "0.3"
+portable-pty = "0.9"
+pulldown-cmark = { version = "0.13.6", default-features = false }
+ratatui = "0.30"
+ratatui-textarea = "0.9"
+rustix = { version = "1", features = ["event"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+signal-hook = { version = "0.4", default-features = false, features = ["iterator"] }
+similar = "3.3.0"
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
+textwrap = { version = "0.16", default-features = false, features = ["unicode-width"] }
+time = { version = "0.3.55", default-features = false, features = ["std", "parsing"] }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
+vt100 = "0.18"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+print_stdout = "deny"
+
+# Code is coloured while it streams in, which is too slow with these unoptimized.
+[profile.dev.package."*"]
+opt-level = 2

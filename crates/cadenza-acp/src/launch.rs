@@ -1,0 +1,147 @@
+//! Which agent to start, from the command line.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::Path;
+
+use cadenza_core::config::AgentProfile;
+use cadenza_core::text;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    pub agent: AgentProfile,
+    /// The session to go on with.
+    pub resume: Option<String>,
+    /// The arguments that start this agent, without the session.
+    args: Vec<String>,
+}
+
+type Agents = BTreeMap<String, AgentProfile>;
+
+const RESUME: &str = "--resume";
+
+impl Launch {
+    /// The one that the arguments name, or without any every one of `agents` that is installed, for
+    /// the person to choose from. On anything else, how it is used.
+    pub fn all(
+        args: impl IntoIterator<Item = OsString>,
+        agents: &Agents,
+        is_installed: impl Fn(&str) -> bool,
+    ) -> Result<Vec<Self>, String> {
+        let mut args = args.into_iter().peekable();
+        if args.peek().is_some() {
+            return Self::from_args(args, agents).map(|launch| vec![launch]);
+        }
+        let installed = agents.values().filter(|agent| is_installed(&agent.command));
+        let installed: Vec<Self> = installed.map(|agent| Self::of(agent, None, vec![agent.name.clone()])).collect();
+        match installed.is_empty() {
+            true => Err(format!("none of the agents known by name is installed\n\n{}", usage(agents))),
+            false => Ok(installed),
+        }
+    }
+
+    /// `<agent>`, or `-- <command> [args…]`, with `--resume <session>` before the `--`.
+    fn from_args(args: impl IntoIterator<Item = OsString>, agents: &Agents) -> Result<Self, String> {
+        let args = args.into_iter().map(|arg| arg.into_string().map_err(|_| usage(agents)));
+        let mut args = args.collect::<Result<Vec<String>, String>>()?;
+        let end = args.iter().position(|arg| arg == "--").unwrap_or(args.len());
+        let resume = match args[..end].iter().position(|arg| arg == RESUME) {
+            Some(at) if at + 1 < end => args.drain(at..at + 2).nth(1),
+            Some(_) => return Err(usage(agents)),
+            None => None,
+        };
+        let agent = match args.as_slice() {
+            [first, command, rest @ ..] if first == "--" => {
+                let name = Path::new(command).file_stem().map(|name| name.to_string_lossy().into_owned());
+                AgentProfile {
+                    name: name.unwrap_or_else(|| command.clone()),
+                    command: command.clone(),
+                    args: rest.to_vec(),
+                    env: BTreeMap::new(),
+                }
+            }
+            [name] => agents.get(name).cloned().ok_or_else(|| usage(agents))?,
+            _ => return Err(usage(agents)),
+        };
+        Ok(Self::of(&agent, resume, args))
+    }
+
+    fn of(agent: &AgentProfile, resume: Option<String>, args: Vec<String>) -> Self {
+        Self { agent: AgentProfile { name: text::line(&agent.name), ..agent.clone() }, resume, args }
+    }
+
+    /// The command that starts the agent.
+    pub fn command_line(&self) -> String {
+        text::line(&[std::slice::from_ref(&self.agent.command), &self.agent.args].concat().join(" "))
+    }
+
+    /// The command that goes on with `session`.
+    pub fn resuming(&self, session: &str) -> String {
+        let quoted = |word: &str| {
+            let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c);
+            match !word.is_empty() && word.chars().all(is_plain) {
+                true => word.to_owned(),
+                false => format!("'{}'", word.replace('\'', r"'\''")),
+            }
+        };
+        let (name, command) = self.args.split_at(usize::from(self.args.first().is_some_and(|first| first != "--")));
+        let words = ["cadenza-acp"].into_iter().chain(name.iter().map(String::as_str)).chain([RESUME, session]);
+        words.chain(command.iter().map(String::as_str)).map(quoted).collect::<Vec<_>>().join(" ")
+    }
+}
+
+fn usage(agents: &Agents) -> String {
+    let names = agents.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+    format!(
+        "usage: cadenza-acp\n       cadenza-acp <agent> [--resume <session>]\n       cadenza-acp [--resume <session>] -- <command> [args…]\n\n\
+         agents: {names}"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use cadenza_core::config;
+
+    use super::*;
+
+    fn agents() -> Agents {
+        config::agents(None).unwrap()
+    }
+
+    fn launch(args: &[&str]) -> Result<Launch, String> {
+        Launch::from_args(args.iter().map(OsString::from), &agents())
+    }
+
+    #[test]
+    fn an_agent_is_started_by_name_or_by_command() {
+        let devin = launch(&["devin"]).unwrap();
+        assert_eq!(devin.agent.args, ["acp", "--process-model", "in-process"]);
+        let own = launch(&["--", "/opt/my-agent", "acp", "--flag"]).unwrap();
+        assert_eq!((own.agent.name.as_str(), own.agent.args.len()), ("my-agent", 2));
+        for wrong in
+            [&[][..], &["--"], &["unknown"], &["devin", "extra"], &["devin", "--resume"], &["--resume", "--", "a"]]
+        {
+            assert!(launch(wrong).unwrap_err().starts_with("usage:"), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn those_installed_are_there_to_choose_from() {
+        let all = Launch::all([], &agents(), |command| command == "vibe-acp");
+        assert_eq!(all.unwrap(), [launch(&["vibe"]).unwrap()]);
+        assert!(Launch::all([], &agents(), |_| false).unwrap_err().starts_with("none of the agents"));
+        assert_eq!(launch(&["devin"]).unwrap().command_line(), "devin acp --process-model in-process");
+    }
+
+    #[test]
+    fn a_session_is_gone_on_with_by_the_command_it_gives() {
+        let devin = launch(&["devin", "--resume", "calm-otter"]).unwrap();
+        assert_eq!((devin.agent.name.as_str(), devin.resume.as_deref()), ("devin", Some("calm-otter")));
+        assert_eq!(devin.resuming("a"), "cadenza-acp devin --resume a");
+        let own = launch(&["--resume", "it's; rm", "--", "my-agent", "--resume", "its own"]).unwrap();
+        assert_eq!(own.resume.as_deref(), Some("it's; rm"));
+        assert_eq!(own.agent.args, ["--resume", "its own"]);
+        let expected = r"cadenza-acp --resume 'it'\''s; rm' -- my-agent --resume 'its own'";
+        assert_eq!(own.resuming("it's; rm"), expected);
+    }
+}

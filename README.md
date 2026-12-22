@@ -1,0 +1,170 @@
+# Cadenza
+
+`cadenza-acp` este un client de terminal pentru agenți ACP. Îi spune terminalului ce face agentul
+prin [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status),
+revizia 0.4. [Specificația produsului](SPEC.md)
+
+```sh
+cargo run                          # alegi dintre agenții instalați
+cargo run -- devin                 # sau grok, muse, opencode, vibe
+cargo run -- -- my-agent acp       # orice altă comandă ACP
+cargo run -- devin --resume ID     # continuă o sesiune; la ieșire clientul scrie comanda întreagă
+```
+
+| Tastă | Efect |
+|---|---|
+| Enter · Ctrl+J | trimite · linie nouă |
+| / | deschide meniul de comenzi. Tab completează, Esc îl închide. |
+| Shift+Tab · Ctrl+T | trece la următorul nivel de effort · la următorul mod |
+| Ctrl+L | deschide lista de modele |
+| Tab | mută tastele între ciornă și cererea agentului |
+| Ctrl+O | arată tot ce au scris și au schimbat instrumentele, sau doar esențialul |
+| ↑ ↓ · Enter | alege · confirmă. La permisiuni nimic nu este ales dinainte. |
+| Esc | oprește tura sau renunță la întrebare |
+| ↑ ↓ · rotiță · PgUp PgDn | derulează conversația. Într-o ciornă cu mai multe linii, ↑ ↓ mută întâi cursorul. |
+| Ctrl+P · Ctrl+N | aduce o cerere anterioară · următoare |
+| Ctrl+C | oprește tura, golește ciorna, apoi iese |
+
+O cerere a agentului preia tastele numai dacă ciorna este goală.
+
+## Comenzi
+
+| Comandă | Efect |
+|---|---|
+| `/model` · `/effort` · `/mode` | alege modelul, nivelul de gândire, modul de lucru |
+| `/new` · `/resume` · `/quit` | sesiune nouă · o sesiune anterioară · ieșire |
+
+`/model swe 2.1` deschide lista filtrată, iar `/effort high` schimbă direct.
+Modul se schimbă cu `/mode` sau cu Ctrl+T, și la agenții care își anunță
+modurile în forma mai veche a protocolului, cum face Grok.
+
+Celelalte setări ale agentului au câte o comandă cu numele lor. În listă apar
+numai comenzile pe care agentul le poate îndeplini, iar valorile afișate sunt
+cele confirmate de el.
+
+În același meniu sunt comenzile agentului. Dacă una are numele unei comenzi a
+clientului, se scrie cu două bare: `//model` ajunge la agent ca `/model`.
+
+`/resume` cere agentului celelalte sesiuni din folderul curent și refolosește
+`session/load`. Istoricul primit se afișează, dar nu schimbă starea. Dacă
+sesiunea nu se deschide, clientul arată motivul și nu creează alta în loc.
+
+## Agenții tăi
+
+`cadenza-acp` cunoaște după nume Devin, Grok, Muse, OpenCode și Vibe. Pe ai tăi
+îi adaugi în `~/.config/cadenza/agents.json`. Dacă `XDG_CONFIG_HOME` este setat,
+fișierul stă acolo, în `cadenza/agents.json`:
+
+```json
+{
+  "agents": {
+    "lucru": { "command": "my-agent", "args": ["acp"], "env": { "MY_AGENT_PROFILE": "lucru" } }
+  }
+}
+```
+
+Apoi `cadenza-acp lucru` îl pornește, iar lista de la pornire îl arată dacă
+este instalat. Un nume deja cunoscut, de exemplu `devin`, pornește ce scrii tu.
+`args` și `env` pot lipsi. Fișierul se citește la pornire, iar o greșeală în
+el oprește pornirea, cu motivul exact.
+
+## Servere MCP
+
+Serverele din `~/.config/cadenza/mcp.json` ajung la orice agent pornești, pe
+lângă ale lui. Dacă `XDG_CONFIG_HOME` este setat, fișierul stă acolo, în
+`cadenza/mcp.json`. Exemplu cu un browser și cu un server la distanță:
+
+```json
+{
+  "mcpServers": {
+    "browser": { "command": "npx", "args": ["-y", "@playwright/mcp@0.0.88", "--headless", "--isolated", "--output-dir", "/tmp/cadenza-browser"] },
+    "docs": { "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer …" } }
+  }
+}
+```
+
+Fără `--headless` browserul are fereastră. Un program primește opțional `env`.
+O cale relativă, ca `./bin/server`, pornește de la folderul curent. Valorile se
+trimit exact cum sunt scrise, fără înlocuirea variabilelor. Lista se citește la pornire, iar agentul o
+primește la fiecare sesiune nouă sau reluată. Conversația începe cu numele
+serverelor date agentului.
+
+Browserul a mers cu Devin și Vibe, iar un instrument de test și cu Grok. Muse
+Code 1.5.1 nu folosește serverele primite de la un client, deși numele lor
+apar în conversație.
+
+Agentul hotărăște când cere permisiune. Grok preia modul automat din
+`~/.claude/settings.json`, dacă acolo `defaultMode` este `auto`, și atunci
+poate folosi un instrument fără să întrebe.
+
+## Aspect
+
+Așezarea în pagină și culorile sunt cele din tema `dark` a lui Pi. Mesajele
+omului și instrumentele stau pe fundal colorat, iar starea agentului este pe
+linia de deasupra ciornei. Subsolul arată folderul, branch-ul, costul,
+contextul, modelul, nivelul de gândire și modul, dacă agentul le trimite.
+
+Răspunsurile agentului sunt Markdown, cu tabele și cod colorat. Linkurile
+`http` și `https` se deschid din terminal, prin OSC 8. Dacă textul unui link
+arată altă adresă decât cea reală, adresa reală apare lângă el. Linkurile spre
+fișiere rămân text.
+
+| Terminal | Cum se deschide un link |
+|---|---|
+| Cu linkuri OSC 8 | cum cere terminalul, de obicei Cmd+click |
+| Terminal-ul Apple | [Cmd+dublu-clic](https://support.apple.com/guide/terminal/trmlshtcts/mac) pe adresa scrisă după fiecare link. Încă neverificat cu clientul. |
+
+O cerere de permisiune arată comanda întreagă sau modificarea din fișier.
+
+## OSC 7501
+
+Clientul întreabă terminalul o singură dată, înainte de a citi tastele. Dacă
+nu primește răspuns, nu trimite nicio stare.
+
+| Ce se întâmplă | Înregistrarea sesiunii |
+|---|---|
+| Sesiunea nu este încă deschisă | niciuna |
+| Agentul așteaptă o instrucțiune | `idle` |
+| O tură este în curs | `working`, cu pasul din plan sau ultimul instrument în `msg` și cu `progress` din plan |
+| Cere o permisiune, pune o întrebare, cere autentificare | `blocked` cu `permission`, `question` sau `auth` |
+| Tura s-a încheiat cu `end_turn` | `done`, cu prima linie a răspunsului |
+| Limită atinsă, refuz, eroare, proces oprit | `error`, cu motivul |
+| Tura a fost anulată | `idle` |
+| Omul apasă o tastă după `done` sau `error` | `idle`. Dacă procesul agentului s-a oprit, rămâne `error`. |
+| Clientul se închide | `clear` |
+
+Fiecare subagent anunțat prin [`subagent_update`](https://agentclientprotocol.com/protocol/v1/subagents)
+are înregistrarea lui, `agent-1`, iar cei porniți de el stau dedesubt,
+`agent-1/agent-2`. Când un subagent așteaptă o permisiune, el este `blocked`,
+iar sesiunea rămâne `working`.
+
+Între două cereri una după alta clientul trimite `working`. Altfel, două
+cereri cu același text ar părea terminalului una singură.
+
+Dacă agentul continuă de la sine după sfârșitul turei, sesiunea rămâne
+`done`: ACP v1 nu anunță când se termină o astfel de lucrare.
+
+## Cod
+
+Patru pachete, fiecare construit numai pe cele de deasupra lui:
+
+| Pachet | Rol | Depinde de |
+|---|---|---|
+| [`cadenza-osc7501`](crates/cadenza-osc7501/src/lib.rs) | protocolul 7501: raportul, interogarea, ce s-a schimbat | `base64` |
+| [`cadenza-core`](crates/cadenza-core/src/lib.rs) | sesiunea, conversația, întrebările, setările și listele tale, fără ecran și fără ACP | `cadenza-osc7501` |
+| [`cadenza-acp-v1`](crates/cadenza-acp-v1/src/lib.rs) | procesul agentului și traducerea din ACP v1 | `cadenza-core` |
+| [`cadenza-acp`](crates/cadenza-acp/src/main.rs) | programul: linia de comandă, tastele, ecranul | toate trei |
+
+În program, `src/platform` conține ce ține de sistemul de operare, iar
+`src/tui` ce se vede. `examples/fake_agent.rs` este un agent simulat, iar
+`tests/` pornește clientul real într-un terminal care aplică strict
+specificația.
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets
+```
+
+## Încă neimplementat
+
+Windows.

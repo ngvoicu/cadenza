@@ -1,0 +1,274 @@
+//! What an agent says and what it is told, in no protocol's own words.
+//!
+//! Text in here is as the agent wrote it: whoever shows it makes it safe first, with [`crate::text`].
+
+use std::fmt;
+use std::time::SystemTime;
+
+use crate::config::McpServer;
+use crate::form::{Content, Form};
+use crate::settings::{Setting, SettingId, Value};
+use crate::tool::{CallId, ToolCall, ToolChange};
+
+/// Makes a type of its own for each kind of id, so that one is never taken for another.
+macro_rules! ids {
+    ($($(#[$doc:meta])* $name:ident)+) => {$(
+        $(#[$doc])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+        pub struct $name(std::sync::Arc<str>);
+
+        impl From<&str> for $name {
+            fn from(id: &str) -> Self {
+                Self(id.into())
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    )+};
+}
+pub(crate) use ids;
+
+ids! {
+    SessionId
+    MessageId
+    /// Of a way to sign in.
+    SignInId
+    /// Of an answer to a request for permission.
+    PermissionId
+}
+
+/// What the agent says and asks, in the order it did.
+#[derive(Debug)]
+pub enum Event {
+    /// It is connected. These are the ways to sign in to it, and what it can do.
+    Connected {
+        sign_ins: Vec<SignIn>,
+        can: Can,
+    },
+    /// The session is open and set up so, and all there was in it has been told.
+    Opened(SessionId, Vec<Setting>),
+    /// It opened none, and why.
+    NotOpened(String),
+    /// The session is set up in another way, as the person asked.
+    Configured(SessionId, Vec<Setting>),
+    /// The sessions there are in this folder.
+    Sessions(Vec<Earlier>),
+    /// It did not do something the person asked for besides a turn, and why.
+    Refused(String),
+    /// There is no session, or no longer one that may be used: the person has to sign in. A turn
+    /// that was asked for never ran.
+    SignInNeeded(String),
+    SignedIn,
+    Update(SessionId, Update),
+    Ask(Ask),
+    /// The agent no longer waits for the answer to this.
+    Withdrawn(u64),
+    TurnEnded(Ending),
+    /// It is gone, and why when it did not go by itself.
+    Exited(Option<String>),
+}
+
+/// What the agent can do besides opening new sessions.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Can {
+    pub load: bool,
+    pub list: bool,
+    pub close: bool,
+    /// Use MCP servers that have a web address.
+    pub reach: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignIn {
+    pub id: SignInId,
+    pub name: String,
+}
+
+/// A session of before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Earlier {
+    pub id: SessionId,
+    pub title: Option<String>,
+    pub updated: Option<SystemTime>,
+}
+
+/// Something that goes on in a session, or in one beneath it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Update {
+    /// More of what is being said, in the message with this id when it has one.
+    Said {
+        by: Speaker,
+        message: Option<MessageId>,
+        text: String,
+    },
+    /// A tool call, new or told of anew.
+    Tool(ToolCall),
+    ToolChanged(CallId, ToolChange),
+    /// What one session told another, as far as it is known by now.
+    Message {
+        id: MessageId,
+        from: Option<SessionId>,
+        to: Option<SessionId>,
+        text: Option<String>,
+    },
+    /// More of the text of one.
+    MessageMore(MessageId, String),
+    Plan(Vec<Step>),
+    /// Of a session beneath this one: its title, empty when it has none, and what it does. None is
+    /// said of what stays as it was.
+    Subagent {
+        session: SessionId,
+        title: Option<String>,
+        doing: Option<Doing>,
+    },
+    /// All the commands the agent has now.
+    Commands(Vec<AgentCommand>),
+    /// How the session is set up now.
+    Settings(Vec<Setting>),
+    Usage(Usage),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Speaker {
+    Person,
+    Agent,
+    /// The agent, to itself.
+    Thought,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub text: String,
+    pub status: StepStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepStatus {
+    Pending,
+    UnderWay,
+    Completed,
+}
+
+/// What a subagent does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Doing {
+    Working,
+    /// It waits for the person.
+    Waiting,
+    Ended(Ending),
+    /// The agent does not say, or not in words that are known here.
+    Unknown,
+}
+
+/// How work came to its end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ending {
+    Finished,
+    Cancelled,
+    TokenLimit,
+    /// The limit of requests in one turn.
+    RequestLimit,
+    /// The agent would not go on.
+    Refused,
+    Failed(String),
+    /// It stopped, and why was not said: no success to show.
+    Unsaid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentCommand {
+    pub name: String,
+    pub about: String,
+    /// What is written after it, of a command that takes something.
+    pub takes: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Usage {
+    /// How many tokens of the context are used, and how many there are.
+    pub used: u64,
+    pub size: u64,
+    pub cost: Option<Cost>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cost {
+    pub amount: f64,
+    pub currency: String,
+}
+
+/// Something the agent waits for the person to answer.
+#[derive(Debug)]
+pub struct Ask {
+    pub id: u64,
+    pub what: Asked,
+}
+
+#[derive(Debug)]
+pub enum Asked {
+    Permission {
+        session: SessionId,
+        call: CallId,
+        /// What the question says of the call: it may be nothing.
+        change: ToolChange,
+        options: Vec<Permission>,
+        answer: Answer<PermissionId>,
+    },
+    Question {
+        /// None when it is about signing in or the like.
+        session: Option<SessionId>,
+        message: String,
+        /// None when it has a field there is no input for here.
+        form: Option<Form>,
+        /// None declines it.
+        answer: Answer<Option<Content>>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Permission {
+    pub id: PermissionId,
+    pub name: String,
+}
+
+/// The way an answer goes back. Dropping it without one cancels what was asked.
+pub struct Answer<T>(Box<dyn FnOnce(T) + Send>);
+
+impl<T> Answer<T> {
+    pub fn new(give: impl FnOnce(T) + Send + 'static) -> Self {
+        Self(Box::new(give))
+    }
+
+    pub fn give(self, answer: T) {
+        (self.0)(answer);
+    }
+}
+
+impl<T> fmt::Debug for Answer<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Answer")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    SignIn(SignInId),
+    /// Open this session again, or a new one, and give it these servers.
+    Open(Option<SessionId>, Vec<McpServer>),
+    Close(SessionId),
+    /// Tell which sessions there are.
+    List,
+    Set(SessionId, SettingId, Value),
+    Prompt(SessionId, String),
+    Cancel(SessionId),
+}
+
+/// The way to the agent. When it is dropped the agent is asked to go.
+pub trait AgentHandle {
+    /// It fails only once the agent is gone, which is told of by itself.
+    fn send(&self, command: Command);
+}

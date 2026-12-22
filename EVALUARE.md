@@ -2,7 +2,7 @@
 
 20 decembrie 2026, actualizat pe 22 decembrie · macOS arm64 · [Specificația produsului](SPEC.md)
 
-**Verdict.** Am ales un client propriu în Rust, [`cadenza-acp`](cadenza-acp/README.md).
+**Verdict.** Am ales un client propriu în Rust, [`cadenza-acp`](README.md).
 Același client duce fluxul complet cu doi agenți, Devin și Vibe: ture,
 permisiuni, același browser, oprire și reluare.
 Măsurătorile din 20 decembrie, făcute înaintea alegerii, rămân ca reper.
@@ -49,7 +49,8 @@ Am citit RSS cu `ps -p <pid> -o rss=` pentru procesul clientului, la circa
 350 ms după observarea cererii `session/prompt`. Este o singură citire pe
 rulare. Nu include procesele copil și nu măsoară vârful de memorie.
 Modul `exec` are mai puține responsabilități decât o interfață interactivă.
-Trei rulări locale oferă repere preliminare. Cadenza încă nu are măsurători.
+Trei rulări locale oferă repere preliminare. Cadenza a fost măsurată separat,
+cu alt simulator, deci cifrele ei de mai jos nu se compară direct cu acestea.
 
 ### Cum se repetă comparația
 
@@ -72,6 +73,45 @@ Trei rulări locale oferă repere preliminare. Cadenza încă nu are măsurător
    MCP, interogările și stările OSC, plus prezența răspunsului. O primă probă
    cu fereastra de citire de 1 s s-a închis înaintea răspunsului simulat.
    Am corectat fereastra înaintea seriei din tabel.
+
+### Costul Cadenza, 22 decembrie
+
+Am măsurat versiunea `--release`, cu 30 de porniri după 3 de încălzire, pe un
+Apple M4 Pro cu 24 GB și macOS 27.0.1. Agentul a fost simulatorul din proiect,
+tot în `--release`, fără cont și fără rețea. Calculatorul era folosit și pentru
+altele (încărcare medie 6–18).
+
+| Ce am măsurat | Mediană | p95 |
+|---|---:|---:|
+| De la pornire la sesiunea pregătită, client și agent | 6,8 ms | 7,9 ms |
+| Agentul singur, până la sesiune | 3,2 ms | 3,7 ms |
+| Memoria clientului în repaus | 6,5 MiB | 6,6 MiB |
+| Memoria agentului în repaus | 2,2 MiB | 2,3 MiB |
+| Memoria clientului în lucru, maxim | 20,0 MiB | 20,4 MiB |
+| Memoria agentului în lucru, maxim | 2,4 MiB | 2,4 MiB |
+| Memoria celor două procese în lucru, suma maximelor | 22,4 MiB | 22,8 MiB |
+
+Sunt două procese: clientul și agentul. Binarul are 10,7 MiB. Un agent real
+adaugă timpul, memoria și procesele lui, pe care nu le-am măsurat.
+
+Aceleași porniri au alternat cu versiunea dinaintea împărțirii în pachete.
+Medianele ei au fost 6,6 ms, 6,4 MiB în repaus și 19,9 MiB în lucru, iar
+binarul avea 10,2 MiB. Comparate rundă cu rundă, timpul nu diferă, iar
+versiunea nouă ocupă cu circa 0,1 MiB mai mult în repaus și 0,3 MiB în lucru.
+
+Pentru a repeta măsurătoarea:
+
+1. Construiește cu `cargo build --release --bins --examples` și pornește
+   `cadenza-acp -- <simulator>` într-un pseudoterminal de 120 × 40, unde
+   simulatorul este `target/release/examples/fake_agent`.
+2. Răspunde la interogarea OSC 7501. Sesiunea este pregătită când sosește
+   `state=idle`.
+3. După 0,5 s citește memoria (`ps -axo pid=,ppid=,rss=`) clientului și a
+   proceselor de sub el.
+4. Trimite `markdown`, apoi `work`: cod colorat și un tabel, apoi un plan,
+   fișiere citite și modificate și o comandă. Reține cea mai mare valoare a
+   fiecărui proces.
+5. Când compari două versiuni, alternează-le în fiecare rundă.
 
 ## 3. Ce fac agenții
 

@@ -1,0 +1,540 @@
+//! The protocol's types in the core's words. What the core has no word for is left out.
+
+use std::collections::BTreeMap;
+
+use agent_client_protocol::schema::MaybeUndefined;
+use agent_client_protocol::v1::schema::{
+    self as acp, AvailableCommandInput, ContentBlock, ElicitationContentValue, ElicitationPropertySchema,
+    ElicitationSchema, EmbeddedResource, EmbeddedResourceResource, IdleStopReason, MultiSelectItems, PlanEntryStatus,
+    SessionConfigOptionValue, SessionUpdate, StateUpdate, StopReason, ToolCallContent, ToolCallStatus, ToolKind,
+};
+use cadenza_core::agent::{
+    AgentCommand, Cost, Doing, Earlier, Ending, MessageId, Permission, SessionId, SignIn, Speaker, Step, StepStatus,
+    Update, Usage,
+};
+use cadenza_core::config::{McpServer, ServerAt};
+use cadenza_core::form::{self, Field, Form, Holds, Input};
+use cadenza_core::settings::Value;
+use cadenza_core::tool::{CallId, ToolCall, ToolChange, ToolContent, ToolInput, ToolStatus};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+pub fn session(id: &acp::SessionId) -> SessionId {
+    (&*id.to_string()).into()
+}
+
+fn message(id: &acp::MessageId) -> MessageId {
+    (&*id.to_string()).into()
+}
+
+fn call(id: &acp::ToolCallId) -> CallId {
+    (&*id.to_string()).into()
+}
+
+pub fn sign_in(method: &acp::AuthMethod) -> SignIn {
+    SignIn { id: (&*method.id().to_string()).into(), name: method.name().to_owned() }
+}
+
+pub fn permission(option: acp::PermissionOption) -> Permission {
+    Permission { id: (&*option.option_id.to_string()).into(), name: option.name }
+}
+
+pub fn earlier(info: acp::SessionInfo) -> Earlier {
+    let updated = info.updated_at.and_then(|at| OffsetDateTime::parse(&at, &Rfc3339).ok());
+    Earlier { id: session(&info.session_id), title: info.title, updated: updated.map(Into::into) }
+}
+
+pub fn servers(servers: Vec<McpServer>) -> Vec<acp::McpServer> {
+    let server = |McpServer { name, at }| match at {
+        ServerAt::Program { program, args, env } => {
+            let env = env.into_iter().map(|(name, value)| acp::EnvVariable::new(name, value)).collect();
+            acp::McpServer::Stdio(acp::McpServerStdio::new(name, program).args(args).env(env))
+        }
+        ServerAt::Address { url, headers } => {
+            let headers = headers.into_iter().map(|(name, value)| acp::HttpHeader::new(name, value)).collect();
+            acp::McpServer::Http(acp::McpServerHttp::new(name, url).headers(headers))
+        }
+    };
+    servers.into_iter().map(server).collect()
+}
+
+pub fn value(value: Value) -> SessionConfigOptionValue {
+    match value {
+        Value::Named(name) => SessionConfigOptionValue::value_id(name),
+        Value::Switch(is_on) => SessionConfigOptionValue::boolean(is_on),
+    }
+}
+
+/// None when there is nothing in it for the core.
+pub fn update(update: SessionUpdate) -> Option<Update> {
+    let said = |by: Speaker, chunk: acp::ContentChunk| Update::Said {
+        by,
+        message: chunk.message_id.as_ref().map(message),
+        text: content(&chunk.content),
+    };
+    Some(match update {
+        SessionUpdate::UserMessageChunk(chunk) => said(Speaker::Person, chunk),
+        SessionUpdate::AgentMessageChunk(chunk) => said(Speaker::Agent, chunk),
+        SessionUpdate::AgentThoughtChunk(chunk) => said(Speaker::Thought, chunk),
+        SessionUpdate::ToolCall(it) => Update::Tool(ToolCall {
+            id: call(&it.tool_call_id),
+            title: it.title,
+            status: status(it.status),
+            is_read: it.kind == ToolKind::Read,
+            content: contents(it.content),
+            places: places(it.locations),
+            input: it.raw_input.map(input),
+        }),
+        SessionUpdate::ToolCallUpdate(update) => {
+            let (id, change) = change(update);
+            Update::ToolChanged(id, change)
+        }
+        SessionUpdate::SessionMessage(it) => Update::Message {
+            id: message(&it.message_id),
+            from: it.sender_session_id.value().map(session),
+            to: it.recipient_session_id.value().map(session),
+            text: said_of(it.content.map_value(|blocks| blocks.iter().map(content).collect())),
+        },
+        SessionUpdate::SessionMessageChunk(chunk) => {
+            Update::MessageMore(message(&chunk.message_id), content(&chunk.content))
+        }
+        SessionUpdate::Plan(plan) => Update::Plan(plan.entries.into_iter().map(step).collect()),
+        SessionUpdate::SubagentUpdate(it) => Update::Subagent {
+            session: session(&it.session_id),
+            title: said_of(it.title),
+            doing: match &it.state {
+                MaybeUndefined::Undefined => None,
+                MaybeUndefined::Null => Some(Doing::Unknown),
+                MaybeUndefined::Value(state) => Some(doing(state)),
+            },
+        },
+        SessionUpdate::AvailableCommandsUpdate(update) => {
+            Update::Commands(update.available_commands.into_iter().map(command).collect())
+        }
+        SessionUpdate::UsageUpdate(usage) => Update::Usage(Usage {
+            used: usage.used,
+            size: usage.size,
+            cost: usage.cost.map(|cost| Cost { amount: cost.amount, currency: cost.currency }),
+        }),
+        _ => return None,
+    })
+}
+
+/// A text that may be left as it was, which is none, or taken back, which leaves it empty.
+fn said_of(text: MaybeUndefined<String>) -> Option<String> {
+    match text {
+        MaybeUndefined::Undefined => None,
+        MaybeUndefined::Null => Some(String::new()),
+        MaybeUndefined::Value(text) => Some(text),
+    }
+}
+
+/// What a piece of content says. What is no text is named.
+fn content(content: &ContentBlock) -> String {
+    match content {
+        ContentBlock::Text(content) => content.text.clone(),
+        ContentBlock::Image(_) => "[image]".to_owned(),
+        ContentBlock::Audio(_) => "[audio]".to_owned(),
+        ContentBlock::ResourceLink(link) => format!("[{}]", link.uri),
+        ContentBlock::Resource(EmbeddedResource {
+            resource: EmbeddedResourceResource::TextResourceContents(resource),
+            ..
+        }) => resource.text.clone(),
+        _ => "[resource]".to_owned(),
+    }
+}
+
+pub fn change(update: acp::ToolCallUpdate) -> (CallId, ToolChange) {
+    let fields = update.fields;
+    let change = ToolChange {
+        title: fields.title,
+        status: fields.status.map(status),
+        is_read: fields.kind.map(|kind| kind == ToolKind::Read),
+        content: fields.content.map(contents),
+        places: fields.locations.map(places),
+        input: fields.raw_input.map(input),
+    };
+    (call(&update.tool_call_id), change)
+}
+
+fn status(status: ToolCallStatus) -> ToolStatus {
+    match status {
+        ToolCallStatus::Completed => ToolStatus::Completed,
+        ToolCallStatus::Failed => ToolStatus::Failed,
+        _ => ToolStatus::UnderWay,
+    }
+}
+
+fn contents(contents: Vec<ToolCallContent>) -> Vec<ToolContent> {
+    let contents = contents.into_iter().filter_map(|it| match it {
+        ToolCallContent::Content(it) => Some(ToolContent::Text(content(&it.content))),
+        ToolCallContent::Diff(diff) => {
+            Some(ToolContent::Diff { old: diff.old_text.unwrap_or_default(), new: diff.new_text })
+        }
+        _ => None,
+    });
+    contents.collect()
+}
+
+fn places(locations: Vec<acp::ToolCallLocation>) -> Vec<std::path::PathBuf> {
+    locations.into_iter().map(|place| place.path).collect()
+}
+
+/// The protocol has no place for the command that is run, and this is where agents put it.
+fn input(raw: serde_json::Value) -> ToolInput {
+    ToolInput { command: raw.get("command").and_then(|command| command.as_str()).map(str::to_owned), all: raw }
+}
+
+fn step(entry: acp::PlanEntry) -> Step {
+    let status = match entry.status {
+        PlanEntryStatus::InProgress => StepStatus::UnderWay,
+        PlanEntryStatus::Completed => StepStatus::Completed,
+        _ => StepStatus::Pending,
+    };
+    Step { text: entry.content, status }
+}
+
+fn command(command: acp::AvailableCommand) -> AgentCommand {
+    let takes = command.input.map(|input| match input {
+        AvailableCommandInput::Unstructured(input) => input.hint,
+        _ => String::new(),
+    });
+    AgentCommand { name: command.name, about: command.description, takes }
+}
+
+pub fn ending(reason: StopReason) -> Ending {
+    match reason {
+        StopReason::EndTurn => Ending::Finished,
+        StopReason::Cancelled => Ending::Cancelled,
+        StopReason::MaxTokens => Ending::TokenLimit,
+        StopReason::MaxTurnRequests => Ending::RequestLimit,
+        StopReason::Refusal => Ending::Refused,
+        _ => Ending::Unsaid,
+    }
+}
+
+fn doing(state: &StateUpdate) -> Doing {
+    match state {
+        StateUpdate::Running(_) => Doing::Working,
+        StateUpdate::RequiresAction(_) => Doing::Waiting,
+        StateUpdate::Idle(idle) => Doing::Ended(match &idle.stop_reason {
+            Some(IdleStopReason::EndTurn) => Ending::Finished,
+            Some(IdleStopReason::Cancelled) => Ending::Cancelled,
+            Some(IdleStopReason::MaxTokens) => Ending::TokenLimit,
+            Some(IdleStopReason::MaxTurnRequests) => Ending::RequestLimit,
+            Some(IdleStopReason::Refusal) => Ending::Refused,
+            Some(IdleStopReason::Error(stop)) => {
+                Ending::Failed(stop.error.as_ref().map(|error| error.message.clone()).unwrap_or_default())
+            }
+            _ => Ending::Unsaid,
+        }),
+        _ => Doing::Unknown,
+    }
+}
+
+/// None when it holds a field there is no input for: it is not to be shown as another.
+pub fn form(schema: &ElicitationSchema) -> Option<Form> {
+    let required = schema.required.as_deref().unwrap_or_default();
+    let fields = schema.properties.iter().map(|(name, property)| {
+        let (title, input) = field(property)?;
+        Some(Field::new(name, title.unwrap_or(name), required.contains(name), input))
+    });
+    Some(Form::new(fields.collect::<Option<_>>()?))
+}
+
+/// The input a property is filled in with, and its title.
+fn field(property: &ElicitationPropertySchema) -> Option<(Option<&str>, Input)> {
+    let choice = |label: &str, value: &str| form::Choice::new(label, form::Value::Text(value.to_owned()));
+    let titled = |options: &[acp::EnumOption]| -> Vec<form::Choice> {
+        options.iter().map(|option| choice(&option.title, &option.value)).collect()
+    };
+    let plain = |values: &[String]| -> Vec<form::Choice> { values.iter().map(|value| choice(value, value)).collect() };
+    Some(match property {
+        ElicitationPropertySchema::String(schema) => {
+            let mut choices = titled(schema.one_of.as_deref().unwrap_or_default());
+            choices.extend(plain(schema.enum_values.as_deref().unwrap_or_default()));
+            let input = if choices.is_empty() {
+                let size = |size: Option<u32>, none: usize| size.map_or(none, |size| size as usize);
+                let (least, most) = (size(schema.min_length, 0), size(schema.max_length, usize::MAX));
+                Input::text(schema.default.clone(), Holds::Text { least, most })
+            } else {
+                Input::one(choices, schema.default.clone().map(form::Value::Text).as_ref())
+            };
+            (schema.title.as_deref(), input)
+        }
+        ElicitationPropertySchema::Integer(schema) => {
+            let (least, most) = (schema.minimum.unwrap_or(i64::MIN), schema.maximum.unwrap_or(i64::MAX));
+            let default = schema.default.map(|value| value.to_string());
+            (schema.title.as_deref(), Input::text(default, Holds::Integer { least, most }))
+        }
+        ElicitationPropertySchema::Number(schema) => {
+            let least = schema.minimum.unwrap_or(f64::NEG_INFINITY);
+            let most = schema.maximum.unwrap_or(f64::INFINITY);
+            let default = schema.default.map(|value| value.to_string());
+            (schema.title.as_deref(), Input::text(default, Holds::Number { least, most }))
+        }
+        ElicitationPropertySchema::Boolean(schema) => (schema.title.as_deref(), Input::yes_or_no(schema.default)),
+        ElicitationPropertySchema::Array(schema) => {
+            let choices = match &schema.items {
+                MultiSelectItems::String(items) => plain(&items.values),
+                MultiSelectItems::Titled(items) => titled(&items.options),
+                _ => return None,
+            };
+            let bound = |bound: Option<u64>, none| bound.map_or(none, |bound| usize::try_from(bound).unwrap_or(none));
+            let (least, most) = (bound(schema.min_items, 0), bound(schema.max_items, usize::MAX));
+            let default = schema.default.as_deref().unwrap_or_default();
+            (schema.title.as_deref(), Input::many(choices, default, least, most))
+        }
+        _ => return None,
+    })
+}
+
+pub fn content_of(content: form::Content) -> BTreeMap<String, ElicitationContentValue> {
+    let value = |value| match value {
+        form::Value::Text(text) => ElicitationContentValue::String(text),
+        form::Value::Integer(number) => number.into(),
+        form::Value::Number(number) => number.into(),
+        form::Value::Boolean(is_so) => ElicitationContentValue::Boolean(is_so),
+        form::Value::Many(chosen) => ElicitationContentValue::StringArray(chosen),
+    };
+    content.into_iter().map(|(name, it)| (name, value(it))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use cadenza_core::form::Outcome;
+    use cadenza_core::key::Key::{self, Confirm, Down, Erase, Left, Right, Typed};
+    use serde_json::{Value as Json, json};
+
+    use super::*;
+
+    /// An update as an agent sends it.
+    fn sent(update: Json) -> Option<Update> {
+        super::update(serde_json::from_value(update).expect("an update"))
+    }
+
+    fn text(text: &str) -> Json {
+        json!({"type": "text", "text": text})
+    }
+
+    #[test]
+    fn a_turn_ends_as_its_stop_reason_says() {
+        for (reason, expected) in [
+            ("end_turn", Ending::Finished),
+            ("cancelled", Ending::Cancelled),
+            ("max_tokens", Ending::TokenLimit),
+            ("max_turn_requests", Ending::RequestLimit),
+            ("refusal", Ending::Refused),
+        ] {
+            assert_eq!(ending(serde_json::from_value(json!(reason)).unwrap()), expected, "{reason}");
+        }
+    }
+
+    #[test]
+    fn what_is_said_is_told_by_whom_and_what_is_no_text_is_named() {
+        let said = |by, message: Option<&str>, text: &str| {
+            Some(Update::Said { by, message: message.map(Into::into), text: text.to_owned() })
+        };
+        let chunk = |kind: &str, content: Json| json!({"sessionUpdate": kind, "messageId": "m", "content": content});
+        assert_eq!(sent(chunk("user_message_chunk", text("a"))), said(Speaker::Person, Some("m"), "a"));
+        assert_eq!(sent(chunk("agent_message_chunk", text("a\u{1b}"))), said(Speaker::Agent, Some("m"), "a\u{1b}"));
+        let thought = json!({"sessionUpdate": "agent_thought_chunk", "content": text("b")});
+        assert_eq!(sent(thought), said(Speaker::Thought, None, "b"));
+        for (content, named) in [
+            (json!({"type": "image", "data": "", "mimeType": "image/png"}), "[image]"),
+            (json!({"type": "resource_link", "name": "a", "uri": "file:///a"}), "[file:///a]"),
+            (json!({"type": "resource", "resource": {"uri": "file:///a", "text": "inside"}}), "inside"),
+        ] {
+            assert_eq!(sent(chunk("agent_message_chunk", content)), said(Speaker::Agent, Some("m"), named));
+        }
+    }
+
+    #[test]
+    fn a_tool_call_is_told_whole_and_what_changes_of_it_alone() {
+        let call = json!({"sessionUpdate": "tool_call", "toolCallId": "1", "title": "Edit a", "kind": "edit",
+        "status": "in_progress", "locations": [{"path": "/a"}], "rawInput": {"command": "ls", "x": 1},
+        "content": [
+            {"type": "content", "content": text("out")},
+            {"type": "diff", "path": "/a", "newText": "new"},
+            {"type": "terminal", "terminalId": "t"},
+        ]});
+        let all = json!({"command": "ls", "x": 1});
+        let expected = ToolCall {
+            id: "1".into(),
+            title: "Edit a".to_owned(),
+            status: ToolStatus::UnderWay,
+            is_read: false,
+            content: vec![
+                ToolContent::Text("out".to_owned()),
+                ToolContent::Diff { old: String::new(), new: "new".to_owned() },
+            ],
+            places: vec!["/a".into()],
+            input: Some(ToolInput { command: Some("ls".to_owned()), all }),
+        };
+        assert_eq!(sent(call), Some(Update::Tool(expected.clone())));
+
+        let done =
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "1", "status": "completed", "kind": "read"});
+        let Some(Update::ToolChanged(id, change)) = sent(done) else { panic!("no change") };
+        let mut changed = expected.clone();
+        changed.update(change);
+        assert_eq!(id, "1".into());
+        assert_eq!(changed, ToolCall { status: ToolStatus::Completed, is_read: true, ..expected });
+        let failed = json!({"sessionUpdate": "tool_call", "toolCallId": "1", "title": "a", "status": "failed"});
+        assert!(matches!(sent(failed), Some(Update::Tool(ToolCall { status: ToolStatus::Failed, .. }))));
+    }
+
+    #[test]
+    fn what_a_subagent_does_is_as_it_was_or_unknown_or_what_is_said() {
+        let doing = |state: Json| {
+            let mut update = json!({"sessionUpdate": "subagent_update", "sessionId": "a"});
+            if state != json!("left out") {
+                update["state"] = state;
+            }
+            match sent(update) {
+                Some(Update::Subagent { doing, title: None, .. }) => doing,
+                other => panic!("{other:?}"),
+            }
+        };
+        let idle = |reason: &str| json!({"state": "idle", "stopReason": reason});
+        assert_eq!(doing(json!("left out")), None);
+        assert_eq!(doing(Json::Null), Some(Doing::Unknown));
+        assert_eq!(doing(json!({"state": "unknown"})), Some(Doing::Unknown));
+        assert_eq!(doing(json!({"state": "running"})), Some(Doing::Working));
+        assert_eq!(doing(json!({"state": "requires_action"})), Some(Doing::Waiting));
+        for (state, ending) in [
+            (idle("end_turn"), Ending::Finished),
+            (idle("cancelled"), Ending::Cancelled),
+            (idle("max_tokens"), Ending::TokenLimit),
+            (idle("max_turn_requests"), Ending::RequestLimit),
+            (idle("refusal"), Ending::Refused),
+            (json!({"state": "idle"}), Ending::Unsaid),
+            (
+                json!({"state": "idle", "stopReason": "error", "error": {"code": -32000, "message": "No key"}}),
+                Ending::Failed("No key".to_owned()),
+            ),
+        ] {
+            assert_eq!(doing(state.clone()), Some(Doing::Ended(ending)), "{state}");
+        }
+    }
+
+    #[test]
+    fn a_title_is_as_it_was_or_taken_back_or_what_is_said() {
+        for (title, expected) in [(None, None), (Some(Json::Null), Some("")), (Some(json!("Tester")), Some("Tester"))] {
+            let mut update = json!({"sessionUpdate": "subagent_update", "sessionId": "a"});
+            title.into_iter().for_each(|title| update["title"] = title);
+            let Some(Update::Subagent { title, .. }) = sent(update) else { panic!("no subagent") };
+            assert_eq!(title.as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn a_message_between_sessions_says_what_is_known_of_it() {
+        let whole = json!({"sessionUpdate": "session_message", "messageId": "n", "senderSessionId": "a",
+            "recipientSessionId": "b", "content": [text("And "), text("again")]});
+        let expected = Update::Message {
+            id: "n".into(),
+            from: Some("a".into()),
+            to: Some("b".into()),
+            text: Some("And again".to_owned()),
+        };
+        assert_eq!(sent(whole), Some(expected));
+        let bare = json!({"sessionUpdate": "session_message", "messageId": "n"});
+        assert_eq!(sent(bare), Some(Update::Message { id: "n".into(), from: None, to: None, text: None }));
+        let more = json!({"sessionUpdate": "session_message_chunk", "messageId": "n", "content": text("c")});
+        assert_eq!(sent(more), Some(Update::MessageMore("n".into(), "c".to_owned())));
+    }
+
+    #[test]
+    fn a_plan_the_commands_and_the_use_are_told() {
+        let entry = |content: &str, status: &str| json!({"content": content, "priority": "high", "status": status});
+        let plan = json!({"sessionUpdate": "plan",
+            "entries": [entry("Read", "completed"), entry("Write", "in_progress"), entry("Test", "pending")]});
+        let step = |(text, status): (&str, _)| Step { text: text.to_owned(), status };
+        let steps = [("Read", StepStatus::Completed), ("Write", StepStatus::UnderWay), ("Test", StepStatus::Pending)];
+        assert_eq!(sent(plan), Some(Update::Plan(steps.map(step).into())));
+
+        let commands = json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "compact", "description": "Shorten"}, {"name": "plan", "description": "Plan", "input": {"hint": "what"}}]});
+        let command = |name: &str, about: &str, takes: Option<&str>| AgentCommand {
+            name: name.to_owned(),
+            about: about.to_owned(),
+            takes: takes.map(str::to_owned),
+        };
+        let expected = vec![command("compact", "Shorten", None), command("plan", "Plan", Some("what"))];
+        assert_eq!(sent(commands), Some(Update::Commands(expected)));
+
+        let usage = json!({"sessionUpdate": "usage_update", "used": 26_400, "size": 272_000,
+            "cost": {"amount": 0.0761, "currency": "USD"}});
+        let cost = Some(Cost { amount: 0.0761, currency: "USD".to_owned() });
+        assert_eq!(sent(usage), Some(Update::Usage(Usage { used: 26_400, size: 272_000, cost })));
+        assert_eq!(sent(json!({"sessionUpdate": "session_info_update", "title": "a"})), None);
+    }
+
+    #[test]
+    fn a_session_of_before_has_the_time_it_says() {
+        let of = |at: &str| {
+            let info = json!({"sessionId": "a", "cwd": "/", "updatedAt": at});
+            earlier(serde_json::from_value(info).unwrap()).updated
+        };
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_772_611_200);
+        assert_eq!(of("2026-03-04T10:00:00+02:00"), Some(at));
+        assert_eq!(of("yesterday"), None);
+    }
+
+    #[test]
+    fn servers_are_given_as_the_protocol_wants_them() {
+        let pairs = |name: &str, value: &str| BTreeMap::from([(name.to_owned(), value.to_owned())]);
+        let args = vec!["-c".to_owned()];
+        let program = ServerAt::Program { program: "/bin/sh".into(), args, env: pairs("KEY", "y") };
+        let address = ServerAt::Address { url: "https://a.ro/mcp".to_owned(), headers: pairs("Authorization", "x") };
+        let given = [("browser", program), ("docs", address)].map(|(name, at)| McpServer { name: name.to_owned(), at });
+        assert_eq!(
+            serde_json::to_value(servers(given.into())).unwrap(),
+            json!([
+                {"name": "browser", "command": "/bin/sh", "args": ["-c"], "env": [{"name": "KEY", "value": "y"}]},
+                {"type": "http", "name": "docs", "url": "https://a.ro/mcp", "headers": [{"name": "Authorization", "value": "x"}]},
+            ])
+        );
+    }
+
+    fn asked(properties: Json, required: Json) -> Option<Form> {
+        let schema = json!({"type": "object", "properties": properties, "required": required});
+        form(&serde_json::from_value(schema).expect("a schema"))
+    }
+
+    fn press(form: &mut Form, keys: &[Key]) -> Outcome {
+        keys.iter().map(|key| form.key(*key)).last().expect("a key")
+    }
+
+    #[test]
+    fn every_kind_of_field_is_filled_in_and_sent() {
+        let mut form = asked(
+            json!({
+                "a_text": {"type": "string", "title": "Name"},
+                "b_one": {"type": "string", "enum": ["low", "high"]},
+                "c_whole": {"type": "integer", "minimum": 1, "maximum": 9},
+                "d_number": {"type": "number"},
+                "e_bool": {"type": "boolean", "default": true},
+                "f_many": {"type": "array", "items": {"type": "string", "enum": ["x", "y", "z"]}},
+                "g_empty": {"type": "string"},
+            }),
+            json!(["a_text", "b_one"]),
+        )
+        .unwrap();
+        press(&mut form, &[Typed('I'), Typed('o'), Typed('x'), Erase, Down]);
+        press(&mut form, &[Right, Right, Down, Typed('7'), Down, Typed('.'), Typed('5'), Down]);
+        press(&mut form, &[Left, Left, Left, Down, Typed(' '), Right, Right, Typed(' '), Down, Down]);
+        assert_eq!(form.rows()[0].text, "Name*: Io▏");
+        let Outcome::Sent(content) = press(&mut form, &[Confirm]) else { panic!("{:?}", form.problem()) };
+        assert_eq!(
+            serde_json::to_value(content_of(content)).unwrap(),
+            json!({"a_text": "Io", "b_one": "high", "c_whole": 7, "d_number": 0.5, "e_bool": false, "f_many": ["x", "z"]})
+        );
+    }
+
+    #[test]
+    fn a_field_of_an_unknown_kind_is_not_shown_as_another() {
+        assert!(asked(json!({"n": {"type": "_colour"}}), json!([])).is_none());
+    }
+}
