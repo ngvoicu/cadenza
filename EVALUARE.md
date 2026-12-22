@@ -1,0 +1,148 @@
+# Cadenza · Evaluarea clienților și agenților ACP
+
+20 decembrie 2026, actualizat pe 22 decembrie · macOS arm64 · [Specificația produsului](SPEC.md)
+
+**Verdict.** Am ales un client propriu în Rust, [`cadenza-acp`](cadenza-acp/README.md).
+Același client a dat același browser la doi agenți, Devin și Vibe.
+Măsurătorile din 20 decembrie, făcute înaintea alegerii, rămân ca reper.
+
+## 1. Ce putem refolosi
+
+| Client testat | Ce oferă deja | Ce am observat în versiunea testată |
+|---|---|---|
+| [acp-tui 0.12.0](https://github.com/FasterPHP/acp-tui) · Bun 1.4.5 · Apache-2.0 | Interfață completă, permisiuni, istoric, reluare după ID, comenzi ACP arbitrare | A trimis interogarea OSC 7501. După răspunsul terminalului, nu am primit stări în timpul turei. Lista MCP a fost goală. |
+| [Toad 0.6.20](https://github.com/batrachianai/toad) · Python 3.14.11 · AGPL-3.0 | Interfață interactivă, sesiuni multiple, reluare, lansare prin comandă | Nu am observat OSC 7501. Lista MCP a fost goală. Păstrăm Toad ca referință de interacțiune. |
+| [acpx 0.27.1](https://github.com/openclaw/acpx) · Node 26.15.0 · MIT | Automatizare, JSON, permisiuni, [sesiuni partajate](https://github.com/openclaw/acpx/blob/main/docs/shared-sessions.md) și observare | În modul `exec` a transmis serverul cerut prin [`--mcp-config`](https://github.com/openclaw/acpx/blob/main/docs/config.md). Experiența de terminal interactiv ar trebui adăugată separat. |
+
+Am verificat și codul distribuit. În acp-tui, `dist/chunk-8fv4gfpd.js` la
+liniile 10050, 10066 și 10079 construiește cererile de creare, încărcare și
+reluare cu `mcpServers: []`. În Toad, `toad/acp/agent.py` la liniile 748–751
+și 796 trimite lista goală la creare și încărcare. Agenții pot avea și
+servere MCP proprii. Cerința noastră este să adăugăm un server **pentru
+rularea curentă**, fără să modificăm setările personale.
+
+**Nu am adaptat acp-tui.** Serverele MCP ale utilizatorului ar fi cerut o
+copie divergentă.
+[Motivele complete](SPEC.md#de-ce-un-client-propriu) sunt în specificație.
+
+**acpx rămâne de evaluat** pentru o integrare fără interfață, separat de
+clientul interactiv. Nu am testat în această probă modul partajat al acpx.
+Înainte de a-l folosi verificăm și cine pornește procesele MCP, cum se închid
+și cine le poate controla.
+
+## 2. Măsurători ale clienților
+
+Am folosit un agent ACP v1 simulat în Python 3.14. Fiecare client a pornit
+într-un pseudoterminal de 125 × 36, cu directoare temporare separate.
+Nu am folosit conturi, modele sau servere de producție. Fiecare dintre cele
+nouă ture măsurate a transmis un prompt și a afișat răspunsul de test.
+
+| Client | Până la primirea `session/new` de către simulator, ms | Mediană, ms | RSS client, KiB | Mediană, MiB |
+|---|---|---:|---|---:|
+| acp-tui | 453 / 453 / 464 | 453 | 121168 / 120912 / 122032 | 118,3 |
+| Toad | 960 / 961 / 1002 | 961 | 110208 / 111216 / 110224 | 107,6 |
+| acpx exec | 172 / 173 / 169 | 172 | 90448 / 89344 / 90208 | 88,1 |
+
+Timpul include lansarea procesului, izolarea macOS și pornirea simulatorului.
+Am citit RSS cu `ps -p <pid> -o rss=` pentru procesul clientului, la circa
+350 ms după observarea cererii `session/prompt`. Este o singură citire pe
+rulare. Nu include procesele copil și nu măsoară vârful de memorie.
+Modul `exec` are mai puține responsabilități decât o interfață interactivă.
+Trei rulări locale oferă repere preliminare. Cadenza încă nu are măsurători.
+
+### Cum se repetă comparația
+
+1. Folosește versiunile din tabel și un director temporar pentru fiecare
+   client. Păstrează același mediu între repetările aceluiași client. Începe
+   cu o probă de încălzire. Blochează accesul la conturi și la rețeaua externă.
+2. Simulatorul răspunde la `initialize` cu versiunea 1, `loadSession: true`,
+   `sessionCapabilities.list` și `sessionCapabilities.resume`. La
+   `session/new` notează ora și numele serverelor MCP, apoi întoarce
+   `sample-1`. La `session/list` întoarce o listă goală.
+3. Pornește separat `acp-tui . -- <simulator>`, `toad acp "<simulator>" .`
+   și `acpx --format json --agent "<simulator>" --mcp-config ./mcp.json --deny-all exec CADENZA_REQUEST`.
+   Fișierul acpx declară un singur server fictiv numit `sample-board`.
+   Simulatorul îi înregistrează numele fără a-l executa.
+4. Răspunde la interogarea OSC 7501 cu aceleași stări și tipuri de blocaj
+   ca terminalul CF4. Trimite `CADENZA_REQUEST` în interfețele interactive.
+   Simulatorul așteaptă 1,05 s, transmite un fragment text `CADENZA_RESPONSE`
+   prin `session/update`, apoi `end_turn`. Observă și intervalul de după răspuns.
+5. Alternează ordinea clienților. Înregistrează separat timpul, RSS, serverele
+   MCP, interogările și stările OSC, plus prezența răspunsului. O primă probă
+   cu fereastra de citire de 1 s s-a închis înaintea răspunsului simulat.
+   Am corectat fereastra înaintea seriei din tabel.
+
+## 3. Ce fac agenții
+
+### Fără autentificare, 20 decembrie
+
+Am lansat fiecare comandă cu un client de probă minimal, independent de
+cele trei interfețe. Am trimis `initialize` cu `protocolVersion: 1` și
+`clientCapabilities: {}`, apoi `session/new` cu directorul absolut de test
+și lista MCP goală. Toți cinci au răspuns la inițializare și au declarat
+suport pentru imagini în prompt. Nu am trimis niciun prompt unui agent real.
+
+| Agent și versiune | Comanda testată | Anunță `load` / `resume` | Rezultat la creare |
+|---|---|---|---|
+| [Devin](https://docs.devin.ai/cli/acp/zed) 3000.17.20 | `devin acp --process-model in-process` | da / nu | ID primit. Opțiuni `mode`, `model`. |
+| [Muse Code](https://dev.meta.ai/docs/muse-code/changelog) 1.5.1 | `muse acp` | da / da | Autentificare necesară, `-32000`. |
+| [Mistral Vibe](https://docs.mistral.ai/vibe/code/use-vibe-in-other-ides) 3.2.7 | `vibe-acp` | da / da | Autentificare necesară, `-32000`. |
+| [Grok Build](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/15-agent-mode.md) 2.0.25 | `grok --no-auto-update agent stdio` | da / da | Autentificare necesară, `-32000`. Versiunea provine din numele binarului instalat. |
+| [OpenCode](https://opencode.ai/docs/cli/acp/) 1.19.6 | `opencode acp` | da / da | ID primit. Opțiuni `model`, `mode`. |
+
+Primele patru programe erau instalate. OpenCode a rulat din pachetul temporar
+`opencode-darwin-arm64`. Inițial, izolarea a blocat biblioteca Python pentru
+Vibe și pornirea serverului privat OpenCode. Am permis citirea mediului
+Python necesar și conexiuni locale pe loopback pentru OpenCode. Accesul
+extern a rămas blocat. Nu presupunem că toți agenții funcționează cu toate
+socketurile locale interzise.
+
+### Reluarea sesiunii și serverul MCP
+
+| Verificare | Devin în proces propriu | OpenCode |
+|---|---|---|
+| `session/load` imediat, în același proces, fără MCP | Reușit | Reușit |
+| `session/new` cu un server MCP de test prin stdio | Serverul a primit inițializarea | Serverul a primit inițializarea și `tools/list` |
+| Închidere prin EOF, proces nou, același director și profil | Ieșire 0. ID absent din lista returnată | Ieșire 0. ID prezent în listă |
+| `session/load` cu ID-ul anterior și configurația MCP retransmisă | `-32016 Session not found` | Reușit. Serverul a primit din nou `tools/list` |
+
+La Devin am reprodus lipsa sesiunii goale și fără MCP. Nu știm dacă o
+conversație care conține o tură ar avea același rezultat. La OpenCode nu am
+verificat încă fidelitatea istoricului. Serverul de test a declarat un singur
+instrument inert. Descoperirea lui și executarea unui instrument cu
+autorizația corectă sunt verificări separate.
+
+### Cu conturi reale, 22 decembrie
+
+Devin 3000.18.2 cu SWE-2.1 a rulat ture complete în `cadenza-acp`, cu
+permisiuni acordate o dată. După oprire, un proces nou a încărcat sesiunea cu
+`session/load`, a redat istoricul, a păstrat modelul și a continuat cu o tură
+nouă. Pe 20 decembrie, cu versiunea 3000.17.20, sesiunea fără nicio tură
+lipsea după restart. Nu am repetat acea probă pe versiunea nouă.
+
+Fiecare agent a primit apoi aceeași întrebare printr-un client de probă, fără
+servere MCP de la client. Am observat căutarea web la toți patru. Celelalte
+coloane conțin numai ce a declarat agentul despre instrumentele lui.
+
+| Agent și versiune | Căutare web, observată | Citirea unei pagini, declarat | Browser controlat, declarat | Controlul ecranului, declarat |
+|---|---|---|---|---|
+| Devin 3000.18.2 | da | da | nu | da |
+| Muse Code 1.5.1 | da | da | nu | nu |
+| Mistral Vibe 3.2.7 | da | nu | nu | nu |
+| Grok Build 2.0.25 | da | da | nu | nu |
+
+Am cerut și deschiderea unei sesiuni cu un server MCP de test, fără niciun
+prompt. În 6 secunde, Vibe și Grok i-au cerut lista de instrumente, Devin
+l-a inițializat, iar Muse nu l-a pornit. La primul prompt, Muse a spus că nu
+are instrumentul, și când l-am dat prin opțiunea lui `--config`. Un server dat
+prin adresă web nu a fost contactat la deschiderea sesiunii.
+
+Apoi `cadenza-acp` a dat lui Devin și lui Vibe serverul de browser
+`@playwright/mcp` 0.0.88, din `~/.config/cadenza/mcp.json`. Amândoi au deschis
+o pagină locală, au apăsat butonul și au spus cuvântul apărut. Serverul
+paginii a înregistrat clicul de fiecare dată.
+
+**Următoarea probă decisivă** este reluarea cu efecte și cu lista de servere
+schimbată, pe Devin și Vibe. Se verifică drepturile MCP după reluare și
+absența efectelor duplicate. Reluarea unei sesiuni cu ture nu este încă
+verificată la Muse, Vibe, Grok și OpenCode.

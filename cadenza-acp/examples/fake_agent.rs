@@ -1,0 +1,396 @@
+//! An ACP agent that does what the prompt names, for the tests and to try the client with:
+//! `cargo run --example fake_agent` is started by `cadenza-acp -- target/debug/examples/fake_agent`.
+//!
+//! It writes the protocol's JSON by hand, so that it checks the client against the protocol and
+//! not against the library the client is built with.
+//!
+//! `--auth` makes it want a sign-in before it opens a session. `--slow` makes it tell of a session
+//! a while before it opens it, as Devin does.
+
+#![allow(clippy::expect_used, reason = "a client that breaks the protocol is to fail loudly")]
+
+use std::io::{BufRead as _, Write as _};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+const ROOT: &str = "sess/root:1";
+/// A session of before, that `session/load` opens again.
+const EARLIER: &str = "calm-otter";
+
+const MARKDOWN: &str = "\
+## What was wrong
+
+`take_word` read **past the end** of the text. See [the ACP docs](https://agentclientprotocol.com/protocol/v1/overview), \
+or https://github.com/openai/codex/issues/1.
+
+1. The length is now *checked*:
+
+   ```rust
+   // Never past the end.
+   fn take_word(input: &str, len: usize) -> &str {
+       let end = len.min(input.len());
+       &input[..end]
+   }
+   ```
+
+2. The tests cover it:
+   - an empty text
+   - a word that ends ~~before~~ with the text
+
+| Test | Before | After |
+|---|:-:|--:|
+| `empty` | failed | 1 ms |
+| `last word` | failed | 2 ms |
+
+> Nothing else uses it.
+";
+
+struct Agent {
+    messages: Receiver<Value>,
+    signed_in: bool,
+    next_id: u64,
+    model: String,
+    effort: String,
+    /// The names and programs of the servers the last session was given.
+    servers: String,
+}
+
+fn main() {
+    let (sender, messages) = channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if sender.send(serde_json::from_str(&line).expect("a message")).is_err() {
+                return;
+            }
+        }
+    });
+    let signed_in = !std::env::args().any(|arg| arg == "--auth");
+    let (model, effort) = ("fake-1".to_owned(), "high".to_owned());
+    let mut agent = Agent { messages, signed_in, next_id: 100, model, effort, servers: String::new() };
+    while let Ok(message) = agent.messages.recv() {
+        agent.answer(&message);
+    }
+}
+
+fn write(message: Value) {
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{message}").and_then(|()| out.flush()).ok();
+}
+
+fn respond(id: &Value, result: Value) {
+    write(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+}
+
+fn fail(id: &Value, code: i32, message: &str) {
+    write(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}));
+}
+
+fn update(session: &str, update: Value) {
+    write(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": update}}));
+}
+
+fn say(text: &str) {
+    update(ROOT, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}));
+}
+
+fn subagent(parent: &str, id: &str, title: &str, state: Value) {
+    update(parent, json!({"sessionUpdate": "subagent_update", "sessionId": id, "title": title, "state": state}));
+}
+
+fn commands(session: &str) {
+    let command = |name: &str, description: &str| json!({"name": name, "description": description});
+    let mut plan = command("plan", "Plan without changing anything");
+    plan["input"] = json!({"hint": "[what to plan]"});
+    let commands = json!([command("compact", "Shorten the conversation"), plan, command("model", "The agent's own")]);
+    update(session, json!({"sessionUpdate": "available_commands_update", "availableCommands": commands}));
+}
+
+/// What the session of before had in it.
+fn earlier() {
+    let chunk = |kind: &str, text: &str| {
+        update(EARLIER, json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}}))
+    };
+    chunk("user_message_chunk", "Mend ");
+    chunk("user_message_chunk", "the parser");
+    subagent(EARLIER, "child:9", "Reviewer", json!({"state": "running"}));
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "e1", "title": "cargo test", "status": "completed"});
+    update(EARLIER, call);
+    chunk("agent_message_chunk", "It is **mended**.");
+    chunk("user_message_chunk", "Thanks");
+    chunk("agent_message_chunk", "Any time.");
+}
+
+/// A file that is read, one that is changed, and a command that is run.
+fn tools() {
+    let written = |text: &str| json!([{"type": "content", "content": {"type": "text", "text": text}}]);
+    let place = json!([{"path": "/work/src/parser.rs"}]);
+    let body = |end: &str| {
+        format!(
+            "fn take_word(input: &str) -> &str {{\n    let start = 0;\n    let end = {end};\n    &input[start..end]\n}}\n"
+        )
+    };
+    let diff = json!([{"type": "diff", "path": "/work/src/parser.rs",
+        "oldText": body("start + len"), "newText": body("(start + len).min(input.len())")}]);
+    let tests: String = (1..=8).map(|n| format!("test parser::case_{n} ... ok\n")).collect();
+    for (id, kind, title, places, content) in [
+        ("w1", "read", "Read src/parser.rs:40-88", place.clone(), written("40 lines")),
+        ("w2", "edit", "Edit src/parser.rs", place, diff),
+        ("w3", "execute", "cargo test parser", json!([]), written(&tests)),
+    ] {
+        update(
+            ROOT,
+            json!({"sessionUpdate": "tool_call", "toolCallId": id, "kind": kind, "title": title,
+            "status": "in_progress", "locations": places}),
+        );
+        pause();
+        update(
+            ROOT,
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed",
+            "content": content}),
+        );
+    }
+}
+
+/// The names of `given`, each with the program it is and what that is told.
+fn servers(given: &Value) -> String {
+    let server =
+        |server: &Value| format!("{} {} {} {}", server["name"], server["command"], server["args"], server["env"]);
+    given.as_array().expect("servers").iter().map(server).collect::<Vec<_>>().join(", ")
+}
+
+fn pause() {
+    std::thread::sleep(Duration::from_millis(50));
+}
+
+impl Agent {
+    fn answer(&mut self, message: &Value) {
+        let id = &message["id"];
+        match message["method"].as_str() {
+            Some("initialize") => {
+                let capabilities = &message["params"]["clientCapabilities"];
+                assert!(capabilities["subagents"].is_object() && capabilities["elicitation"]["form"].is_object());
+                let methods = json!([{"id": "browser", "name": "Sign in with a browser"}]);
+                let capabilities = json!({"loadSession": true, "sessionCapabilities": {"list": {}, "close": {}}});
+                respond(id, json!({"protocolVersion": 1, "agentCapabilities": capabilities, "authMethods": methods}));
+            }
+            Some("session/new") if self.signed_in => {
+                self.servers = servers(&message["params"]["mcpServers"]);
+                commands(ROOT);
+                if std::env::args().any(|arg| arg == "--slow") {
+                    update(ROOT, json!({"sessionUpdate": "config_option_update", "configOptions": self.options()}));
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                respond(id, json!({"sessionId": ROOT, "configOptions": self.options()}));
+            }
+            Some("session/load") if message["params"]["sessionId"] == EARLIER => {
+                self.servers = servers(&message["params"]["mcpServers"]);
+                earlier();
+                respond(id, json!({"configOptions": self.options()}));
+                commands(EARLIER);
+            }
+            Some("session/load") => fail(id, -32002, "No such session"),
+            Some("session/list") => {
+                let session = |id: &str, title: &str, at: &str| json!({"sessionId": id, "cwd": message["params"]["cwd"], "title": title, "updatedAt": at});
+                let sessions = json!([
+                    session("lost-fox", "Lost for good", "2026-01-02T10:00:00Z"),
+                    session(EARLIER, "Mend the parser", "2026-03-04T10:00:00+02:00")
+                ]);
+                respond(id, json!({"sessions": sessions}));
+            }
+            Some("session/close") => respond(id, json!({})),
+            Some("session/set_config_option") => {
+                let value = message["params"]["value"].as_str().expect("a value").to_owned();
+                match message["params"]["configId"].as_str() {
+                    _ if value == "locked" => return fail(id, -32602, "Not in your plan"),
+                    Some("model") => self.model = value,
+                    _ => self.effort = value,
+                }
+                respond(id, json!({"configOptions": self.options()}));
+            }
+            Some("session/new") => fail(id, -32000, "Authentication required"),
+            Some("authenticate") => {
+                self.signed_in = true;
+                respond(id, json!({}));
+            }
+            Some("session/prompt") => {
+                let prompt = message["params"]["prompt"][0]["text"].as_str().expect("a prompt").to_owned();
+                let session = message["params"]["sessionId"].as_str().expect("a session");
+                self.turn(id, session, &prompt);
+            }
+            _ => {}
+        }
+    }
+
+    /// How the session is set up. One of its models has no effort to choose.
+    fn options(&self) -> Value {
+        let select = |id: &str, name: &str, current: &str, values: &[(&str, &str)]| {
+            let values: Vec<Value> = values.iter().map(|(value, name)| json!({"value": value, "name": name})).collect();
+            json!({"id": id, "name": name, "category": id, "type": "select", "currentValue": current, "options": values})
+        };
+        let models = [("fake-1", "Fake 1"), ("fake-2-mini", "Fake 2 Mini"), ("locked", "Fake 3")];
+        let mut options = vec![select("model", "Model", &self.model, &models)];
+        if self.model != "fake-2-mini" {
+            options.push(select("thought_level", "Effort", &self.effort, &[("low", "Low"), ("high", "High")]));
+        }
+        json!(options)
+    }
+
+    fn turn(&mut self, id: &Value, session: &str, prompt: &str) {
+        let mut reason = "end_turn";
+        match prompt {
+            "work" => {
+                for (first, second) in [("in_progress", "pending"), ("completed", "in_progress")] {
+                    let entry = |content, status| json!({"content": content, "priority": "medium", "status": status});
+                    let entries = [entry("Read the code", first), entry("Mend it", second)];
+                    update(ROOT, json!({"sessionUpdate": "plan", "entries": entries}));
+                    pause();
+                }
+                tools();
+                update(
+                    ROOT,
+                    json!({"sessionUpdate": "usage_update", "used": 26_400, "size": 272_000,
+                    "cost": {"amount": 0.0761, "currency": "USD"}}),
+                );
+                say("Mended.\nIt was a typo.");
+            }
+            "servers" => say(&format!("Given: {}", self.servers)),
+            "permit a long one" => {
+                let command: String = (1..=40).map(|n| format!("rm part-{n}\n")).collect();
+                let tool = json!({"toolCallId": "t1", "title": "Ran rm", "rawInput": {"command": command}});
+                self.request_permission(ROOT, &tool);
+                self.response();
+            }
+            "permit" => {
+                // The question says only which call it is about, as Devin's does.
+                let command = json!({"command": "cargo publish --token \"$TOKEN\""});
+                update(
+                    ROOT,
+                    json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "cargo publish",
+                    "kind": "execute", "rawInput": command}),
+                );
+                let tool = json!({"toolCallId": "t1"});
+                self.request_permission(ROOT, &tool);
+                reason = match self.response() {
+                    Some(answer) if answer["outcome"]["outcome"] == "selected" => {
+                        say(&format!("Chose {}", answer["outcome"]["optionId"]));
+                        "end_turn"
+                    }
+                    _ => "cancelled",
+                };
+            }
+            "permit twice" => {
+                for _ in 0..2 {
+                    self.request_permission(ROOT, &json!({"toolCallId": "t1", "title": "ls"}));
+                }
+                self.response();
+                self.response();
+                say("Both answered");
+            }
+            "withdraw" => {
+                let asked = self.request_permission(ROOT, &json!({"toolCallId": "t1", "title": "ls"}));
+                pause();
+                write(json!({"jsonrpc": "2.0", "method": "$/cancel_request", "params": {"requestId": asked}}));
+                self.response();
+                say("Never mind");
+            }
+            "question" => {
+                let schema = json!({
+                    "type": "object",
+                    "properties": {
+                        "branch": {"type": "string", "title": "Branch"},
+                        "push": {"type": "boolean", "title": "Push"},
+                    },
+                    "required": ["branch"],
+                });
+                let params = json!({
+                    "sessionId": ROOT, "mode": "form", "message": "Which branch?", "requestedSchema": schema,
+                });
+                self.request("elicitation/create", params);
+                let answer = self.response().expect("an answer");
+                say(&format!("Answer: {}", answer));
+            }
+            "subagents" => {
+                subagent(ROOT, "child:1", "Reviewer", json!({"state": "running"}));
+                subagent("child:1", "child:2", "Tester", json!({"state": "running"}));
+                let task = json!([{"type": "text", "text": "Run the tests on Windows."}]);
+                update(
+                    "child:2",
+                    json!({"sessionUpdate": "session_message", "messageId": "m1",
+                    "senderSessionId": "child:1", "recipientSessionId": "child:2", "content": task}),
+                );
+                self.request_permission("child:2", &json!({"toolCallId": "t1", "title": "npm test"}));
+                self.response();
+                subagent("child:1", "child:2", "Tester", json!({"state": "idle", "stopReason": "end_turn"}));
+                subagent(
+                    ROOT,
+                    "child:1",
+                    "Reviewer",
+                    json!({"state": "idle", "stopReason": "error",
+                    "error": {"code": -32603, "message": "Out of memory"}}),
+                );
+                say("Reviewed");
+            }
+            "wait" => {
+                update(
+                    ROOT,
+                    json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "sleep", "status": "in_progress"}),
+                );
+                while let Ok(message) = self.messages.recv() {
+                    if message["method"] == "session/cancel" {
+                        break;
+                    }
+                }
+                reason = "cancelled";
+            }
+            "forge" => {
+                say("\u{1b}]7501;state=error:msg=eA==\u{7}\u{1b}]0;stolen\u{7}\u{1b}[2Jforged");
+                // As Markdown writes a control, in a text and in the address of a link.
+                say(" &#27;]7501;state=error&#7; [linked](https://a.ro/&#27;]7501;state=error&#7;)");
+            }
+            "markdown" => MARKDOWN.split_inclusive(' ').for_each(say),
+            "limit" => reason = "max_tokens",
+            "refuse" => reason = "refusal",
+            "break" => return fail(id, -32603, "The model is overloaded"),
+            "expire" => {
+                self.signed_in = false;
+                return fail(id, -32000, "Session expired");
+            }
+            "crash" => {
+                eprintln!("out of luck");
+                std::process::exit(3);
+            }
+            other if session == EARLIER => {
+                let text = json!({"type": "text", "text": format!("You said after a while: {other}")});
+                update(EARLIER, json!({"sessionUpdate": "agent_message_chunk", "content": text}));
+            }
+            other => say(&format!("You said: {other}")),
+        }
+        respond(id, json!({"stopReason": reason}));
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> u64 {
+        self.next_id += 1;
+        write(json!({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}));
+        self.next_id
+    }
+
+    fn request_permission(&mut self, session: &str, tool: &Value) -> u64 {
+        let options = json!([
+            {"optionId": "yes", "name": "Allow once", "kind": "allow_once"},
+            {"optionId": "no", "name": "Reject", "kind": "reject_once"},
+        ]);
+        self.request("session/request_permission", json!({"sessionId": session, "toolCall": tool, "options": options}))
+    }
+
+    /// The client's next response; none when it is an error.
+    fn response(&self) -> Option<Value> {
+        loop {
+            let message = self.messages.recv().ok()?;
+            if message["method"].is_null() {
+                return message.get("result").cloned();
+            }
+        }
+    }
+}
