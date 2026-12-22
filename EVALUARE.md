@@ -171,10 +171,11 @@ modul și înapoi: `Plan` la Devin și Grok, `Ask` la Vibe.
   l-am pus la loc. Îl considera încă absent. Proba cu serverul în listă a
   folosit de aceea o sesiune separată.
 
-- Grok a folosit instrumentul fără să ceară permisiune, inclusiv pornit cu
-  `--permission-mode default` și cu o regulă `ask` în folderul de probă, care
-  nu era marcat ca sigur în Grok. După `grok inspect`, regulile veneau din
-  `~/.claude/settings.json`. Nu am confirmat că de acolo vine și lipsa
-  întrebării.
+- Grok a folosit instrumentul fără să ceară permisiune. Jurnalul lui arată
+  motivul: poate prelua modul automat din `defaultMode` al lui Claude Code
+  (`~/.claude/settings.json`), iar atunci un clasificator al lui Grok aprobă
+  apelurile. Clientul nu primește nicio întrebare. Pornirea cu
+  `--permission-mode default` nu a schimbat asta, iar regulile dintr-un folder
+  care nu este de încredere pentru Grok nu sunt citite.
 
 Reluarea unei sesiuni cu ture nu este încă verificată la Muse și OpenCode.

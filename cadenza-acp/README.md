@@ -73,9 +73,9 @@ Browserul a mers cu Devin și Vibe, iar un instrument de test și cu Grok. Muse
 Code 1.5.1 nu folosește serverele primite de la un client, deși numele lor
 apar în conversație.
 
-Agentul hotărăște când cere permisiune. În probele noastre, Grok a folosit
-instrumentul fără să întrebe. El citește și regulile din
-`~/.claude/settings.json`.
+Agentul hotărăște când cere permisiune. Grok preia modul automat din
+`~/.claude/settings.json`, dacă acolo `defaultMode` este `auto`, și atunci
+poate folosi un instrument fără să întrebe.
 
 ## Aspect
 
