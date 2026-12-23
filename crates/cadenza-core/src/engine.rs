@@ -812,13 +812,13 @@ impl Engine {
                 let line = self.transcript.ask(&session, &self.session, &call, change);
                 let call = self.transcript.place_of(&session, &call);
                 let wait = Wait { id: Some(id), session: Some(session), kind: Kind::Permission, line };
-                if self.drive.as_ref().is_some_and(Drive::asks_each_time) {
-                    options.retain(|option| option.effect != Effect::AllowAlways);
-                }
                 let to = match call.and_then(|at| self.transcript.call(at)) {
                     Some(call) if self.drive.as_ref().is_some_and(|drive| drive.refuses(call)) => To::Refuse,
                     _ => self.whose(Kind::Permission),
                 };
+                if let Some(drive) = &self.drive {
+                    options.retain(|option| drive.offers(option.effect, to));
+                }
                 Prompt { to, wait, panel: Panel::Permission { call, options, chosen: None, answer } }
             }
             Asked::Question { session, message, form: Some(form), answer } => {
@@ -871,10 +871,8 @@ impl Engine {
     fn say_no(&mut self, at: usize, by: By) {
         match self.take(at, by) {
             Some(Panel::Permission { options, answer, .. }) => {
-                let no = [Effect::RejectOnce, Effect::RejectAlways];
-                let no = no.iter().find_map(|no| options.iter().find(|option| option.effect == *no));
                 // Where there is no such answer it is dropped, which cancels it.
-                if let Some(no) = no {
+                if let Some(no) = options.iter().find(|option| option.effect == Effect::RejectOnce) {
                     answer.give(no.id.clone());
                 }
             }
@@ -1242,8 +1240,13 @@ mod tests {
     }
 
     pub fn permission(id: u64, session: &str) -> (Event, Receiver<PermissionId>) {
+        permission_or(("no", "Reject", Effect::RejectOnce), id, session)
+    }
+
+    /// One where `no` is the only way to say no.
+    pub fn permission_or(no: (&str, &str, Effect), id: u64, session: &str) -> (Event, Receiver<PermissionId>) {
         let (sender, answered) = mpsc::channel();
-        let options = [("yes", "Allow", Effect::AllowOnce), ("no", "Reject", Effect::RejectOnce)];
+        let options = [("yes", "Allow", Effect::AllowOnce), no];
         let what = Asked::Permission {
             session: session.into(),
             call: "t".into(),

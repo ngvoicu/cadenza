@@ -368,7 +368,7 @@ impl Agent {
                 self.request_permission(&current(), &tool);
                 self.response();
             }
-            asked @ ("permit" | "permit late") => {
+            asked @ ("permit" | "permit late" | "permit or never") => {
                 if asked == "permit late" {
                     // The person is at something else by then.
                     std::thread::sleep(Duration::from_millis(400));
@@ -381,7 +381,10 @@ impl Agent {
                     "kind": "execute", "rawInput": command}),
                 );
                 let tool = json!({"toolCallId": "t1"});
-                self.request_permission(&current(), &tool);
+                match asked {
+                    "permit or never" => self.request_choice(&current(), &tool, "never", "reject_always"),
+                    _ => self.request_permission(&current(), &tool),
+                };
                 reason = match self.response() {
                     Some(answer) if answer["outcome"]["outcome"] == "selected" => {
                         say(&format!("Chose {}", answer["outcome"]["optionId"]));
@@ -520,9 +523,14 @@ impl Agent {
     }
 
     fn request_permission(&mut self, session: &str, tool: &Value) -> u64 {
+        self.request_choice(session, tool, "no", "reject_once")
+    }
+
+    /// One where the only no is `no`, of that `kind`.
+    fn request_choice(&mut self, session: &str, tool: &Value, no: &str, kind: &str) -> u64 {
         let options = json!([
             {"optionId": "yes", "name": "Allow once", "kind": "allow_once"},
-            {"optionId": "no", "name": "Reject", "kind": "reject_once"},
+            {"optionId": no, "name": "Reject", "kind": kind},
         ]);
         self.request("session/request_permission", json!({"sessionId": session, "toolCall": tool, "options": options}))
     }

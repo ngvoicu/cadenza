@@ -83,6 +83,9 @@ Fără `policy`, agentul se poartă ca de obicei. Tot ce ceri este obligatoriu, 
 adaugi `"need": "preferred"`. O cerință obligatorie care nu se poate îndeplini oprește
 pornirea, cu motivul, înainte de orice prompt.
 
+Nicio cerință nu se îndeplinește prin schimbarea configurației agentului sau a proiectului.
+Dacă nu există altă cale, este `none`, cu motivul.
+
 ```json
 {
   "system_prompt": {"mode": "override", "text": "…"},
@@ -205,9 +208,14 @@ conținut lipsește.
 
 | `kind` | Conține | Răspunsul |
 |---|---|---|
-| `permission` | `tool` și `options`, fiecare cu `id`, `name` și `effect` (`allow_once`, `allow_always`, `reject_once`, `reject_always`) | `option` |
+| `permission` | `tool` și `options`, fiecare cu `id`, `name` și `effect` (`allow_once` sau `reject_once`; la o cerere pentru terminal și `allow_always`, `reject_always`) | `option` |
 | `form` | `message` și `fields`, fiecare cu `name`, `label`, `takes`, `required`, `choices`, limite și `default` | `content`: valorile, după nume |
 | `sign_in` | `message` și `ways`, fiecare cu `id`, `name` și `needs_terminal` | `way` |
+
+Gazda primește numai răspunsuri pentru o singură dată. Pe cele permanente (`allow_always`,
+`reject_always`) unii agenți le scriu în setările proiectului, deci le poate da numai omul, în
+terminal. Când refuză Cadenza, prin politică sau pentru că gazda a dispărut, alege `reject_once`,
+iar dacă agentul nu îl oferă, anulează cererea.
 
 Un `answer` fără niciunul dintre ele înseamnă nu: permisiunea se anulează, formularul se
 refuză, iar fără autentificare sesiunea nu începe. O metodă cu `needs_terminal` nu merge

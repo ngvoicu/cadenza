@@ -471,7 +471,8 @@ modul, o dată cu el în politică.
 | Codex, cu `approval_policy` și `sandbox_mode` în configurația personală | cel al configurației, `agent-full-access` | cel cerut |
 
 Niciunul nu spune că modul este altul. Pe ultimul rând am rulat și clientul în terminal, cu o
-sesiune lăsată în `agent`:
+sesiune lăsată în `agent`, modul numit „Auto review”. „Workspace access” are ID-ul
+`workspace-write`:
 
 | Pornire | Rezultat |
 |---|---|
@@ -498,6 +499,34 @@ grafică și fără sesiunile existente. În el, Cadenza cu agentul simulat și 
 
 Exemplele din specificație dau aceleași semnături. **Neverificate:** aplicația grafică Rex, alt terminal
 cu OSC 7577 și reluarea pe un cont real.
+
+### Configurațiile originale, 23 decembrie
+
+Am pus într-un profil și într-un proiect de probă reguli, skill-uri, permisiuni, servere MCP și
+hooks. Am comparat toate fișierele înainte și după sesiune, cu data ultimei scrieri. Același agent,
+pornit fără Cadenza, a fost martorul. Furnizorul a fost simulat.
+
+Prin Cadenza am trecut fiecare agent prin: sesiune fără politică, permisiune refuzată și reluare;
+politica strictă și reluare; schimbarea modelului, a efortului și a modului, unde există; pornire
+eșuată; gazdă dispărută în timpul turei; `kill -9`.
+
+| Agent | Ce își scrie singur, și fără Cadenza | Schimbat în plus prin Cadenza |
+|---|---|---|
+| OpenCode 2.6.7, Codex (adaptor 2.17.0), Grok 2.0.25, Kimi 2.10.2 | istoric și stare | nimic |
+| Claude, adaptor 0.119.2 | starea din `.claude.json` | nimic |
+| Antigravity 1.6.3 | golește lista de servere MCP din `.gemini/antigravity-cli`, o rescrie pe cea din `.gemini/config` și creează `config.json` | nimic |
+| Qwen 0.21.10 și 0.31.0 | `$version` în `settings.json`, și în al omului, și în al proiectului | nimic |
+| Vibe 3.2.7 | un `trusted_folders.toml` gol | nimic |
+
+„Nimic” înseamnă nicio configurație, regulă sau permisiune. Au apărut numai alte fișiere de
+istoric, jurnal, cache și blocare. Conținutul bazelor de date ale agenților nu l-am comparat.
+
+Proba a găsit un caz, corectat: gazda putea alege „permite mereu”, iar agentul scria regula. Claude
+o punea în `.claude/settings.local.json` din proiect și adăuga o linie în `~/.config/git/ignore`,
+Qwen o punea în `.qwen/settings.json` din proiect, iar Grok în folderul sesiunii. Acum gazda primește
+numai răspunsuri pentru o singură dată. Refuzul automat nu mai alege nici el un răspuns permanent.
+
+**Neverificate:** Devin și Muse, care nu au putut fi legați la furnizorul simulat.
 
 ### Fișiere și imagini, 22 decembrie
 

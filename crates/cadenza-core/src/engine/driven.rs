@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use cadenza_osc7501::Kind;
 use serde_json::{Map, Value as Json};
 
-use crate::agent::{Build, Ending, Permission, SessionId, SignIn, Update};
+use crate::agent::{Build, Effect, Ending, Permission, SessionId, SignIn, Update};
 use crate::config::{McpServer, ServerAt};
 use crate::form::Form;
 use crate::policy::{Applied, Fixed, Need, OnDisconnect, Part, Policy, PromptMode, Source, SystemPrompt, To};
@@ -177,9 +177,15 @@ impl Drive {
             .is_none_or(|commands| commands.allow.iter().any(|allowed| allowed == command))
     }
 
-    /// Whether a tool that was allowed once is to be asked for again.
-    pub(super) fn asks_each_time(&self) -> bool {
-        self.wants.policy.tools.is_some()
+    /// Whether an answer of this effect is there for whoever a request is `to`. One that is for good
+    /// an agent may write into the project or the person's own settings, so that it is the person's
+    /// alone to give; and a tool that is to be asked for is asked for each time.
+    pub(super) fn offers(&self, effect: Effect, to: To) -> bool {
+        match effect {
+            Effect::AllowOnce | Effect::RejectOnce => true,
+            Effect::AllowAlways => to == To::Terminal && self.wants.policy.tools.is_none(),
+            Effect::RejectAlways | Effect::Unknown => to == To::Terminal,
+        }
     }
 
     pub(super) fn whose(&self, kind: Kind) -> To {
@@ -545,7 +551,7 @@ mod tests {
 
     use serde_json::json;
 
-    use super::super::tests::{ALL, Told, permission, root, why};
+    use super::super::tests::{ALL, Told, permission, permission_or, root, why};
     use super::super::{HostAnswer, Reason, Unanswered};
     use super::*;
     use crate::agent::{Answer, Ask, Asked, Can, Command, Event, Terms};
@@ -836,24 +842,61 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_that_is_asked_for_each_time_cannot_be_allowed_for_good() {
-        use crate::agent::Effect;
-        for (tools, count) in [(json!(null), 3), (json!({"ask": {"host": ["rm"]}, "need": "preferred"}), 2)] {
-            let (mut engine, _) = released(json!({"tools": tools}));
+    fn a_no_that_nobody_chose_is_never_for_good() {
+        let refused = json!({"requests": {"permissions": "refuse"}});
+        let unlisted = json!({"tools": {"ask": {"host": ["rm"]}, "need": "preferred"}});
+        let left = json!({"on_disconnect": "refuse"});
+        for policy in [refused, unlisted, left] {
+            let native = Native { listed: policy["tools"].is_object().then(Vec::new), ..Native::default() };
+            let (mut engine, _) = engine(Wants { native, ..wants(policy.clone()) }, Vec::new());
+            engine.hear(connected(ALL));
+            engine.hear(Event::Opened("s".into(), Vec::new()));
+            engine.release(&[]).unwrap();
             engine.say(By::Host, "Go", Vec::new()).unwrap();
-            let (Event::Ask(Ask { id, what: Asked::Permission { session, call, change, mut options, answer } }), _) =
+            engine.take_happened();
+            let (ask, answered) = permission_or(("never", "Always reject", Effect::RejectAlways), 1, "s");
+            engine.hear(ask);
+            if policy["on_disconnect"].is_string() {
+                assert_eq!(answered.try_recv(), Err(TryRecvError::Empty));
+                assert!(engine.host_left());
+            }
+            assert_eq!(answered.try_recv(), Err(TryRecvError::Disconnected), "it is cancelled: {policy}");
+            let happened = engine.take_happened();
+            assert!(
+                matches!(happened[..], [Happening::Asked(_), Happening::Closed { by: By::Policy, .. }]),
+                "{policy}"
+            );
+            assert_eq!(root(&engine), "working");
+        }
+    }
+
+    #[test]
+    fn what_is_for_good_is_the_persons_alone_to_answer() {
+        use Effect::{AllowAlways, AllowOnce, RejectAlways, RejectOnce, Unknown};
+        let ask = json!({"ask": {"host": ["rm"]}, "need": "preferred"});
+        let all = vec![AllowOnce, RejectOnce, AllowAlways, RejectAlways, Unknown];
+        for (to, tools, offered) in [
+            ("host", json!(null), vec![AllowOnce, RejectOnce]),
+            ("terminal", json!(null), all.clone()),
+            ("terminal", ask, vec![AllowOnce, RejectOnce, RejectAlways, Unknown]),
+        ] {
+            let (mut engine, _) = released(json!({"tools": tools, "requests": {"permissions": to}}));
+            engine.say(By::Host, "Go", Vec::new()).unwrap();
+            let (Event::Ask(Ask { id, what: Asked::Permission { session, call, change, answer, .. } }), _) =
                 permission(1, "s")
             else {
                 panic!("it is a request for permission")
             };
-            options.push(Permission { id: "ever".into(), name: "Always".to_owned(), effect: Effect::AllowAlways });
-            engine.hear(Event::Ask(Ask { id, what: Asked::Permission { session, call, change, options, answer } }));
+            let options = all.iter().map(|effect| Permission { id: "x".into(), name: String::new(), effect: *effect });
+            let what = Asked::Permission { session, call, change, options: options.collect(), answer };
+            engine.hear(Event::Ask(Ask { id, what }));
             let Some(Happening::Asked(Request { what: Requested::Permission { call, options }, .. })) =
                 engine.take_happened().pop()
             else {
                 panic!("it is asked for")
             };
-            assert_eq!((options.len(), call.map(|call| call.title)), (count, Some("rm a".to_owned())));
+            assert_eq!(options.iter().map(|option| option.effect).collect::<Vec<_>>(), offered, "{to}");
+            assert_eq!(call.map(|call| call.title), Some("rm a".to_owned()));
         }
     }
 

@@ -145,6 +145,24 @@ terminalul până se termină, apoi revine la conversație și la ciornă.
 
 [Ce am verificat cu fiecare și pe ce versiuni](EVALUARE.md#cinci-agenți-noi-cu-furnizor-simulat-22-decembrie)
 
+### Configurațiile rămân ale tale
+
+Cadenza nu modifică agenții instalați și nici configurațiile lor, personale sau ale proiectului:
+`AGENTS.md`, `CLAUDE.md`, `QWEN.md`, `settings.json`, `config.toml` și cele asemenea. Nu le creează,
+nu le editează, nu le înlocuiește și nu le șterge, nici măcar temporar. Nu instalează acolo hooks,
+skill-uri sau extensii. Regula este valabilă pentru orice agent, și pentru cei adăugați de acum
+înainte.
+
+Lucrează numai prin ACP, prin argumente și variabile de mediu date procesului pornit, prin servere
+MCP date sesiunii și, la nevoie, printr-un folder temporar al ei. Ce ar cere modificarea
+configurației originale este raportat ca indisponibil, cu motivul.
+
+Agentul își scrie singur istoricul, autentificarea și fișierele de stare, ca atunci când îl pornești
+direct. Dacă alegi în terminal un răspuns permanent, de tipul „permite mereu”, unii agenți îl scriu
+în setările proiectului. O aplicație care conduce sesiunea nu primește asemenea răspunsuri.
+
+[Ce am comparat, pe fiecare agent](EVALUARE.md#configurațiile-originale-23-decembrie)
+
 ### Agenții tăi
 
 Pe ai tăi îi adaugi în `~/.config/cadenza/agents.json`. Dacă `XDG_CONFIG_HOME` este setat,

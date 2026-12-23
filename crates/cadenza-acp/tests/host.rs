@@ -6,6 +6,7 @@
 #[allow(dead_code, reason = "the tests of the terminal use the rest")]
 mod support;
 
+use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt as _;
@@ -13,7 +14,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 use support::{FULL_REPLY, TOKEN, Terminal, Wire, fake_agent};
@@ -52,16 +53,16 @@ enum Program {
 
 impl Host {
     fn begin(way: Way) -> Self {
-        Self::begin_with(way, "/nowhere")
+        Self::begin_with(way, &[("XDG_CONFIG_HOME", "/nowhere")])
     }
 
-    /// With what the person has set up in `config`.
-    fn begin_with(way: Way, config: &str) -> Self {
+    /// In an environment that has `env` besides.
+    fn begin_with(way: Way, env: &[(&str, &str)]) -> Self {
         let mut socket = None;
         let (program, output, input): (_, Box<dyn Read + Send>, Box<dyn Write>) = match way {
             Way::Headless => {
                 let mut command = Command::new(env!("CARGO_BIN_EXE_cadenza-acp"));
-                command.arg("--headless").env("XDG_CONFIG_HOME", config).env("OSC7577_TOKEN", TOKEN);
+                command.arg("--headless").envs(env.iter().copied()).env("OSC7577_TOKEN", TOKEN);
                 let pipes = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
                 let mut child = pipes.spawn().unwrap();
                 let (output, input) = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
@@ -72,7 +73,7 @@ impl Host {
                 let path = std::env::temp_dir().join(name.replace(['(', ')'], ""));
                 let listener = UnixListener::bind(&path).unwrap();
                 let args = ["--host", path.to_str().unwrap()];
-                let terminal = Terminal::run_client(&args, &[("XDG_CONFIG_HOME", config)], Some(FULL_REPLY), "");
+                let terminal = Terminal::run_client(&args, env, Some(FULL_REPLY), "");
                 let (stream, _) = listener.accept().unwrap();
                 std::fs::remove_file(&path).unwrap();
                 socket = Some(stream.try_clone().unwrap());
@@ -364,6 +365,14 @@ fn a_request_is_answered_where_it_goes_and_nowhere_else() {
     host.told("request", json!({"to": "refuse"}));
     host.told("request_closed", json!({"by": "policy"}));
     host.told("message", json!({"text": r#"Chose "no""#}));
+    host.told("turn", json!({"ending": "finished"}));
+
+    // The agent might keep this one, so it is cancelled.
+    host.call("prompt", json!({"text": "permit or never"}));
+    host.told("request", json!({"to": "refuse"}));
+    host.told("request_closed", json!({"by": "policy"}));
+    host.told("turn", json!({"ending": "cancelled"}));
+    assert!(!words(&host.told).contains("never"));
 }
 
 #[test]
@@ -439,15 +448,19 @@ fn is_running(argument: &str) -> bool {
 fn the_person_goes_on_without_the_host_where_it_says_so() {
     let mut policy = all_to_host();
     policy["on_disconnect"] = json!("refuse");
-    let mut host = Host::started(Way::Beside, &[], json!({"policy": policy}));
-    host.call("prompt", json!({"text": "permit"}));
-    host.told("request", json!({}));
-    host.leave();
-    let Program::Beside(mut terminal) = host.program else { panic!("there is a terminal") };
-    terminal.wait_screen(r#"Chose "no""#);
-    terminal.press(&format!("hello{ENTER}"));
-    terminal.wait_screen("You said: hello");
-    assert_eq!(terminal.leave().0, 0);
+    for (prompt, answered) in [("permit", true), ("permit or never", false)] {
+        let mut host = Host::started(Way::Beside, &[], json!({"policy": policy}));
+        host.call("prompt", json!({"text": prompt}));
+        host.told("request", json!({}));
+        host.terminal().wait_root("blocked permission cargo publish");
+        host.leave();
+        let Program::Beside(mut terminal) = host.program else { panic!("there is a terminal") };
+        terminal.wait_root(if answered { r#"done Chose "no""# } else { "idle" });
+        terminal.press(&format!("hello{ENTER}"));
+        terminal.wait_screen("You said: hello");
+        terminal.wait("no other answer", |held| held.shows("Chose") == answered);
+        assert_eq!(terminal.leave().0, 0);
+    }
 }
 
 #[test]
@@ -554,7 +567,7 @@ fn what_the_person_has_set_up_is_there_only_as_the_policy_has_it() {
     let of_host = r#""both" "/usr/bin/true" [] []"#;
     let with_own = format!(r#""own" "/usr/bin/false" [] [], {of_host}"#);
     for (policy, servers) in [(json!({}), &*with_own), (json!({"inherit": {"need": "preferred"}}), of_host)] {
-        let mut host = Host::begin_with(Way::Headless, config.to_str().unwrap());
+        let mut host = Host::begin_with(Way::Headless, &[("XDG_CONFIG_HOME", config.to_str().unwrap())]);
         let is_empty = policy != json!({});
         let start = json!({"protocol": 1, "agent": {"name": "opencode"}, "cwd": folder(), "policy": policy,
             "servers": {"both": {"command": "/usr/bin/true"}}});
@@ -590,7 +603,7 @@ fn known_as(name: &str, args: &[&str]) -> (Host, PathBuf) {
     std::fs::create_dir_all(config.join("cadenza")).unwrap();
     let agents = json!({"agents": {name: {"command": fake_agent(), "args": args}}});
     std::fs::write(config.join("cadenza/agents.json"), agents.to_string()).unwrap();
-    (Host::begin_with(Way::Headless, config.to_str().unwrap()), config)
+    (Host::begin_with(Way::Headless, &[("XDG_CONFIG_HOME", config.to_str().unwrap())]), config)
 }
 
 #[test]
@@ -651,6 +664,91 @@ fn an_agent_is_started_and_kept_as_it_has_to_be_for_a_list_of_tools() {
     host.call("close", json!({}));
     assert_eq!(host.ended().0, 0);
     std::fs::remove_dir_all(config).unwrap();
+}
+
+/// All that is in `folder` and beneath it: what each file holds, and when each was last changed.
+fn all_in(folder: &Path) -> BTreeMap<PathBuf, (SystemTime, Vec<u8>)> {
+    let mut all = BTreeMap::from([(folder.to_owned(), (folder.metadata().unwrap().modified().unwrap(), Vec::new()))]);
+    for path in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
+        if path.is_dir() {
+            all.extend(all_in(&path));
+        } else {
+            all.insert(path.clone(), (path.metadata().unwrap().modified().unwrap(), std::fs::read(&path).unwrap()));
+        }
+    }
+    all
+}
+
+#[test]
+fn what_the_person_and_the_project_have_is_never_written_to() {
+    let root = std::env::temp_dir().join(format!("cadenza-kept-{}", std::process::id()));
+    let [home, project, own] = ["home", "project", "own"].map(|name| root.join(name));
+    std::fs::create_dir_all(&own).unwrap();
+    let write = |path: PathBuf, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let names = ["agy", "claude", "codex", "grok", "opencode", "qwen", "vibe"];
+    let agents: Value = names
+        .map(|name| (name.to_owned(), json!({"command": fake_agent(), "args": ["--modes"]})))
+        .into_iter()
+        .collect();
+    write(home.join(".config/cadenza/agents.json"), &json!({"agents": agents}).to_string());
+    let files = "AGENTS.md CLAUDE.md GEMINI.md QWEN.md opencode.json .claude/settings.json .codex/config.toml \
+                 .config/opencode/opencode.json .gemini/settings.json .grok/config.toml .qwen/settings.json \
+                 .vibe/config.toml";
+    for file in [&home, &project].into_iter().flat_map(|folder| files.split(' ').map(|file| folder.join(file))) {
+        write(file, "as it was");
+    }
+    let before = (all_in(&home), all_in(&project));
+
+    let env = [("HOME", &home), ("XDG_CONFIG_HOME", &home.join(".config")), ("TMPDIR", &own)]
+        .map(|(name, path)| (name, path.to_str().unwrap().to_owned()));
+    let env = env.each_ref().map(|(name, path)| (*name, &**path));
+    let earlier = json!({"id": "calm-otter", "need": "preferred"});
+    for (name, session) in names.into_iter().flat_map(|name| [(name, json!(null)), (name, earlier.clone())]) {
+        let begin = |need: &str| {
+            let mut host = Host::begin_with(Way::Headless, &env);
+            let by = if ["agy", "vibe"].contains(&name) { "append" } else { "override" };
+            let policy = json!({
+                "system_prompt": {"mode": by, "text": "Be brief", "need": need},
+                "tools": {"allow": {"host": ["read"]}, "need": need},
+                "inherit": {"need": need},
+                "model": {"value": "fake-2-mini", "locked": true},
+            });
+            let start = json!({
+                "protocol": 1,
+                "agent": {"name": name},
+                "cwd": project,
+                "servers": {"host": {"command": "/usr/bin/true"}},
+                "policy": policy,
+                "session": session,
+            });
+            let begun = host.call("start", start);
+            (host, begun)
+        };
+        // Nothing is known of this version, so that it cannot be as it has to.
+        let (host, begun) = begin("required");
+        assert!(begun["data"]["unmet"].is_array(), "{name}: {begun}");
+        host.ended();
+
+        let (mut host, begun) = begin("preferred");
+        assert!(begun["session"].is_string(), "{name}: {begun}");
+        host.call("release", json!({"accept": ["servers"]}));
+        host.turn("permit or never");
+        host.call("close", json!({}));
+        host.ended();
+
+        let (mut host, _) = begin("preferred");
+        host.call("release", json!({"accept": ["servers"]}));
+        host.call("prompt", json!({"text": "wait"}));
+        host.told("tool", json!({}));
+        host.leave();
+        host.ended();
+    }
+    assert_eq!((all_in(&home), all_in(&project)), before);
+    assert_eq!(std::fs::read_dir(own).unwrap().count(), 0, "what is made for an agent stays behind");
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// The one that is written down for others to go by.
