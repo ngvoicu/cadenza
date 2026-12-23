@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use cadenza_osc7501::Kind;
 use serde_json::{Map, Value as Json};
 
-use crate::agent::{Build, Effect, Ending, Permission, SessionId, SignIn, Update};
+use crate::agent::{Askable, Build, Effect, Ending, Permission, SessionId, SignIn, Update};
 use crate::config::{McpServer, ServerAt};
 use crate::form::Form;
 use crate::policy::{Applied, Fixed, Need, OnDisconnect, Part, Policy, PromptMode, Source, SystemPrompt, To};
@@ -195,6 +195,15 @@ impl Drive {
             Kind::Auth => self.wants.policy.requests.sign_in,
         };
         said.unwrap_or(self.wants.otherwise)
+    }
+
+    /// What the agent may ask for: only what there is someone to do. A command signs in the person who
+    /// has the terminal, and no program.
+    pub fn askable(&self) -> Askable {
+        Askable {
+            forms: self.whose(Kind::Question) != To::Refuse,
+            sign_in_commands: self.whose(Kind::Auth) == To::Terminal,
+        }
     }
 
     fn came_to(&mut self, part: Part, need: Need, source: Source, why: impl Into<String>) {
@@ -936,6 +945,19 @@ mod tests {
             }
             assert_eq!(not_begun(&mut engine), "Who?");
         }
+    }
+
+    #[test]
+    fn an_agent_may_ask_only_for_what_someone_is_there_to_do() {
+        let askable = |otherwise: To, requests: serde_json::Value| {
+            let Askable { forms, sign_in_commands } =
+                Drive::new(Wants { otherwise, ..wants(json!({"requests": requests})) }).askable();
+            (forms, sign_in_commands)
+        };
+        assert_eq!(askable(To::Terminal, json!({})), (true, true));
+        assert_eq!(askable(To::Host, json!({})), (true, false));
+        assert_eq!(askable(To::Terminal, json!({"forms": "refuse", "sign_in": "host"})), (false, false));
+        assert_eq!(askable(To::Terminal, json!({"forms": "host", "sign_in": "refuse"})), (true, false));
     }
 
     #[test]

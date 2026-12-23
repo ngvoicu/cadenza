@@ -362,8 +362,9 @@ fn a_request_is_answered_where_it_goes_and_nowhere_else() {
 
     let mut host = Host::started(Way::Headless, &[], json!({"policy": {"requests": {"permissions": "refuse"}}}));
     host.call("prompt", json!({"text": "permit"}));
-    host.told("request", json!({"to": "refuse"}));
+    let asked = host.told("request", json!({"to": "refuse"}));
     host.told("request_closed", json!({"by": "policy"}));
+    assert_eq!(host.refused("answer", json!({"request": asked["request"], "option": "yes"})), "closed");
     host.told("message", json!({"text": r#"Chose "no""#}));
     host.told("turn", json!({"ending": "finished"}));
 
@@ -419,6 +420,84 @@ fn a_session_is_signed_in_for_before_it_begins() {
     host.call("answer", json!({"request": "sign_in", "way": "browser"}));
     let begun = std::iter::from_fn(|| host.next()).find(|told| told["id"] == "a").unwrap();
     assert_eq!(begun["result"]["session"], "sess/root:1");
+}
+
+/// Where the simulated agent leaves that the person has signed in.
+fn sign_in_file() -> PathBuf {
+    std::env::temp_dir().join(format!("cadenza-host-signed-in-{}", std::process::id()))
+}
+
+/// Starts a session that has to be signed in for, with these `args` besides, and gives the ways there
+/// are. The start is answered only after that, so it is not waited for.
+fn ways_to_sign_in(way: Way, args: &[&str], requests: Value) -> (Host, Value) {
+    let mut host = Host::begin(way);
+    let file = sign_in_file();
+    std::fs::remove_file(&file).ok();
+    let args = [&["--auth-in", file.to_str().unwrap()], args].concat();
+    let agent = json!({"command": fake_agent(), "args": args});
+    let params = json!({"protocol": 1, "agent": agent, "cwd": folder(), "policy": {"requests": requests}});
+    host.write(&json!({"jsonrpc": "2.0", "id": "start", "method": "start", "params": params}).to_string());
+    let ways = host.told("request", json!({"kind": "sign_in"}))["ways"].clone();
+    (host, ways)
+}
+
+#[test]
+fn a_command_to_sign_in_is_there_only_for_the_person_at_the_terminal() {
+    let by_command = json!({"id": "code", "name": "Sign in with a code", "needs_terminal": true});
+    let by_browser = json!({"id": "browser", "name": "Sign in with a browser", "needs_terminal": false});
+    let begun = |host: &mut Host| std::iter::from_fn(|| host.next()).find(|told| told["id"] == "start").unwrap();
+
+    let (mut host, ways) = ways_to_sign_in(Way::Beside, &["--auth"], json!({}));
+    assert_eq!(ways, json!([by_command, by_browser]));
+    host.terminal().wait_screen("Sign in with a code");
+    host.terminal().press(&format!("{DOWN}{ENTER}"));
+    host.terminal().wait_screen("The code?");
+    host.terminal().press("right\r");
+    assert_eq!(begun(&mut host)["result"]["session"], "sess/root:1");
+
+    // Where the program is asked, the other way is the only one, and it works.
+    for (way, requests) in [(Way::Headless, json!({})), (Way::Beside, json!({"sign_in": "host"}))] {
+        let (mut host, ways) = ways_to_sign_in(way, &["--auth"], requests);
+        assert_eq!(ways, json!([by_browser]), "{way:?}");
+        host.write(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "answer", "params":
+            {"request": "sign_in", "way": "browser"}})
+            .to_string(),
+        );
+        assert_eq!(begun(&mut host)["result"]["session"], "sess/root:1", "{way:?}");
+    }
+
+    // There may be none, and then it can only say no.
+    let (mut host, ways) = ways_to_sign_in(Way::Headless, &[], json!({}));
+    assert_eq!(ways, json!([]));
+    host.write(r#"{"jsonrpc": "2.0", "id": 1, "method": "answer", "params": {"request": "sign_in"}}"#);
+    assert_eq!(begun(&mut host)["error"]["data"]["reason"], "failed");
+    assert_eq!((host.ended().0, sign_in_file().exists()), (1, false));
+
+    // An agent that offers it all the same is not given a terminal that is not there.
+    let (mut host, ways) = ways_to_sign_in(Way::Headless, &["--auth-unasked"], json!({}));
+    assert_eq!(ways, json!([by_command]));
+    assert_eq!(host.refused("answer", json!({"request": "sign_in", "way": "code"})), "invalid");
+}
+
+#[test]
+fn a_form_is_not_asked_for_where_nobody_is_to_fill_it_in() {
+    let mut host = Host::started(Way::Headless, &[], json!({"policy": {"requests": {"forms": "refuse"}}}));
+    assert_eq!(host.turn("question"), "finished");
+    assert_eq!(words(&host.told), "Nobody to ask");
+    // Nor is an agent that asks for one all the same answered with more than that there is none.
+    assert_eq!(host.turn("question unasked"), "finished");
+    assert!(words(&host.told).contains("-32602"), "{}", words(&host.told));
+    assert!(host.told.iter().all(|told| told["method"] != "request"), "the host is told of no form");
+
+    // One that the host is asked for and turns down is known to it.
+    let mut host = Host::started(Way::Headless, &[], json!({}));
+    host.call("prompt", json!({"text": "question"}));
+    let asked = host.told("request", json!({"kind": "form", "to": "host"}));
+    host.call("answer", json!({"request": asked["request"]}));
+    host.told("request_closed", json!({"by": "host"}));
+    host.told("turn", json!({"ending": "finished"}));
+    assert!(words(&host.told).contains(r#""action":"decline""#));
 }
 
 #[test]

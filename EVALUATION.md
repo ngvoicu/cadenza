@@ -228,6 +228,32 @@ By default OpenCode does not ask. The permission results above use such rules, a
 
 Each was also asked for something it cannot do. The start stopped with the exact reason, before any prompt.
 
+### What the agent may ask for
+
+The agent is told at the start whether it may ask for forms, and whether it may offer to sign in by a command in the
+terminal. The first is left out when the policy refuses forms, the second when sign-in does not go to a terminal. Eleven
+installed versions were greeted both ways, in an empty profile and without an account:
+
+| Agent | Without sign-in by a command |
+|---|---|
+| Antigravity 1.6.3 · Devin 3000.18.2 | its other ways stay |
+| Claude, adapter 0.119.2 | no way is left |
+| Qwen 0.31.0 | an API key in its place |
+| OpenCode 2.6.7 | the same way, no longer marked as a command, though nothing happens when it is chosen |
+| Kimi 2.10.2 | offers its command anyway; Cadenza refuses it |
+| Codex, adapter 2.17.0 · Grok 2.0.25 · Muse 1.5.4 · Qwen 0.21.10 · Vibe 3.2.7 | offer none, so nothing changes |
+
+Forms refused were compared with forms sent to the host, with a simulated model and all but Devin and Muse:
+
+- **Permissions** for a tool of the host were asked for in the same way, and the tool ran after approval.
+- **Claude** no longer offers `AskUserQuestion` to the model. The other tools stayed the same, as they did with every agent.
+  According to the adapter's code, it also stops offering to retry on another model when the first one declines.
+- **A form asked for by an MCP server** reaches the host only with Claude and Codex. With forms refused, Claude declines it
+  and Codex cancels it, without the host. Antigravity and Grok cancel it either way, and Kimi, Qwen 0.21.10 and Vibe do not
+  support it.
+- **OpenCode** tells the server that it takes forms, but does not pass them on. The turn waits until it is cancelled.
+- **Devin and Muse** were only greeted. What they do without forms during a turn was not tried.
+
 ### Strict policy
 
 Simulated model. The host asked for its own prompt, one tool that runs without asking (`draw`), one that asks (`erase`),

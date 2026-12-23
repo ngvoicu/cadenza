@@ -4,11 +4,12 @@
 //! It writes the protocol's JSON by hand, so that it checks the client against the protocol and
 //! not against the library the client is built with.
 //!
-//! `--auth` makes it want a sign-in before it opens a session, and `--auth-in <file>` one by a
-//! command of its own, that asks for a code and leaves the file once it is right. `--slow` makes it tell of a session
-//! a while before it opens it, as Devin does. `--modes` makes it tell of modes in the protocol's
-//! older way, as Grok does. `--capabilities <json>` is what it says it can do, and `--log <file>`
-//! where it writes down what it is sent.
+//! `--auth` makes it want a sign-in before it opens a session, by a browser, and `--auth-in <file>`
+//! one by a command of its own, that asks for a code and leaves the file once it is right. That one it
+//! offers only to a client that runs such commands, and with `--auth-unasked` to any, as Kimi does.
+//! `--slow` makes it tell of a session a while before it opens it, as Devin does. `--modes` makes it
+//! tell of modes in the protocol's older way, as Grok does. `--capabilities <json>` is what it says it
+//! can do, and `--log <file>` where it writes down what it is sent.
 
 #![allow(clippy::expect_used, reason = "a client that breaks the protocol is to fail loudly")]
 
@@ -74,6 +75,8 @@ struct Agent {
     next_id: u64,
     model: String,
     effort: String,
+    /// Whether it may ask for a form to be filled in.
+    has_forms: bool,
     /// The names and programs of the servers the last session was given.
     servers: String,
     /// How many sessions were opened anew.
@@ -118,8 +121,17 @@ fn main() -> std::process::ExitCode {
     });
     let signed_in = !std::env::args().any(|arg| arg == "--auth");
     let (model, effort) = ("fake-1".to_owned(), "high".to_owned());
-    let mut agent =
-        Agent { messages, signed_in, next_id: 100, model, effort, servers: String::new(), opened: 0, behind: None };
+    let mut agent = Agent {
+        messages,
+        signed_in,
+        next_id: 100,
+        model,
+        effort,
+        has_forms: false,
+        servers: String::new(),
+        opened: 0,
+        behind: None,
+    };
     while let Ok(message) = agent.messages.recv() {
         agent.signed_in &= argument("--auth-in").is_none_or(|file| std::path::Path::new(&file).exists());
         agent.answer(&message);
@@ -224,14 +236,17 @@ impl Agent {
         match message["method"].as_str() {
             Some("initialize") => {
                 let capabilities = &message["params"]["clientCapabilities"];
-                assert!(capabilities["subagents"].is_object() && capabilities["elicitation"]["form"].is_object());
-                assert!(capabilities["session"]["notices"].is_object() && capabilities["auth"]["terminal"] == true);
-                let by_command = json!({"type": "terminal", "id": "code", "name": "Sign in with a code",
-                    "args": ["--sign-in"], "env": {"FAKE_SIGN_IN": "yes"}});
-                let methods = match argument("--auth-in") {
-                    Some(_) => json!([by_command]),
-                    None => json!([{"id": "browser", "name": "Sign in with a browser"}]),
-                };
+                assert!(capabilities["subagents"].is_object() && capabilities["session"]["notices"].is_object());
+                self.has_forms = capabilities["elicitation"]["form"].is_object();
+                let has = |name: &str| std::env::args().any(|arg| arg == name);
+                let may_command = capabilities["auth"]["terminal"] == true || has("--auth-unasked");
+                let by_command = argument("--auth-in").filter(|_| may_command).map(|_| {
+                    json!({"type": "terminal", "id": "code", "name": "Sign in with a code",
+                        "args": ["--sign-in"], "env": {"FAKE_SIGN_IN": "yes"}})
+                });
+                let by_browser = has("--auth") || argument("--auth-in").is_none();
+                let by_browser = by_browser.then(|| json!({"id": "browser", "name": "Sign in with a browser"}));
+                let methods: Vec<Value> = by_command.into_iter().chain(by_browser).collect();
                 let all = json!({"loadSession": true, "sessionCapabilities": {"list": {}, "close": {}}});
                 let capabilities = argument("--capabilities")
                     .map_or(all, |capabilities| serde_json::from_str(&capabilities).expect("capabilities"));
@@ -295,6 +310,7 @@ impl Agent {
             Some("authenticate") => {
                 assert_eq!(message["params"]["methodId"], "browser", "one by a command is not for the agent");
                 self.signed_in = true;
+                argument("--auth-in").iter().for_each(|file| std::fs::write(file, "").expect("a file"));
                 respond(id, json!({}));
             }
             Some("session/prompt") => {
@@ -408,7 +424,8 @@ impl Agent {
                 self.response();
                 say("Never mind");
             }
-            "question" => {
+            "question" if !self.has_forms => say("Nobody to ask"),
+            "question" | "question unasked" => {
                 let schema = json!({
                     "type": "object",
                     "properties": {
@@ -560,7 +577,7 @@ impl Agent {
         loop {
             let message = self.messages.recv().ok()?;
             if message["method"].is_null() {
-                return message.get("result").cloned();
+                return message.get("result").or(message.get("error")).cloned();
             }
         }
     }

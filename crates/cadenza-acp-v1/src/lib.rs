@@ -24,7 +24,7 @@ use agent_client_protocol::{
     AcpAgent, AcpAgentConfig, Agent, Client, Error, ErrorCode, RequestCancellation, Result, is_connection_terminated,
     is_incoming_transport_closed,
 };
-use cadenza_core::agent::{AgentHandle, Answer, Ask, Asked, Build, Can, Command, Ending, Event};
+use cadenza_core::agent::{AgentHandle, Answer, Ask, Askable, Asked, Build, Can, Command, Ending, Event};
 use cadenza_core::config::AgentProfile;
 use cadenza_core::settings::Setting;
 use futures::channel::{mpsc, oneshot};
@@ -52,18 +52,19 @@ struct Shared {
     asked: AtomicU64,
 }
 
-/// Starts `agent` in `cwd`, and tells what it says, in order. The thread ends once its process is
-/// gone.
+/// Starts `agent` in `cwd`, where it may ask for what is `askable`, and tells what it says, in order.
+/// The thread ends once its process is gone.
 pub fn start(
     agent: AgentProfile,
     cwd: PathBuf,
+    askable: Askable,
     tell: impl Fn(Event) + Send + Sync + 'static,
 ) -> (Handle, JoinHandle<()>) {
     let (sender, commands) = mpsc::unbounded();
     let shared = Arc::new(Shared { tell: Box::new(tell), setups: Setups::default(), asked: AtomicU64::new(0) });
     let thread = std::thread::spawn(move || {
         let config = AcpAgentConfig::new(agent.command).args(agent.args).envs(agent.env);
-        let ended = futures::executor::block_on(connect(AcpAgent::new(config), cwd, commands, &shared));
+        let ended = futures::executor::block_on(connect(AcpAgent::new(config), cwd, askable, commands, &shared));
         shared.tell(Event::Exited(ended.err().map(|error| describe(&error))));
     });
     (Handle(sender), thread)
@@ -72,6 +73,7 @@ pub fn start(
 async fn connect(
     agent: AcpAgent,
     cwd: PathBuf,
+    askable: Askable,
     mut commands: mpsc::UnboundedReceiver<Command>,
     shared: &Arc<Shared>,
 ) -> Result<()> {
@@ -111,8 +113,9 @@ async fn connect(
         )
         .on_receive_request(
             async move |request: CreateElicitationRequest, responder, cx: ConnectionTo<Agent>| {
-                let ElicitationMode::Form(form) = request.mode else {
-                    return responder.respond_with_error(Error::invalid_params().data("only forms are supported"));
+                let form = match request.mode {
+                    ElicitationMode::Form(form) if askable.forms => form,
+                    _ => return responder.respond_with_error(Error::invalid_params().data("this mode is not offered")),
                 };
                 let session = match form.scope {
                     ElicitationScope::Session(scope) => Some(convert::session(&scope.session_id)),
@@ -137,7 +140,7 @@ async fn connect(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(agent, async move |cx: ConnectionTo<Agent>| {
-            cx.spawn(greet(cx.clone(), Arc::clone(&main)))?;
+            cx.spawn(greet(cx.clone(), askable, Arc::clone(&main)))?;
             loop {
                 // The agent closing its end is not waited for with a command: it may never come.
                 let command = futures::select_biased! {
@@ -306,11 +309,11 @@ async fn list(cx: ConnectionTo<Agent>, cwd: PathBuf, shared: Arc<Shared>) -> Res
     Ok(())
 }
 
-async fn greet(cx: ConnectionTo<Agent>, shared: Arc<Shared>) -> Result<()> {
+async fn greet(cx: ConnectionTo<Agent>, askable: Askable, shared: Arc<Shared>) -> Result<()> {
     let capabilities = ClientCapabilities::new()
-        .elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()))
+        .elicitation(askable.forms.then(|| ElicitationCapabilities::new().form(ElicitationFormCapabilities::new())))
         .subagents(SubagentCapabilities::new())
-        .auth(AuthCapabilities::new().terminal(true))
+        .auth(AuthCapabilities::new().terminal(askable.sign_in_commands))
         .session(ClientSessionCapabilities::new().notices(NoticeCapabilities::new()));
     let request = InitializeRequest::new(ProtocolVersion::V1)
         .client_capabilities(capabilities)

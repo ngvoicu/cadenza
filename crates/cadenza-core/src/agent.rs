@@ -79,6 +79,20 @@ pub enum Event {
     Exited(Option<String>),
 }
 
+/// What an agent is told at its start that it may ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Askable {
+    /// That a form is filled in.
+    pub forms: bool,
+    /// That a command of its own signs the person in, where they have the terminal.
+    pub sign_in_commands: bool,
+}
+
+impl Askable {
+    /// Where there is a person at the terminal, and nobody else has a say.
+    pub const ALL: Self = Self { forms: true, sign_in_commands: true };
+}
+
 /// What the agent can do besides opening new sessions.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Can {

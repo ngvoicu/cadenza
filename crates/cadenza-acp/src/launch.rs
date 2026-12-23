@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{io, process};
 
-use cadenza_core::agent::Event;
+use cadenza_core::agent::{Askable, Event};
 use cadenza_core::config::{AgentProfile, McpServer};
 use cadenza_core::engine::{Drive, Engine};
 use cadenza_core::text;
@@ -89,7 +89,8 @@ impl Setup {
             agent.env.insert(TOKEN.to_owned(), String::new());
         }
         let name = agent.name.clone();
-        let (agent, thread) = cadenza_acp_v1::start(agent, cwd, tell);
+        let askable = self.drive.as_ref().map_or(Askable::ALL, Drive::askable);
+        let (agent, thread) = cadenza_acp_v1::start(agent, cwd, askable, tell);
         let (session, mode) = self.resume.map(|Resume { session, mode }| (session, mode)).unzip();
         let mut engine = Engine::new(name, self.servers, session.map(|session| (&*session).into()), agent);
         if let Some(mode) = mode.flatten() {

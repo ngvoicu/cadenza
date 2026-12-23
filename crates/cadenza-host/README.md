@@ -130,7 +130,7 @@ no other way, the requirement is reported as `none`.
 | `commands` | The only `/` commands of the agent that are let through. |
 | `tools` | The only tools of the session, by server. Those in `allow` run without asking; those in `ask` ask every time. If `ask` is empty, every permission request is refused. |
 | `inherit` | What to keep of the user's: `settings`, `project`, `servers`. Without `inherit` everything is kept; with `{}` nothing is. Sign-in is always kept. |
-| `requests` | Who answers permissions, forms and sign-in: `terminal`, `host` or `refuse`. The default is the terminal, or the host when there is none. |
+| `requests` | Who answers permissions, forms and sign-in: `terminal`, `host` or `refuse`. The default is the terminal, or the host when there is none. [What each choice means](#who-answers) |
 | `on_disconnect` | `end` closes the session when the host goes away. `refuse`, only next to a terminal, lets the user carry on; whatever was for the host is refused. |
 
 ### The report
@@ -173,7 +173,7 @@ are still passed on, without confirmation.
   folders above the project, which usually include the user's. Without `settings`, an API key kept in
   `settings.json` and the connectors of the claude.ai account are lost too. Account sign-in stays.
 - **OpenCode** without `settings` has no skills at all, because the user's cannot be left out
-  separately.
+  separately. Its way to sign in does nothing when a host chooses it: use `opencode auth login`.
 - **Codex** keeps its notes on skills and permissions next to the prompt that replaces its own.
 - **Grok** received the host's prompt when signed in with an API key. This was not checked with an
   account.
@@ -246,10 +246,29 @@ at the requested value.
   does not offer that, it cancels the request.
 - **An `answer` with none of the three means no.** The permission is cancelled, the form is declined,
   and without sign-in the session does not begin.
-- **A sign-in way with `needs_terminal`** does not work through a host. Have the user sign in once in the
-  ordinary `cadenza-acp`.
-- **`to` says who answers:** `terminal`, `host` or `refuse`. The host also hears of requests that are
-  not for it. The first valid answer closes the request; the next one gets `closed`.
+
+#### Who answers
+
+`to` says whose a request is. The host hears of each one, but can answer only its own. The first valid
+answer closes a request.
+
+| `to` | What the host sees | If it answers |
+|---|---|---|
+| `host` | `request`, then `request_closed` by `host` | its answer counts |
+| `terminal` | `request`, then `request_closed` by `person` | `not_yours` |
+| `refuse` | `request`, and at once `request_closed` by `policy` | `closed` |
+
+The agent can also take a request back, which closes it by `agent`. Two kinds of request are settled
+earlier, because the agent is told at the start what it may ask for:
+
+- **Forms with `refuse`** are not asked at all, so the host sees nothing. The agent is told that there are
+  no forms, and can leave out what depends on them: Claude, for one, no longer offers its question tool to
+  the model. An agent that asks anyway gets a protocol error. To see each form and decline it, choose
+  `host` and answer with none of the three.
+- **Signing in by a command of the agent** needs a person at a terminal, so the agent may offer it only when
+  `sign_in` goes to `terminal`. Otherwise the host gets the other ways, and `ways` can be empty, as with
+  Claude. The user then has to sign in once in the ordinary `cadenza-acp`, or with the agent itself. Kimi
+  offers its command anyway, with `needs_terminal`; a host that chooses it gets `invalid`.
 
 ## Errors
 
