@@ -155,7 +155,7 @@ out without their tools.
 
 `commands`, `inherit.servers` and `requests` work with every agent. `model`, `effort` and `mode` work
 where the agent announces the setting. The rest depends on the agent and its version: see the
-[table, with the evidence for each row](../../COMPATIBILITY.md#what-each-agent-supports).
+[Agent capability matrix](../../COMPATIBILITY.md#agent-capability-matrix), which links to the evidence.
 
 Requirements that ACP has no word for are passed in each agent's own way, tested on the versions in
 that table. On any other version they are `none`, so the start stops. With `"need": "preferred"` they
@@ -217,7 +217,7 @@ at the requested value.
 | `commands` | `commands`, each with `name`, `about` and `takes` |
 | `usage` | `used` and `size` of the context, in tokens, and `cost` (`amount`, `currency`) |
 | `settings` | `settings`, each with `id`, `name`, `about` (`model`, `effort`, `mode`), `value` and `choices` |
-| `subagent` | `subagent`, `title`, `doing` (`working`, `waiting` or an `ending`) and `why` |
+| `subagent` | `subagent`, `title`, and `doing` (`working`, `waiting` or an `ending`) with `why`, where the agent tells them |
 | `between` | a message between agents: `id`, `from`, `to`, `text`; what follows comes as `more` |
 | `request` · `request_closed` | [a request from the agent](#agent-requests) · who closed it: `host`, `person`, `agent` or `policy` |
 | `drift` | `requirement`, `wanted`, `found`, and `held` if prompts now wait |

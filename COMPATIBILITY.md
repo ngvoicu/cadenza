@@ -1,63 +1,126 @@
 # Compatibility and comparison
 
-Measured on 23 December 2026 with Cadenza built from commit `f36973f`, on macOS 27.0.1, Apple M4 Pro and
-Node 26.15.1.
+The first part says what each agent can do through Cadenza, and how much of it a program can control through the
+[Host API](crates/cadenza-host/README.md). The second puts Cadenza next to Hydra and acpx in the same scenarios.
 
-The first part says what a program can ask of each agent through the [Host API](crates/cadenza-host/README.md).
-The second puts Cadenza next to Hydra and acpx in the same scenarios. Both can be [reproduced](#reproducing-this).
+[README](README.md) · [Host API](crates/cadenza-host/README.md) · [Evaluation](EVALUATION.md)
 
-## What each agent supports
+## Agent capability matrix
 
-| Agent and version | Prompt appended | Prompt replaced | Only the host's tools | Without the user's settings | Without the project's | Settings announced |
-|---|---|---|---|---|---|---|
-| Claude, adapter 0.119.2, Claude Code 2.1.355 | `agent` | `agent` | `profile` | `profile` | `profile` | model, effort, mode |
-| OpenCode 2.6.7 | no | `profile` | `profile` | `profile` | `profile` | model, effort, mode |
-| Qwen 0.21.10 and 0.31.0 | no | `profile` | `profile` | `profile` | `profile` | model, mode; effort in 0.21.10 |
-| Vibe 3.2.7 | `profile` | no | `profile` | no | no | model, effort, mode |
-| Codex, adapter 2.17.0, Codex 0.179.0 | `agent` | `profile` | no | no | no | model, mode; effort with real models |
-| Antigravity 1.6.3 | `profile` | no | no | no | no | model, effort, mode |
-| Grok 2.0.25 | no | `profile` | no | no | no | model, mode |
-| Kimi 2.10.2 | no | no | no | no | no | model, mode |
-| Devin 3000.18.2 · Muse 1.5.4 | no | no | no | no | no | not measured here |
+Checked on 22 and 23 December 2026 on macOS, on the versions in the header. Where two versions of an agent gave
+different results, each has its column. The links lead to what was done and what came out.
 
-- **`agent` and `profile`** are the words of the [report](crates/cadenza-host/README.md#the-report). With
-  `agent`, the agent announces that it supports the requirement. With `profile`, it is requested in the
-  agent's own way, tested on the version in the table.
-- **“No”** means `none`: no reliable way was found. If the requirement is mandatory, the start stops before any
-  prompt. The same happens to a `profile` on a version that is not in the table.
-- **With every agent**, Cadenza itself enforces the allowed `/` commands, leaving out the user's servers, and who
-  answers requests. The host's servers and a resumed session are `given`.
-- **A model, effort or mode** can be requested where the agent announces the setting. The agent confirms the value.
-- **Some requirements only work together.** See the
-  [conditions for each agent](crates/cadenza-host/README.md#what-each-agent-supports).
+In short, a program can set:
 
-### Evidence
+- **the system prompt, the tools and what is inherited** with Claude Code, OpenCode and Qwen;
+- **the system prompt and the tools** with Vibe, which still reads the user's settings;
+- **the system prompt** with Antigravity, Codex and Grok;
+- **none of these** with Devin, Kimi and Muse, which run as the user has set them up.
 
-| Agent | Policy, with the real agent and a simulated model | With a real account or model |
-|---|---|---|
-| Claude | yes | strict policy, [one turn](EVALUATION.md#strict-policy-on-real-accounts) |
-| Codex | yes | prompt replaced; model, effort and mode; [one turn](EVALUATION.md#strict-policy-on-real-accounts) |
-| OpenCode | yes | no policy, [several turns](EVALUATION.md#opencode) |
-| Antigravity | yes | no policy, [one turn](EVALUATION.md#turns-on-real-accounts) |
-| Grok | yes | no policy, [a few turns](EVALUATION.md#turns-on-real-accounts), then the account's limit |
-| Vibe | yes | no policy, [in the terminal](EVALUATION.md#resuming-after-an-effect) |
-| Qwen, Kimi | yes | no, there was no account |
-| Devin | no, it is a closed service | no policy, [turns, permission, cancel](EVALUATION.md#turns-on-real-accounts) |
-| Muse | no, it refuses another provider: “Local models are disabled” | no policy, [turns, cancel, resume](EVALUATION.md#turns-on-real-accounts) |
+| | Meaning |
+|---|---|
+| 🔒 | Cadenza does it itself, whatever the agent does |
+| ✅ | tried on this version, and it worked: `S` with a simulated model, `R` with a real account or model |
+| 🟡 | works in part; the note says what is missing |
+| 📄 | the agent says that it can, or offers the model a tool for it; not tried |
+| ➡️ | passed on; nothing confirms that it took effect |
+| 🔧 | not through the policy, but an [option of the agent itself](EVALUATION.md#web-browser-and-screen) does it |
+| ❌ | not offered, or no way is known |
+| ❔ | not tried |
 
-For every row with “yes”, both the report and the request that reached the model were checked:
+| | Antigravity<br>1.6.3 | Claude Code<br>2.1.355,<br>adapter 0.119.2 | Codex<br>0.179.0,<br>adapter 2.17.0 | Devin<br>3000.18.2 | Grok<br>2.0.25 | Kimi<br>2.10.2 | Muse<br>1.5.4 | OpenCode<br>2.6.7 | Qwen<br>0.21.10 | Qwen<br>0.31.0 | Vibe<br>3.2.7 |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| **Checked with**, December 2026 | S 23<br>R 23 | S 23<br>R 23 | S 23<br>R 23 | R 22–23 | S 23<br>R 22–23 | S 23 | S 23 <sup>1</sup><br>R 23 | S 23<br>R 22 | S 23 | S 23 | S 23<br>R 22 |
+| **System prompt** | | | | | | | | | | | |
+| [Added to the agent's own](EVALUATION.md#strict-policy) <sup>2</sup> | ✅ S | ✅ S | ✅ S | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ S |
+| [In place of the agent's own](EVALUATION.md#strict-policy) <sup>2</sup> | ❌ | ✅ S R | ✅ S R | ❌ | ✅ S <sup>3</sup> | ❌ | ❌ | ✅ S | ✅ S | ✅ S | ❌ |
+| **Model, effort, mode** | | | | | | | | | | | |
+| [Choose the model](EVALUATION.md#model-effort-and-mode) | ✅ S | ✅ S R | ✅ S R | ✅ R | 📄 <sup>4</sup> | 📄 <sup>4</sup> | 📄 | ✅ S R | 📄 <sup>4</sup> | 📄 <sup>4</sup> | ✅ S |
+| [Choose the effort](EVALUATION.md#model-effort-and-mode) | ✅ S | ✅ S | ✅ R | ✅ R <sup>5</sup> | ❌ | ❔ <sup>4</sup> | ❌ | ✅ S R | ✅ S | ❔ <sup>4</sup> | ✅ S |
+| [Choose the mode](EVALUATION.md#model-effort-and-mode) | ✅ S | ✅ S | ✅ S R | ✅ R | ✅ S R | ✅ S | ✅ S R | ✅ S R | ✅ S | ✅ S | ✅ S R |
+| Lock them <sup>6</sup> | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 |
+| **The user's and the project's settings** | | | | | | | | | | | |
+| [Leave out the user's](EVALUATION.md#strict-policy) | ❌ | ✅ S R <sup>7</sup> | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ S <sup>8</sup> | ✅ S <sup>9</sup> | ✅ S <sup>9</sup> | ❌ |
+| [Leave out the project's](EVALUATION.md#strict-policy) | ❌ | ✅ S R | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ S | ✅ S <sup>9</sup> | ✅ S <sup>9</sup> | ❌ |
+| **MCP servers** | | | | | | | | | | | |
+| [The host's, for one session](EVALUATION.md#driven-by-another-program) | ✅ S R | ✅ S R | ✅ S R | ✅ R | ✅ S R | ✅ S | 🟡 R <sup>10</sup> | ✅ S R | ✅ S | ✅ S | ✅ S R |
+| [The same, given by address](EVALUATION.md#mcp-servers) | ✅ S | ✅ S | ✅ S | 📄 | ✅ S | ✅ S | 📄 | ✅ S | ✅ S | ✅ S | 🟡 S <sup>11</sup> |
+| Know that a server started <sup>12</sup> | ➡️ | ➡️ | ➡️ | ➡️ | ➡️ | ➡️ | ➡️ | ➡️ | ➡️ | ➡️ | ➡️ |
+| Leave out those in the user's `mcp.json` | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 |
+| [Leave out those in the agent's settings](EVALUATION.md#mcp-servers) | ❌ | ✅ S | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ S | ✅ S | ✅ S | ❌ |
+| **Tools and commands** | | | | | | | | | | | |
+| [Only the host's tools, none of the agent's](EVALUATION.md#strict-policy) | ❌ | ✅ S R <sup>7</sup> | ❌ <sup>13</sup> | ❌ | ❌ <sup>13</sup> | ❌ | ❌ | ✅ S | ✅ S <sup>9</sup> | ✅ S <sup>9</sup> | ✅ S <sup>14</sup> |
+| Only the `/` commands the host allows | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 |
+| **Web, browser, screen** <sup>15</sup> | | | | | | | | | | | |
+| [Searches the web by itself](EVALUATION.md#web-browser-and-screen) | 📄 | 📄 | 📄 | ✅ R | ✅ R | ❌ | ✅ R <sup>16</sup> | 📄 | ❌ | ❌ | ✅ R |
+| [Reads a page by itself](EVALUATION.md#web-browser-and-screen) | ❌ | 📄 | ❔ | 📄 | 📄 | 📄 | 📄 <sup>16</sup> | 📄 | 📄 | 📄 | 📄 |
+| [Turn off only the web](EVALUATION.md#web-browser-and-screen) | ❌ | ❌ <sup>17</sup> | 🔧 S | ❌ | 🔧 S | ❌ | ❌ | 🔧 S | 🔧 S | 🔧 S | 🔧 S |
+| [Controls a browser by itself](EVALUATION.md#web-browser-and-screen) | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ <sup>16</sup> | ❌ | 📄 | ❌ | ❌ |
+| [Controls the screen by itself](EVALUATION.md#web-browser-and-screen) | ❌ | ❌ | ❌ | 📄 | ❌ | ❌ | ❌ <sup>16</sup> | ❌ | 📄 | ❌ | ❌ |
+| [Turn off only the browser or the screen](EVALUATION.md#web-browser-and-screen) | – | – | – | ❌ | – | – | – | – | 🔧 S | – | – |
+| [Controls a browser through an MCP server](EVALUATION.md#mcp-servers) | 🟡 S <sup>18</sup> | ✅ S | ✅ S | ✅ R | ✅ S | ✅ S | ❔ | ✅ S R | ✅ S | ✅ S | ✅ R <sup>11</sup> |
+| Searches the web, or controls the screen, through an MCP server <sup>19</sup> | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ |
+| **What the agent asks** | | | | | | | | | | | |
+| [Permission, given or refused once](EVALUATION.md#driven-by-another-program) | ✅ S R | ✅ S R | ✅ S R | ✅ R | 🟡 S R <sup>20</sup> | ✅ S | ❌ R <sup>21</sup> | ✅ S R <sup>22</sup> | ✅ S | ✅ S | ✅ S R |
+| Choose who answers: terminal, host, nobody | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 |
+| [Its own questions, as a form](EVALUATION.md#questions-and-forms) | ✅ S | ✅ S | ✅ S <sup>23</sup> | ❔ | ❌ | ✅ S | ❔ | ✅ S | ❌ <sup>24</sup> | ✅ S | ✅ S |
+| [A form of an MCP server](EVALUATION.md#what-the-agent-may-ask-for) | ❌ | ✅ S | ✅ S | ❔ | ❌ | ❌ | ❔ | ❌ <sup>25</sup> | ❌ | ❌ | ❌ |
+| [Sign in from the host](EVALUATION.md#what-the-agent-may-ask-for) <sup>26</sup> | 📄 | ❌ | 📄 | 📄 | 📄 | ❌ | 📄 | ❌ | 📄 | 📄 | 📄 |
+| **During the work** | | | | | | | | | | | |
+| [Subagents shown apart](EVALUATION.md#subagents) | ❌ <sup>27</sup> | ✅ S | ✅ S | ❔ | 🟡 S <sup>28</sup> | ❌ <sup>27</sup> | ❔ | 🟡 S <sup>28</sup> | 🟡 S <sup>28</sup> | 🟡 S <sup>28</sup> | ❌ |
+| [Stop a turn](EVALUATION.md#driven-by-another-program) | ✅ S | ✅ S | ✅ S | ✅ R | ✅ S R | ✅ S | ✅ R | ✅ S R | ✅ S | ✅ S | ✅ S R |
+| [Resume in a new process](EVALUATION.md#resuming-after-an-effect) <sup>29</sup> | ✅ S R | ✅ S R | ✅ S R | ✅ R | ✅ S R | ✅ S | ✅ S R | ✅ S R | ✅ S | ✅ S | ✅ S R |
+| [Attach a file](EVALUATION.md#files-and-images) | ✅ S | ✅ S | ✅ S | ✅ R | ✅ S | ✅ S | ❔ | ✅ S R | 🟡 S <sup>30</sup> | 🟡 S <sup>30</sup> | ✅ S |
+| [Attach an image](EVALUATION.md#files-and-images) <sup>31</sup> | ✅ S | ✅ S | ✅ S | ✅ R | 📄 | ✅ S | 📄 | ✅ S R | ✅ S | ✅ S | ✅ S |
 
-- **Without a policy**, as a control, the user's rules reached the model with all eight agents, and the project's
-  with all but Grok and Vibe. The agent's own shell command, called by the model, ran with all eight.
-- **The host's prompt** reached the model exactly where the report says `agent` or `profile`, also after resuming
-  in a new process.
-- **Where tools are `profile`**, the allowed tool ran. The unlisted one and the agent's own command did not.
-- **Where the user's and the project's settings are `profile`**, their rules no longer reached the model.
-- **Where tools are `none`** and were asked for with `"need": "preferred"`, Codex (which had full access in the test
-  profile) and Grok still ran their own command. Do not read `none` as “almost”. Antigravity and Kimi do ask first,
-  and Cadenza refused every request, so not even the allowed tool ran.
-- **The files** in the user's profile and in the project did not change, except for a `$version` that Qwen adds,
-  [with or without Cadenza](EVALUATION.md#configuration-files-are-left-alone).
+**Notes**
+
+1. With the `echo` provider that Muse has built in, which answers without a model.
+2. What the agent asks a model besides, such as a title for the session, goes without the host's prompt, except with
+   OpenCode. A prompt that Claude Code or Codex took over ACP (all of Claude Code's, and Codex's when added) can no
+   longer be changed [when the session is resumed](EVALUATION.md#moving-a-session-to-another-policy).
+3. Signed in with an API key. Not checked with an account.
+4. There was a single model to choose from. For it, Kimi and Qwen 0.31.0 announce no effort.
+5. Devin confirmed the value when it was set directly over ACP. It was not tried through Cadenza.
+6. The user cannot change what is locked. If the agent changes it by itself, Cadenza stops the turn and tells the host.
+7. The user's settings and the agent's tools can be left out only together with the project's settings.
+8. OpenCode then has no skills at all.
+9. Only both together, the user's and the project's. A list of tools needs that too.
+10. Muse starts the servers only in a folder it trusts, or with `--trust-workspace`.
+11. Vibe opens a new session with the server for each call. A server that has to remember something between calls, such
+    as a browser, has to be given as a command.
+12. Agents do not say when a server failed to start. The host's own server can see whether it was asked for its tools.
+13. Asked for a list of tools with `"need": "preferred"`, Codex and Grok still ran their own commands. ❌ does not mean
+    “almost”.
+14. Vibe still shows its own tools to the model, and refuses them.
+15. A list of tools turns off all of the agent's own functions at once, where it is ✅.
+16. Seen on Muse 1.5.1. Not repeated on 1.5.4.
+17. The adapter has an option that does it, but Cadenza has no way yet to pass it on.
+18. It worked with a relay in between. When the browser server was given directly by its address, the call [never
+    returned](EVALUATION.md#mcp-servers).
+19. Such a server is given and called like any other MCP server, but none was tried.
+20. Asked with a simulated model. On a real account, Grok ran a command without asking.
+21. A model of Muse's approves the calls. In “Deny unmatched actions” Muse refuses them, still without asking.
+22. By default OpenCode does not ask before MCP tools. It does for the tools in `ask`, or with a [rule of the
+    user's](EVALUATION.md#opencode).
+23. Only in Codex's Plan mode (the setting `collaboration_mode`).
+24. The question comes as a permission request, “Ask user 1 question”. Allowing it sends no answer.
+25. The turn waits until it is cancelled.
+26. No sign-in was carried through to the end. Where it is ❌, the user signs in once with the agent itself.
+27. The subagent is shown as a tool that runs. Its result is in the tool's output with Kimi, and not shown with
+    Antigravity.
+28. What the subagent says is shown apart. Not reported: when it starts and ends. With OpenCode and Qwen its tools and
+    permission requests are shown as the main agent's.
+29. Antigravity and sometimes Codex come back [in another mode](EVALUATION.md#the-mode-after-resuming). Cadenza sets
+    the one you ask for.
+30. Qwen drops the file, without a word, if its path has spaces or letters outside ASCII. The terminal still sends the
+    name in the text; a host should name the file in the prompt too.
+31. The model has to take images. For Kimi, Qwen and Vibe the test profile said that it does.
+
+For what a policy can ask for, the [report of `start`](crates/cadenza-host/README.md#the-report) says `cadenza` for 🔒,
+`agent` or `profile` for ✅, `given` for ➡️ and `none` for ❌. A model, effort or mode is `agent`, locked or not. If a
+mandatory requirement is `none`, the start stops before any prompt. That is also the case for a `profile` on a version
+that is not in the table.
 
 ## Cadenza, Hydra and acpx
 
@@ -67,6 +130,8 @@ The three have different goals:
 |---|---|---|---|
 | What it is | a terminal client that a program can also drive | a command and a library for automation | a daemon that keeps sessions, with a terminal interface |
 | How a program drives it | JSON-RPC over stdin and stdout, or over a socket next to a terminal | commands with JSON output, or a Node library | by speaking ACP to it, as an editor does |
+
+Measured on 23 December 2026 with Cadenza built from commit `f36973f`, on macOS 27.0.1, Apple M4 Pro and Node 26.15.1.
 
 The scenarios were fixed before the runs. Two things were added along the way to keep the comparison fair: the
 Claude Code rows, and separate results for acpx's `exec` and its kept sessions. The agent is the same simulated
@@ -126,7 +191,8 @@ program share one window. Nothing like the report of `start` was found in the ot
 
 ## Reproducing this
 
-The agent script uses the agents you have installed. It sends nothing to a real model:
+The agent script checks the system prompt, the tools and the settings with the agents you have installed. It sends
+nothing to a real model. The other rows of the matrix were checked with scripts that are not in the repository.
 
 ```sh
 cargo build --release

@@ -15,8 +15,11 @@ keys, the MCP servers and the permission prompts are the same with all of them.
   working, blocked, done or failed. Over [OSC 7577](#bringing-the-session-back-osc-7577) it can bring the session
   back after it was closed or crashed.
 
+**[Agent capability matrix](COMPATIBILITY.md#agent-capability-matrix)**: what each agent can do through Cadenza, and what a
+program can control.
+
 More: [Host API](crates/cadenza-host/README.md) ·
-[Compatibility, and comparison with Hydra and acpx](COMPATIBILITY.md) · [Evaluation](EVALUATION.md)
+[Comparison with Hydra and acpx](COMPATIBILITY.md#cadenza-hydra-and-acpx) · [Evaluation](EVALUATION.md)
 
 ## Install
 
@@ -125,6 +128,9 @@ text is lost when Cadenza exits unless a clipboard manager is running.
 | `opencode` | `opencode acp` |
 | `qwen` | Qwen Code: `qwen --acp` |
 | `vibe` | `vibe-acp` |
+
+They do not all support the same things: see the
+[Agent capability matrix](COMPATIBILITY.md#agent-capability-matrix).
 
 Cadenza installs nothing. If an agent's program is missing, it says which one. Claude Code and Codex need
 an adapter, which requires Node.js:
