@@ -26,8 +26,8 @@ const SIGN_IN: &str = "sign_in";
 /// What the host is told, a line at a time.
 type Out = Box<dyn FnMut(String)>;
 
-/// Opens what a prompt names, for it to go along.
-type Open = Box<dyn Fn(PathBuf) -> Result<Attachment, String>>;
+/// Opens what a prompt names, for it to go along, and whether that is as its whole text.
+type Open = Box<dyn Fn(PathBuf, bool) -> Result<Attachment, String>>;
 
 /// The program that drives a session, once it has said which.
 pub struct Host {
@@ -111,10 +111,10 @@ fn answer(id: Json, outcome: Result<Json, Failure>) -> String {
 }
 
 impl Host {
-    /// The one that said `start`. `open` opens what a prompt names.
+    /// The one that said `start`. `open` opens what a prompt names, as its whole text where that is asked for.
     pub fn new(
         Starting(start): Starting,
-        open: impl Fn(PathBuf) -> Result<Attachment, String> + 'static,
+        open: impl Fn(PathBuf, bool) -> Result<Attachment, String> + 'static,
         out: impl FnMut(String) + 'static,
     ) -> Self {
         Self {
@@ -158,12 +158,16 @@ impl Host {
                 let accepted = accept.iter().map(part).collect::<Result<Vec<_>, _>>()?;
                 engine.release(&accepted).map_err(|unmet| Failure { unmet, ..not_met("not all of it is accepted") })?;
             }
-            Method::Prompt(Prompt { text, files }) => {
+            Method::Prompt(Prompt { text, files, embed }) => {
                 if text.trim().is_empty() {
                     return Err(Failure::invalid("text: there is nothing in it"));
                 }
-                let attached = files.into_iter().map(&self.open).collect::<Result<_, _>>();
-                let attached = attached.map_err(|why| Failure::invalid(format!("files: {why}")))?;
+                let open = |paths: Vec<PathBuf>, field, is_whole| {
+                    let opened = paths.into_iter().map(|path| (self.open)(path, is_whole)).collect::<Result<_, _>>();
+                    opened.map_err(|why| Failure::invalid(format!("{field}: {why}")))
+                };
+                let mut attached: Vec<_> = open(files, "files", false)?;
+                attached.extend(open(embed, "embed", true)?);
                 let turn = engine.say(By::Host, &text, attached).map_err(refused)?;
                 return Ok(Some(json!({"turn": turn})));
             }

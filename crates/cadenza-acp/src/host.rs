@@ -8,14 +8,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
-use cadenza_core::agent;
+use cadenza_core::agent::{self, Can};
 use cadenza_core::config::{self, AgentProfile};
 use cadenza_core::engine::{ByProtocol, Drive, MadeWith, Wants};
 use cadenza_core::policy::{Part, Policy, To};
 use cadenza_core::profile::{self, Native};
 use cadenza_host::{Host, Start, Starting};
 
-use crate::attached::Attached;
+use crate::attached::{self, Attached};
 use crate::files::File;
 use crate::launch::{self, PrivateFolder, Resume, Setup};
 use crate::{NO_TERMINAL, platform};
@@ -212,7 +212,10 @@ impl Hosted {
     pub fn begin(self, tell: impl Fn(Heard) -> bool + Send + Sync + 'static) -> (Setup, Host) {
         let queue = self.channel.follow(tell);
         let folder = std::env::current_dir().unwrap_or_default();
-        let open = move |path: PathBuf| Attached::file(File::new(folder.join(path), &folder)).read();
+        let open = move |path: PathBuf, is_whole| {
+            let file = File::new(folder.join(path), &folder);
+            if is_whole { attached::whole(&file.path, &file.shown) } else { Attached::file(file).read(Can::default()) }
+        };
         let host = Host::new(self.starting, open, move |line| queue.send(line));
         (self.setup, host)
     }

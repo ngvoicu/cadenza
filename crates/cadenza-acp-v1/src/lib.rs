@@ -110,11 +110,17 @@ async fn connect(
         )
         .on_receive_request(
             async move |request: RequestPermissionRequest, responder, cx: ConnectionTo<Agent>| {
-                let (call, change) = convert::change(request.tool_call);
+                let (call, mut change) = convert::change(request.tool_call);
                 let options = request.options.into_iter().map(convert::permission).collect();
                 let session = convert::session(&request.session_id);
-                let (id, answered) =
-                    on_permission.ask(|answer| Asked::Permission { session, call, change, options, answer });
+                change.subagent.take_if(|subagent| *subagent == session);
+                let (id, answered) = on_permission.ask(|answer| Asked::Permission {
+                    session,
+                    call,
+                    change: Box::new(change),
+                    options,
+                    answer,
+                });
                 let (cancellation, shared) = (responder.cancellation(), Arc::clone(&on_permission));
                 cx.spawn(async move {
                     let answer = answer_to(id, answered, &cancellation, &shared).await;
@@ -370,6 +376,9 @@ async fn greet(cx: ConnectionTo<Agent>, askable: Askable, shared: Arc<Shared>) -
         close: sessions.close.is_some(),
         reach: agent.agent_capabilities.mcp_capabilities.http,
         see: agent.agent_capabilities.prompt_capabilities.image,
+        embed: agent.agent_capabilities.prompt_capabilities.embedded_context,
+        // Qwen takes the address for the path as it is written, and leaves out what is ignored or elsewhere.
+        loses_links: build.name == "qwen-code",
         be_told: sessions.system_prompt.is_some(),
         be_told_anew: sessions.system_prompt.is_some_and(|it| it.mode.is_some_and(|mode| mode.override_.is_some())),
     };

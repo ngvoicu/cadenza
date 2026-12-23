@@ -2,7 +2,8 @@
 what the last thing said asks for. `TOOL name` calls that tool of the server `host` once, `CALL` and
 an object with `name` and `input` calls just that, offered or not, and `PLAIN` is answered.
 
-What it was sent is kept in `asked`, so that one can see what a model would have been told.
+What it was sent is kept in `asked`, so that one can see what a model would have been told. It has a page to
+read too, at `/page`.
 """
 
 import json
@@ -65,6 +66,9 @@ def wanted(asked):
         return None
     if direct := next((tool for tool in names if tool.endswith(name)), None):
         return direct, {}, names[direct]
+    # Qwen has its model look for the tools of servers, but takes a call without that too.
+    if "tool_search" in names:
+        return f"mcp__host__{name}", {}, None
     # Some agents offer one tool to call the others with.
     for tool, given in {
         "ToolSearch": {"query": f"select:mcp__host__{name}"},
@@ -141,6 +145,8 @@ class Provider(ThreadingHTTPServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), Request)
         self.asked = []
+        # Each time that the page at `/page` was read.
+        self.read = []
         self.url = f"http://127.0.0.1:{self.server_address[1]}"
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -163,6 +169,9 @@ class Request(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path.startswith("/page"):
+            self.server.read.append(self.path)
+            return self.answer("<html><body>PAGE-WORDS</body></html>", "text/html")
         self.answer(json.dumps({"object": "list", "data": [{"id": "one", "object": "model"}], "models": []}))
 
     def do_HEAD(self):

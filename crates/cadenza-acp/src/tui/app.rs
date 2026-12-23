@@ -243,7 +243,8 @@ impl App {
         }
         let Some(text) = self.run_own(written.text.trim()) else { return };
         // All of it is there, or nothing is sent.
-        let attached = match written.attached.iter().map(Attached::read).collect() {
+        let can = self.engine.can();
+        let attached = match written.attached.iter().map(|attached| attached.read(can)).collect() {
             Ok(attached) => attached,
             Err::<_, String>(why) => return self.engine.notify(format!("Not sent: {}", text::line(&why))),
         };

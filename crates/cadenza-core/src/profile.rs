@@ -6,7 +6,9 @@ use std::path::Path;
 use serde_json::{Map, Value as Json, json};
 
 use crate::config::AgentProfile;
-use crate::policy::{Fixed, Function, Inherit, Need, Part, Policy, PromptMode, SystemPrompt, Tools, fingerprint};
+use crate::policy::{
+    Approve, Fixed, Function, Inherit, Need, Part, Policy, PromptMode, SystemPrompt, Tools, fingerprint,
+};
 use crate::tool::ToolCall;
 
 /// How an agent is told of a policy, besides the protocol.
@@ -63,6 +65,9 @@ pub fn native(agent: &str, policy: &Policy, folder: &Path) -> Native {
         "vibe" => vibe(policy, folder),
         _ => Native::default(),
     };
+    if let Some(approve) = &policy.approve {
+        native.tells_tools(agent, approve);
+    }
     if native.remark(Part::Tools).is_some() {
         native.parts.retain(|(part, _)| !matches!(part, Part::Off(_)));
         native.unsure.clear();
@@ -457,7 +462,11 @@ fn each(tools: &BTreeMap<String, Vec<String>>) -> impl Iterator<Item = (&String,
 
 /// What many agents call each of `tools`.
 fn names(tools: &BTreeMap<String, Vec<String>>) -> impl Iterator<Item = String> {
-    each(tools).map(|(server, name)| format!("mcp__{server}__{name}"))
+    each(tools).map(|(server, name)| full_name(server, name))
+}
+
+fn full_name(server: &str, name: &str) -> String {
+    format!("mcp__{server}__{name}")
 }
 
 /// `more` beside what is in `all`. It is the last to be said, and so counts where both say something.
@@ -526,13 +535,46 @@ impl Native {
             (true, _) => {
                 self.sees_to(Part::Off(Function::WebSearch), why);
                 if fetch {
-                    self.sees_to(Part::Off(Function::WebFetch), why);
+                    let unseen = "its switch for the web search is thrown; that it covers reading pages was not seen";
+                    self.sees_to(Part::Off(Function::WebFetch), unseen);
+                    self.unsure.push(Part::Off(Function::WebFetch));
                 }
             }
             (false, true) => self.amiss.push((Part::Off(Function::WebFetch), why)),
             (false, false) => {}
         }
         search
+    }
+
+    /// Sees to it that a tool to approve is known when it is asked for, of the agents that say whose it is.
+    fn tells_tools(&mut self, agent: &str, approve: &Approve) {
+        let mut names = approve.tools.iter().flat_map(|(server, names)| names.iter().chain([server]));
+        match agent {
+            "agy" | "claude" | "grok" => self.sees_to(Part::Approve, ""),
+            "qwen" => {
+                let review = "in its mode \"auto\", in which it begins, a model of its own decides. Where that cannot, it \
+                              asks for a review, which is not approved here";
+                self.sees_to(Part::Approve, review);
+            }
+            "codex" => {
+                let twin = "in its mode \"agent\", in which it begins, a model of its own decides and nobody is asked. A \
+                            server of the same name in the person's own settings takes the place of yours: accept this \
+                            once yours was asked for its tools";
+                self.sees_to(Part::Approve, twin);
+                self.unsure.push(Part::Approve);
+            }
+            "vibe" if names.any(|name| name.contains('-')) => {
+                self.amiss.push((Part::Approve, "it writes - in a name as _, so that another could be taken for it"));
+            }
+            "vibe" => self.sees_to(Part::Approve, ""),
+            "kimi" => self.amiss.push((Part::Approve, "it names a tool only in the title, which is for people")),
+            "opencode" => {
+                let code = "it runs the tools of servers without asking, unless the person's or the project's rules \
+                            have it ask, and then it asks for the code that calls them";
+                self.amiss.push((Part::Approve, code));
+            }
+            _ => {}
+        }
     }
 
     /// The tools there are to be, where nothing that the person or the project has allowed counts too.
@@ -579,8 +621,8 @@ impl Native {
 
     /// Whether `call` is of a tool that there is not to be.
     pub fn is_unlisted(&self, call: &ToolCall) -> bool {
-        let is_listed = |listed: &Vec<String>| call.name.as_ref().is_some_and(|name| listed.contains(name));
-        self.listed.as_ref().is_some_and(|listed| !is_listed(listed))
+        let name = call.of_server().map(|(server, name)| full_name(server, name));
+        self.listed.as_ref().is_some_and(|listed| name.is_none_or(|name| !listed.contains(&name)))
     }
 
     /// Has `policy` keep the session in the mode in which the agent asks.
@@ -601,6 +643,7 @@ impl Native {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tool::{Origin, Tool};
 
     fn policy(written: Json) -> Policy {
         serde_json::from_value(written).unwrap()
@@ -772,7 +815,8 @@ mod tests {
             let native = told(agent, &without(&["web_fetch"]));
             assert_eq!((off(&native), native.env.len(), native.before.len()), (vec![], 0, 0), "{agent}");
             assert!(native.hindrance(Part::Off(Function::WebFetch)).is_some(), "{agent}");
-            assert_eq!(off(&told(agent, &without(&["web_search", "web_fetch"]))).len(), 2, "{agent}");
+            let both = told(agent, &without(&["web_search", "web_fetch"]));
+            assert_eq!((off(&both).len(), both.unsure), (2, vec![Part::Off(Function::WebFetch)]), "{agent}");
         }
     }
 
@@ -841,13 +885,40 @@ mod tests {
 
     #[test]
     fn a_tool_that_is_not_listed_is_told_by_its_name() {
-        let call = |name: Option<&str>| ToolCall { name: name.map(str::to_owned), ..ToolCall::unknown("1".into()) };
+        let tool = |name: &str, origin| Some(Tool { name: name.to_owned(), origin });
+        let of = |server: &str| Origin::Server(server.to_owned());
         let native = told("claude", &strict("override"));
-        for (name, is_unlisted) in
-            [(Some("mcp__host__re-write"), false), (Some("mcp__host__other"), true), (Some("Bash"), true), (None, true)]
-        {
-            assert_eq!(native.is_unlisted(&call(name)), is_unlisted, "{name:?}");
-            assert!(!told("opencode", &strict("override")).is_unlisted(&call(name)), "it is refused there");
+        for (tool, is_unlisted) in [
+            (tool("re-write", of("host")), false),
+            (tool("re-write", of("other")), true),
+            (tool("other", of("host")), true),
+            (tool("re-write", Origin::Unsaid), true),
+            (tool("Bash", Origin::Own), true),
+            (None, true),
+        ] {
+            let call = ToolCall { tool, ..ToolCall::unknown("1".into()) };
+            assert_eq!(native.is_unlisted(&call), is_unlisted, "{:?}", call.tool);
+            assert!(!told("opencode", &strict("override")).is_unlisted(&call), "it is refused there");
+        }
+    }
+
+    #[test]
+    fn a_tool_is_approved_only_where_the_agent_says_whose_it_is() {
+        let of = |agent: &str, server: &str| {
+            let native = told(agent, &policy(json!({"approve": {"tools": {server: ["read"]}}})));
+            let is_plain = native.env.is_empty() && native.args.is_empty() && native.meta.is_empty();
+            assert!(is_plain && native.before.is_empty() && native.files.is_empty(), "{agent} is told nothing");
+            let is_known = native.remark(Part::Approve).is_some();
+            assert!(is_known || native.hindrance(Part::Approve).is_some() || agent == "muse", "{agent}");
+            (is_known, native.unsure.contains(&Part::Approve))
+        };
+        for agent in ["agy", "claude", "grok", "qwen", "vibe"] {
+            assert_eq!(of(agent, "docs"), (true, false), "{agent}");
+        }
+        assert_eq!(of("codex", "docs"), (true, true));
+        assert_eq!(of("vibe", "my-docs"), (false, false));
+        for agent in ["kimi", "muse", "opencode"] {
+            assert_eq!(of(agent, "docs"), (false, false), "{agent}");
         }
     }
 

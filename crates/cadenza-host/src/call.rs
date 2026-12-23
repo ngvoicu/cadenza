@@ -72,9 +72,12 @@ pub struct Release {
 #[serde(deny_unknown_fields)]
 pub struct Prompt {
     pub text: String,
-    /// Files that go along.
+    /// Files that go along, each as a link, or as what is in it if it is an image.
     #[serde(default)]
     pub files: Vec<PathBuf>,
+    /// Files whose whole text goes along.
+    #[serde(default)]
+    pub embed: Vec<PathBuf>,
 }
 
 #[derive(Deserialize)]

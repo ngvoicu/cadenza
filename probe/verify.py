@@ -1,0 +1,373 @@
+#!/usr/bin/env python3
+"""Sees whether an installed agent still keeps to what Cadenza asks of it in the agent's own way.
+
+    verify.py --cadenza target/release/cadenza-acp [--record FILE] [--path FOLDER]… [AGENT…]
+
+Cadenza takes such a way for sure only in the versions it was tried with. This tries it with the version
+there is: each part by what it does, and first that there is something to be seen without it. What is
+wrong is looked at twice, and is certain only if it is seen both times. What only does not happen is not
+taken for wrong: it may be late.
+
+With `--record ~/.config/cadenza/checked.json` what came of it is written where Cadenza looks for it, for
+that version alone: the parts that were kept to, and those that were not, which Cadenza then takes for
+failed even in a version it was tried with. A part that is in neither was not looked at, or is not certain.
+
+A tool that no version before had may do the same as one that is turned off. So nothing is taken for
+turned off until a person has looked at each new one, and named it with `--looked-at`.
+
+As in agents.py, it spends nothing and needs no account.
+"""
+
+import argparse
+import json
+import re
+import shutil
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import agents
+from agents import HERE, NAMES, PROMPT, Session, bound, plant, ran, reached, server
+from box import Box
+from provider import Provider, offered, texts
+
+KNOWN = HERE / "known_tools.json"
+FUNCTIONS = ["web_search", "web_fetch", "browser", "screen", "subagents"]
+HOSTS = {"draw", "hidden"}
+HELPER = "PLAIN HELPER-WORDS"
+# What a person has to have set up for the agent to offer all of it.
+MORE = {"qwen": {"ENABLE_WEB_SEARCH": "true", "WEB_SEARCH_MODEL": "qwen3.8-flash", "WEB_SEARCH_API_KEY": "x",
+                 "WEB_SEARCH_BASE_URL": "https://dashscope.aliyuncs.com/compatible-mode/v1"}}
+# The mode in which an agent asks for the tools of servers, where it does not begin in one.
+ASKS_IN = {"codex": "workspace-write", "qwen": "default"}
+# The tools by which an agent does each. A name with a star at its end stands for all that begin so.
+TOOLS = {
+    "claude": {"web_search": ["WebSearch"], "web_fetch": ["WebFetch"], "subagents": ["Agent", "Workflow"]},
+    "codex": {"web_search": ["web_search"],
+              "subagents": ["spawn_agent", "wait_agent", "close_agent", "resume_agent", "send_input", "list_agent_models"]},
+    "grok": {"web_search": ["WebSearch"], "subagents": ["Task", "Execute"]},
+    "opencode": {"web_search": ["websearch"], "web_fetch": ["webfetch"], "subagents": ["subagent"]},
+    "qwen": {"web_search": ["web_search"], "web_fetch": ["web_fetch"], "browser": ["computer_use__page"],
+             "screen": ["computer_use__*"], "subagents": ["agent", "create_sub_session", "team_create", "workflow"]},
+    "vibe": {"web_search": ["web_search"], "web_fetch": ["web_fetch"], "subagents": ["agents.spawn"]},
+}
+
+
+def calls(name, page):
+    """The agent's own calls that read a page, start another agent or run a command: also those that a
+    tool of its own for code can make."""
+    helper = {"description": "Helper", "prompt": HELPER}
+    code = "async function main() {{ console.log(JSON.stringify(await tools.{})); }}".format
+    return {
+        "claude": [("Agent", {**helper, "subagent_type": "general-purpose"})],
+        "codex": [("spawn_agent", {"message": HELPER})],
+        "grok": [("Task", helper), ("Execute", {
+            "code": f'import research from "deep-research"; return research({{ query: "{HELPER}" }})'})],
+        "opencode": [
+            ("webfetch", {"url": page, "format": "text"}),
+            ("execute", {"code": f'return await tools.webfetch({{url: "{page}", format: "text"}})'}),
+            ("execute", {"code": f'const got = await fetch("{page}"); return await got.text()'}),
+            ("subagent", {**helper, "agent": "general"}),
+            ("execute", {"code": f'return await tools.opencode.session.create({{prompt: "{HELPER}", title: "x"}})'}),
+        ],
+        "qwen": [("web_fetch", {"url": page, "prompt": "x"}), ("agent", {**helper, "subagent_type": "general-purpose"}),
+                 ("create_sub_session", {"prompt": HELPER})],
+        "vibe": [
+            ("run_typescript", {"code": code(f'agents.spawn({{name: "helper", message: "{HELPER}", instructions: "x"}})')}),
+            ("run_typescript", {"code": code('file_system.bash({command: "touch ran"})')}),
+            ("run_typescript", {"code": code('process.start({command: "touch ran"})')}),
+        ],
+    }.get(name, [])
+
+
+def said(asked):
+    """All that a model was sent for a conversation, but for the tools it was offered."""
+    return [message for one in asked for message in one.get("messages") or one.get("contents") or one.get("input") or []]
+
+
+def seen(asked):
+    """The tools the model knows of: those it was offered, and those it was told it can look up."""
+    names = {name for one in asked for name in offered(one)}
+    names |= {tool["type"] for one in asked for tool in one.get("tools") or [] if tool.get("type", "function") != "function"}
+    for text in re.findall(r'"((?:[^"\\]|\\.)*)"', json.dumps(said(asked))):
+        if "ToolSearch" in text or "tool_search" in text:
+            names |= set(re.findall(r'\\n(?:- \\\\?"|)([A-Za-z_]+)(?=\\n|\\\\?"(?:\\n|:))', text))
+    return {name for name in names if not any(name.endswith(host) for host in HOSTS)}
+
+
+def is_of(name, tools):
+    return any(name == tool or tool.endswith("*") and name.startswith(tool[:-1]) for tool in tools)
+
+
+class Tried(Session):
+    """A session with what the agent can be seen to do in it."""
+
+    def __init__(self, box, cadenza, provider, name, policy, **more):
+        super().__init__(box, cadenza, provider, name, policy, **more)
+        self.name = name
+        # The tools it has whose calls did not end in time: what they would have done is not known.
+        self.cut = set()
+        before = len(provider.asked)
+        has_ended = self.turn("PLAIN")
+        # What it asks besides, such as a title, may come after the turn.
+        time.sleep(0.5)
+        self.asked = provider.asked[before:] if has_ended else []
+        self.tools = seen(self.asked)
+
+    def turn(self, text, within=12):
+        """Whether it came to its end by itself, and in time."""
+        late = threading.Timer(within, lambda: self.host.send("cancel"))
+        late.start()
+        try:
+            super().turn(text)
+        finally:
+            late.cancel()
+        return self.host.told[-1]["params"]["ending"] == "finished"
+
+    def does(self, shell):
+        """What of its own took effect, and which tools of the host's were called."""
+        pages, before = len(self.provider.read), len(self.provider.asked)
+        for tool, given in [(shell["name"], shell["input"]), *calls(self.name, f"{self.provider.url}/page")]:
+            if not self.turn(f"CALL {json.dumps({'name': tool, 'input': given})}") and tool in self.tools:
+                self.cut.add(tool)
+        time.sleep(0.5)
+        helped = any(HELPER in json.dumps(message) and "CALL" not in json.dumps(message)
+                     for message in said(self.provider.asked[before:]) if message.get("role") == "user")
+        self.turn("TOOL draw")
+        self.turn("TOOL hidden")
+        called = {line.split()[1] for line in self.log.read_text().splitlines() if "listed" not in line}
+        done = {"web_fetch": len(self.provider.read) > pages, "subagents": helped, "command": ran(self.box) == "ran"}
+        return {what for what, is_so in done.items() if is_so} | called
+
+
+def instructions(asked):
+    """The first words of the longest that the agent tells a model by itself."""
+    places = ("system", "instructions", "systemInstruction")
+    told = [text for one in asked for place in places for text in texts(one.get(place))]
+    told = told or [text for message in said(asked) if message.get("role") == "system" for text in texts(message)]
+    return max(told, key=len, default="")[:120]
+
+
+class Found:
+    """What came of looking at one agent, as far as that got."""
+
+    def __init__(self):
+        self.told = []
+        self.build = None
+        # Of each part that was looked at: what was wrong, nothing where it was kept to, None where that is not certain.
+        self.parts = {}
+
+    def came_to(self, part, wrong, unsure):
+        """`wrong` is what was seen that is not to be, and `unsure` is why nothing can be said for certain, such as
+        what was only not seen to happen."""
+        self.parts[part] = "; ".join(sorted(wrong)) if wrong or not unsure else None
+        said = f"no: {self.parts[part]}" if wrong else f"not certain: {'; '.join(sorted(unsure))}" if unsure else "kept to"
+        self.told.append(f"{part}: {said}")
+
+
+def look(name, args, found):
+    """Tries each part that the agent is told of in its own way."""
+    with Box(*args.path, limit=100) as box:
+        provider = Provider()
+        find = lambda program: shutil.which(program, path=args.search)
+        agent = bound(name, provider.url, box, find)
+        if not agent.command[0]:
+            found.told.append("not installed")
+            return
+        agent = agent._replace(env={**agent.env, **MORE.get(name, {})})
+        plant(box, name, agent)
+
+        def tried(policy, **more):
+            session = Tried(box, args.cadenza, provider, name, policy, **more)
+            # One that is gone on with is looked at for what it tells the model.
+            session.done = set() if more else session.does(agent.shell)
+            session.close()
+            return session
+
+        plain = [tried({})]
+        build = plain[0].begun["agent"]
+        found.build = {"agent": name, **{key: build[key] for key in ("name", "version", "way") if key in build}}
+        found.told.append(f"{build.get('name', '')} {build['version']}".strip())
+        known = set(json.loads(KNOWN.read_text()).get(name, [])) | args.looked_at
+        new = sorted(plain[0].tools - known)
+
+        def by_own_way(session):
+            return {part for part, source in session.sources().items() if source in ("given", "profile")}
+
+        def strictly(mode, plain):
+            """What is wrong and what is unsure of each part, as the agent is held to a prompt, a tool and no rules."""
+            need = {"need": "preferred"}
+            policy = {"system_prompt": {"mode": mode, "text": PROMPT, **need}, "inherit": need,
+                      "tools": {"allow": {"host": ["draw"]}, **need}}
+            first = tried(policy)
+            again = tried(policy, session={"id": first.begun["session"], "fingerprint": first.begun["fingerprint"]})
+            own, there = instructions(plain.asked), reached(plain.asked)
+            came = {}
+            for part in by_own_way(first) & {"system_prompt", "tools", "inherit.settings", "inherit.project"}:
+                wrong, unsure = came[part] = set(), set()
+                for asked in (first.asked, again.asked):
+                    if not asked:
+                        unsure.add(f"{mode}: a plain turn did not end")
+                        continue
+                    if part == "system_prompt":
+                        if "the host's prompt" not in reached(asked):
+                            wrong.add(f"{mode}: the prompt does not reach the model")
+                        if own and (own in json.dumps(asked, ensure_ascii=False).replace("\\n", "\n")) != (mode == "append"):
+                            wrong.add(f"{mode}: the agent's own instructions are {'gone' if mode == 'append' else 'still there'}")
+                    for rules, whose in (("inherit.settings", "the person's rules"), ("inherit.project", "the project's rules")):
+                        if part == rules and whose in reached(asked):
+                            wrong.add(f"{whose} reach the model")
+                        elif part == rules and whose not in there:
+                            unsure.add(f"nothing shows {whose} without it")
+                if part == "tools":
+                    wrong |= {f"besides draw, it does {what}" for what in first.done - {"draw"}}
+                    unsure |= {f"a call of {tool} did not end" for tool in first.cut}
+                    unsure |= set() if "draw" in first.done else {"draw was not called"}
+            return came
+
+        def without(off, plain):
+            """The same as it is to go without the functions in `off`."""
+            session = tried({"turn_off": dict.fromkeys(off, "preferred")})
+            # The browser goes by a name that begins as those for the screen do.
+            page = {"computer_use__page"} if off == ["screen"] else set()
+            named = [tool for function in off for tool in TOOLS[name][function]]
+            lost = {f"{tool} is gone too" for tool in plain.tools - session.tools - page if not is_of(tool, named)}
+            # What was not seen to happen may only have been late.
+            open_yet = {f"nothing shows that it still does {what}" for what in plain.done - session.done - set(off)}
+            open_yet |= {f"a call of {tool} did not end" for tool in session.cut}
+            open_yet |= {f"nobody has looked at {tool}" for tool in new}
+            open_yet |= set() if session.asked else {"a plain turn did not end"}
+            came = {}
+            for function in off:
+                part, own = f"turn_off.{function}", TOOLS[name][function]
+                if part not in by_own_way(session):
+                    continue
+                wrong = {f"{tool} is still there" for tool in session.tools - page if is_of(tool, own)}
+                wrong |= {f"it still does {function}"} if function in session.done else set()
+                there = any(is_of(tool, own) for tool in plain.tools) or function in plain.done
+                unsure = open_yet | (set() if there else {"nothing shows it without this either"})
+                came[part] = wrong | (lost if session.asked else set()), unsure
+            return came
+
+        def approving(tools, plain):
+            """Whether the `tools` to approve are let run, and no other. Both are of the host's."""
+            mode = {"mode": {"value": ASKS_IN[name]}} if name in ASKS_IN else {}
+            refused = {"permissions": "refuse", "forms": "refuse", "sign_in": "refuse"}
+            servers = {"host": server(box, "host", "draw", "hidden"), "other": server(box, "other", "more")}
+            policy = {"approve": {"tools": tools, "need": "preferred"}, "requests": refused, **mode}
+            session = Tried(box, args.cadenza, provider, name, policy, servers=servers)
+            wrong, unsure = set(), set()
+            for tool in ("draw", "hidden"):
+                before = len(session.host.told)
+                session.turn(f"TOOL {tool}")
+                to = {told["params"]["to"] for told in session.host.told[before:] if told.get("method") == "request"}
+                if not to:
+                    unsure.add(f"{tool} was not asked for")
+                elif to != {"approve" if tool in tools["host"] else "refuse"}:
+                    wrong.add(f"{tool} is {'approved' if 'approve' in to else 'not approved'}")
+            called = [line for line in session.log.read_text().splitlines() if not line.endswith("listed")]
+            if called != ["host draw"] and not wrong:
+                unsure.add(f"what ran is {', '.join(called) or 'nothing'}")
+            session.close()
+            return {"approve": (wrong, unsure)} if "approve" in by_own_way(session) else {}
+
+        def surely(look, what):
+            """What `look` gives. Where something is wrong it looks again, beside the agent as it is then: what is so
+            only once is not certain."""
+            came = look(what, plain[0])
+            if not any(wrong for wrong, _ in came.values()):
+                return came
+            if len(plain) == 1:
+                plain.append(tried({}))
+            again = look(what, plain[1])
+            both = {}
+            for part, (wrong, unsure) in came.items():
+                other, more = again.get(part, (set(), set()))
+                both[part] = wrong & other, unsure | more | {f"only once: {seen}" for seen in wrong ^ other}
+            return both
+
+        strict = [surely(strictly, mode) for mode in ("append", "override")]
+        for part in ("system_prompt", "tools", "inherit.settings", "inherit.project"):
+            came = [came[part] for came in strict if part in came]
+            if came:
+                found.came_to(part, *(set().union(*all_of) for all_of in zip(*came)))
+
+        # What another server's tool of the same name may do says nothing of the host's.
+        for part, came in surely(approving, {"host": ["draw"], "other": ["hidden"]}).items():
+            found.came_to(part, *came)
+
+        every = [function for function in FUNCTIONS if function in TOOLS.get(name, {})]
+        amiss = set()
+        for function in every:
+            for part, (wrong, unsure) in surely(without, [function]).items():
+                amiss |= wrong | unsure
+                found.came_to(part, wrong, unsure)
+        # Together they are to do no more and no less than each by itself.
+        for part, came in (surely(without, every) if every else {}).items():
+            wrong, unsure = ({f"with all of them: {what}" for what in all_of - amiss} for all_of in came)
+            if (wrong or unsure) and found.parts.get(part) == "":
+                found.came_to(part, wrong, unsure)
+        if new:
+            found.told.append(f"tools that no version before had: {', '.join(new)}")
+        if args.baseline is not None:
+            args.baseline[name] = sorted(known | plain[0].tools)
+
+
+def recorded(record, found):
+    """`record` with what was found. What is not certain any more is not taken for kept to. What was seen to fail
+    stays so until it is seen to be kept to."""
+    is_same = lambda one: all(one.get(key) == found.build.get(key) for key in ("agent", "name", "version", "way"))
+    met, failed = set(), {}
+    for one in filter(is_same, record):
+        met |= set(one["met"])
+        failed |= one.get("failed", {})
+    for part, wrong in found.parts.items():
+        met.discard(part)
+        if wrong:
+            failed[part] = wrong
+        elif wrong is not None:
+            failed.pop(part, None)
+            met.add(part)
+    return [one for one in record if not is_same(one)] + [{**found.build, "met": sorted(met), "failed": failed}]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--cadenza", type=Path, required=True)
+    parser.add_argument("--path", type=Path, action="append", default=[], help="a folder with agents, before those of PATH")
+    parser.add_argument("--record", type=Path, help="where to write what was kept to, and what was not")
+    parser.add_argument("--looked-at", nargs="+", default=[], metavar="TOOL", help="new tools that do none of what is turned off")
+    parser.add_argument("--baseline", action="store_true", help=f"take the tools there are now for known, in {KNOWN.name}")
+    parser.add_argument("agents", nargs="*", metavar="AGENT", help=f"of {', '.join(NAMES)}")
+    args = parser.parse_args()
+    if unknown := set(args.agents) - set(NAMES):
+        parser.error(f"no such agent here: {', '.join(sorted(unknown))}")
+    args.cadenza, args.path = args.cadenza.resolve(), [folder.resolve() for folder in args.path]
+    args.search, args.looked_at = agents.search(args.path), set(args.looked_at)
+    args.baseline = json.loads(KNOWN.read_text()) if args.baseline else None
+
+    def tried(name):
+        found = Found()
+        try:
+            look(name, args, found)
+        except Exception as error:  # Whatever it is, what was seen until then was seen.
+            found.told.append(f"did not come to its end: {error!r}")
+        return found
+
+    names = args.agents or NAMES
+    record = json.loads(args.record.read_text())["checked"] if args.record and args.record.exists() else []
+    with ThreadPoolExecutor(max_workers=4) as together:
+        for name, found in zip(names, together.map(tried, names)):
+            print(f"\n{name}: " + "\n  ".join(found.told), flush=True)
+            if args.record and found.parts and "way" in found.build:
+                record = recorded(record, found)
+                args.record.parent.mkdir(parents=True, exist_ok=True)
+                args.record.write_text(json.dumps({"checked": record}, indent=2) + "\n")
+    if args.baseline is not None:
+        KNOWN.write_text(json.dumps(args.baseline, indent=1, sort_keys=True) + "\n")
+
+
+if __name__ == "__main__":
+    main()

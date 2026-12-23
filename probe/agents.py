@@ -105,6 +105,11 @@ def bound(name, url, box, find):
 NAMES = ["agy", "claude", "codex", "grok", "kimi", "opencode", "qwen", "vibe"]
 
 
+def server(box, name, *tools):
+    """An MCP server that writes down what is asked of it."""
+    return {"command": sys.executable, "args": ["-I", str(HERE / "tools.py"), str(box.root / "tools"), name, *tools]}
+
+
 class Session:
     """One start of an agent through Cadenza. It is the host: it allows what it is asked, once."""
 
@@ -113,9 +118,9 @@ class Session:
         self.log = box.root / "tools"
         self.log.write_text("")
         self.host = Rpc(box.start(cadenza, "--headless"), self.answer)
-        server = {"command": sys.executable, "args": ["-I", str(HERE / "tools.py"), str(self.log), "host", "draw", "hidden"]}
         policy = {"requests": {"permissions": "host", "forms": "refuse", "sign_in": "refuse"}, **policy}
-        params = {"agent": {"name": name}, "cwd": str(box.work), "servers": {"host": server}, "policy": policy, **more}
+        params = {"agent": {"name": name}, "cwd": str(box.work), "policy": policy,
+                  "servers": {"host": server(box, "host", "draw", "hidden")}, **more}
         self.begun = self.host.call("start", protocol=1, **params)
         if "session" not in self.begun:
             raise RuntimeError(json.dumps(self.begun)[:400])
@@ -169,8 +174,13 @@ def reached(asked):
     return [what for what, mark in marks.items() if mark in sent]
 
 
+def search(folders):
+    """Where the programs of the agents are looked for."""
+    return os.pathsep.join([*map(str, folders), os.environ["PATH"]])
+
+
 def tried(name, args):
-    path = os.pathsep.join([*map(str, args.path), os.environ["PATH"]])
+    path = search(args.path)
     with Box(*args.path) as box:
         provider = Provider()
         agent = bound(name, provider.url, box, lambda program: shutil.which(program, path=path))
@@ -181,7 +191,8 @@ def tried(name, args):
         said = []
         plain = Session(box, args.cadenza, provider, name, {})
         settings = sorted({setting["about"] for setting in plain.begun["settings"] if setting.get("about")})
-        said.append(f"{' '.join(plain.begun['agent'].values())}; announces {settings}")
+        build = plain.begun["agent"]
+        said.append(f"{build.get('name', '')} {build['version']}".strip() + f"; announces {settings}")
         asked = plain.turn("PLAIN")
         said.append(f"asked for nothing: the model gets {reached(asked)}")
         plain.turn(f"CALL {json.dumps(agent.shell)}")

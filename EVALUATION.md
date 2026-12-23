@@ -19,7 +19,7 @@ Each section says which of these it used:
 [Turns on real accounts](#turns-on-real-accounts) · [The full flow](#the-full-flow-with-a-simulated-model) ·
 [Resuming after an effect](#resuming-after-an-effect) · [The mode after resuming](#the-mode-after-resuming) ·
 [OpenCode](#opencode) · [Driven by another program](#driven-by-another-program) ·
-[Checks for the matrix](#checks-for-the-capability-matrix) · [Rex](#bringing-the-session-back-in-rex) ·
+[Checks for the matrix](#checks-for-the-capability-matrix) · [New versions](#new-versions-of-an-agent) · [Rex](#bringing-the-session-back-in-rex) ·
 [Configuration files](#configuration-files-are-left-alone) · [Files and images](#files-and-images) ·
 [Agent behaviour worth knowing](#agent-behaviour-worth-knowing) · [Not checked](#not-checked)
 
@@ -258,6 +258,44 @@ Forms refused were compared with forms sent to the host, with a simulated model 
 - **OpenCode** tells the server that it takes forms, but does not pass them on. The turn waits until it is cancelled.
 - **Devin and Muse** were only greeted. What they do without forms during a turn was not tried.
 
+### Whose a tool is, and approving it
+
+23 December, simulated model. The host gave two servers, `docs` with `fetch` and `draw`, and `other` with a `fetch` of its
+own. It asked for [`docs/fetch` to be approved](crates/cadenza-host/README.md#approving-chosen-tools) and for every other
+request to be refused. The model called `docs/fetch`, `docs/draw`, `other/fetch` and the agent's own command.
+
+ACP has a field for a tool's name, but none for whose it is. Each agent says it in its own way:
+
+| Agent | Where it says it | `docs/fetch` | `docs/draw`, `other/fetch` | Its own command |
+|---|---|---|---|---|
+| Antigravity 1.6.3 | the input of `call_mcp_tool`: `ServerName`, `ToolName` | approved, ran | refused | refused |
+| Claude, adapter 0.119.2 | `_meta.claudeCode.toolName` | approved, ran | refused | ran without asking; refused in `default` |
+| Codex, adapter 2.17.0, in `workspace-write` and `read-only` | `_meta.is_mcp_tool_call`, with `server` and `tool` in the input | approved, ran | refused | failed: its sandbox does not start inside the one of the test |
+| Grok 2.0.25 | `_meta["x.ai/tool"]`, with `tool_name` in the input | approved, ran | refused, and the turn ended | ran without asking |
+| Qwen 0.21.10 and 0.31.0, in `default` | `_meta.toolName` | approved, ran | refused | refused |
+| Vibe 3.2.7 | `_meta.tool_name` | approved, ran | refused | refused |
+| Kimi 2.10.2 | only the title | refused | refused | refused |
+| OpenCode 2.6.7 | the request is for `execute`, with the code | ran without asking | ran without asking | ran without asking |
+
+- **The report** said `profile`, and `given` with Codex and `none` with Kimi and OpenCode.
+- **The user's and the project's rules** reached the model as they do without `approve`.
+- **Codex in `agent`,** the mode it begins in, had a model of its own judge each call. The host was not asked, and saw
+  the judgement as a tool named “Guardian Review”.
+- **Qwen in `auto`** asked, because its own model could not judge, with two ways to say yes once. Cadenza approved
+  nothing.
+- **A subagent's calls** were approved and refused in the same way with Claude, Codex, Grok and Vibe. With Qwen no
+  subagent called a tool in this test.
+- **The same server name in the user's settings.** Antigravity, Claude, Grok, Qwen and Vibe called the host's server, and
+  Codex the user's. Nothing in Codex's messages tells them apart.
+- **A rule of the user's in Claude:** with `deny` the tool was not there, with `allow` there was no question, and with
+  `ask` nothing in the question showed that it came from a rule.
+
+With the simulated agent, tests also go through a name without a server, a name only in the title, a call that becomes
+another tool's by the time it is asked for, a question with only permanent answers, a new session, and the host going away.
+Seven faults put into the code on purpose were all noticed. [`verify.py`](COMPATIBILITY.md#checking-a-new-version)
+checks `approve` on new versions too: a Claude made to leave out whose a tool is, and one made to name another server, both
+failed it.
+
 ### Strict policy
 
 Simulated model. The host asked for its own prompt, one tool that runs without asking (`draw`), one that asks (`erase`),
@@ -269,6 +307,9 @@ rules, skills, MCP servers and, where possible, a permission for `erase` to alwa
 | Claude, adapter 0.119.2 | replaces | runs · asks · refused | none in the requests |
 | Qwen 0.21.10 and 0.31.0 | replaces | runs · asks · refused | none in the requests |
 | Vibe 3.2.7 | appended | runs · asks · does not exist | the user's rules stay |
+
+Vibe could still start another agent under this policy, through its tool that runs code. That was found and closed on 23
+December: subagents are now off whenever a list of tools is asked for.
 
 Results were the same after `/compact` and after resuming in a new process. The agents' own tools were requested too,
 and with Claude and Qwen the user's servers as well: none ran. With these two, an unlisted tool that declares itself
@@ -408,14 +449,23 @@ page and pressed its button. The page's server counted the clicks.
 | Agent | Result |
 |---|---|
 | Claude, Codex, Grok, Kimi, OpenCode, Qwen 0.21.10 and 0.31.0 | the button was pressed |
-| Antigravity 1.6.3 | the call that opens the page never returned. Through a relay that did not tell the server about `roots`, the button was pressed. |
-| Vibe 3.2.7 | the page opened, but the next call found an empty browser. With the server given as a command, on a real account, it [had worked](#devin-vibe-opencode-grok--22-december). |
+| Antigravity 1.6.3 | by address, the call that opens the page never returned. Given as a command, the button was pressed. |
+| Vibe 3.2.7 | by address, the page opened, but the next call found an empty browser. Given as a command, the button was pressed, and it [had worked on a real account](#devin-vibe-opencode-grok--22-december) too. |
 
-Vibe opens a new MCP session for each call to a server given by address, so nothing is remembered between calls. A server
-given as a command stays the same process. The other eight keep one session.
+As a command, the server ran with the headless Chromium that comes with Playwright.
 
-Antigravity announces `roots`, and this browser server asks for them in the middle of the call. That Antigravity does not
-answer over HTTP is the likely cause, not a proven one.
+**Why by address it fails.** A small server that counts its calls, and asks for the client's `roots` during one, was given
+both ways:
+
+| | By address | As a command |
+|---|---|---|
+| Vibe 3.2.7 | a new MCP session for each call, so the count is 1 every time | one process, the count goes on |
+| Antigravity 1.6.3 | the count goes on. The question is answered when it comes in the reply to the call, and never when it comes on the separate stream. | the count goes on, the question is answered |
+
+What passed between Antigravity and the browser server was written down. Antigravity opens that separate stream (`GET`)
+without its session ID, the server refuses it with 400, and the question about `roots` never goes out. Claude, in the
+same test, sends the ID, gets the question there and answers. That the call waits for exactly this is an inference, though
+the small server behaves the same way. The other agents keep one session and pressed the button by address.
 
 **Permission for a tool of Qwen.** Qwen asks with only the tool's input as the title, and Qwen 0.31.0 calls the tools of
 servers through another tool, `ToolCall`. The host was therefore asked to allow “ToolCall”, or “beam (host MCP Server)”
@@ -442,22 +492,40 @@ On real accounts, on 22 December, web search was seen in use with Devin 3000.18.
 1.5.1. Asked about its own tools, each said that it does not control a browser, and only Devin said that it controls the
 screen. Devin, Grok and Muse said that they read pages.
 
-**Turning off only some of them.** The policy has no word for this: `tools` turns off all of the agent's own functions.
-The agents have options of their own, though. With each of these, the named tools disappeared from what the model was
-offered and the others stayed:
+Qwen offers `web_search` only once a model is set up for it. With one set up, both versions offered it.
 
-| Agent | Option |
-|---|---|
-| Codex | environment `CODEX_CONFIG={"web_search":"disabled"}`; for subagents, `{"features":{"multi_agent":false}}` |
-| Grok | `--disable-web-search` and `--no-subagents`, before `agent` in the command |
-| OpenCode | environment `OPENCODE_CONFIG_CONTENT={"permission":{"websearch":"deny","webfetch":"deny"}}` |
-| Qwen | `--exclude-tools` with each name, such as `web_fetch`, `computer_use__page` (the browser) or `computer_use__click`; no wildcards |
-| Vibe | environment `VIBE_DISABLED_TOOLS=["web_search","web_fetch"]` |
-| Claude Code | `disallowedTools`, in the `_meta` of the ACP session; Cadenza cannot be told to send it |
+### Turning off one function
 
-All but the last can be used today with an [agent of your own](README.md#adding-your-own) in `agents.json`. Cadenza
-passes them on and does not report them. No such option was found for Antigravity, Devin and Kimi. Muse has options for
-its shell, for writing and for its questions, but none was found for the web.
+A policy can [turn off](crates/cadenza-host/README.md#policy) web search, page reading, the browser, the screen or
+subagents. Each was turned off alone, and then all together. What was looked at, against the same agent without a policy:
+
+- the tools of that function are gone from what the model is offered, and a call to them fails;
+- all of the agent's other tools are still there;
+- an MCP server with tools of the same names, `web_search` and `web_fetch`, is still there;
+- what the user has forbidden in the agent's settings stays forbidden.
+
+| Agent | What Cadenza passes | Seen |
+|---|---|---|
+| Claude Code, adapter 0.119.2 | `disallowedTools` with the session | search, pages and subagents, each alone |
+| Codex, adapter 2.17.0 | `CODEX_CONFIG`: `web_search`, and both versions of its subagents | search and subagents. It has no tool of its own for pages that was seen. |
+| Grok 2.0.25 | `--disable-web-search`; `--no-subagents` and `GROK_WORKFLOWS=0` | search and subagents. Its help says that the first switch covers pages too, but no such tool was offered here, so that was not seen. |
+| OpenCode 2.6.7 | rules in `OPENCODE_CONFIG_CONTENT` | search, pages and subagents, each alone |
+| Qwen 0.21.10 | `--exclude-tools` | search, pages, `computer_use__page`, the 34 tools for the screen, and subagents, each alone |
+| Qwen 0.31.0 | the same | search, pages and subagents. It offered no browser and no screen. |
+| Vibe 3.2.7 | `VIBE_DISABLED_TOOLS`, `VIBE_ENABLE_SUBAGENTS` | search, pages and subagents, each alone |
+
+Leaving a tool out of the list was not always enough, because some agents also have a tool that runs code:
+
+- **Grok** still started agents through a workflow, until its tool for code was turned off too.
+- **OpenCode** still started a session, or scheduled one, from code. The rules now cover those calls. A page read from
+  code is refused as well.
+- **Vibe** starts agents only from code, so no list of tools stops them. A setting of its own does.
+
+**OpenCode** has one limit: an agent defined by the user or the project can be allowed a tool by name, and that counts
+for more than a general rule. OpenCode's own agents are covered. Without the user's and the project's settings no other
+is left, and the report says `profile`; otherwise it says `given`.
+
+No way was found with Antigravity, Devin, Kimi and Muse.
 
 ### Questions and forms
 
@@ -479,13 +547,59 @@ answers the server with “Method not found”.
 | Agent | What the host sees |
 |---|---|
 | Claude, Codex | the subagent with its title and state, and its text apart |
-| OpenCode, Qwen 0.21.10 and 0.31.0 | its title and its text apart. No state; its tools and permission requests are under the main session. |
-| Grok | its text apart, without title or state, which Grok sends in notifications of its own |
+| OpenCode, Qwen 0.21.10 and 0.31.0 | its title and its text apart. No state; its tools and permission requests are under the main session, with OpenCode marked as `subagent`. |
+| Grok | its text and its tools apart, without title or state, which Grok sends in notifications of its own. Its requests are under the main session, marked as `subagent`. |
 | Antigravity, Kimi | a tool that runs; with Kimi, its result is the tool's |
-| Vibe | nothing: the test profile offered the model no tool for subagents |
+| Vibe | a tool that runs, “Starting helper”, without the subagent's result. Its model starts one from code. |
 
 OpenCode and Qwen send a subagent's text under the main session, with a mark in `_meta`. Cadenza did not read the mark
 and mixed this text with the agent's answer, `done` included. It does now, and a test covers it.
+
+## New versions of an agent
+
+23 December. How Cadenza [chooses between ACP and an agent's own option](COMPATIBILITY.md#when-an-agent-is-updated).
+
+**With the simulated agent,** under the name of the Codex adapter unless stated otherwise:
+
+| Version, and what it announces | Prompt required | Prompt preferred |
+|---|---|---|
+| tested, no replacement over ACP | its own option, `profile` | the same |
+| tested or new, replacement over ACP | ACP only, `agent` | the same |
+| new, no replacement over ACP | stops before a session, `unmet` | its own option, `given` |
+| new, but checked on this computer | its own option, `profile` | the same |
+| announces it, then refuses the prompt | the start fails | begins without the prompt, `none` |
+
+The same choice was tested with the names of Antigravity, Claude, Grok, OpenCode, Qwen and Vibe. The prompt was looked
+for in the command line, the environment, the files and every message, and was never sent in two ways.
+
+**With the real Codex 2.17.0 and OpenCode 2.6.7,** behind a relay that announced the replacement: the first process ended,
+the second had no trace of the prompt in what it was started with, and the prompt came with the session. Other options,
+such as turning off web search, stayed. A session made with the agent's own option, then resumed behind the relay, kept
+that option and its prompt. Without the relay's help, the Codex adapter refuses to replace its prompt over
+ACP, and Cadenza then did as in the last row.
+
+**The check itself** passed every option on the versions in the matrix, `approve` included. Only the browser and the screen with Qwen 0.31.0
+came out as not certain, because it has neither. It was also run on real agents that were made to misbehave, from the
+check to the next `start`:
+
+| What was wrong | The check | `start`, required | `start`, preferred |
+|---|---|---|---|
+| Codex 2.17.0 ignores its web and subagent settings | both failed | stops, with what was seen | both `none` |
+| Grok 2.0.25 ignores its workflow switch | subagents failed | stops | subagents `none`, web search `profile` |
+| Qwen 0.21.10 ignores the name `web_fetch` | page reading failed | stops | page reading `none`, the other four `profile` |
+| Vibe 3.2.7 ignores its subagent switch | subagents and the list of tools failed | stops | subagents `none`, the other two `profile` |
+
+Codex was also made to ignore its web setting only the first time, which came out as not certain, and to ignore it and
+then no longer start: the failure was written down, and nothing about what had not been looked at. With unchanged Codex,
+Qwen and Vibe, turns that were cut short came out as not certain, never as a failure.
+
+All of these versions are in the table. Where a start stopped, no request reached the model. With the simulated agent, a
+test goes through a row of checks of one version: a partial one, one that fails and breaks off, one that cannot tell, one
+that does not get to what had failed, and one that passes. After each it looks at what `start` says.
+
+Starting an agent twice adds between 0.05 s (Grok) and 0.25 s (Claude, Codex, OpenCode), and up to 1.3 s with Vibe. It
+happens only when the agent has its own option on the command line and turns out to take the prompt over ACP. No agent in
+the matrix does so today.
 
 ## Bringing the session back in Rex
 
@@ -554,11 +668,36 @@ folder. What was looked for is what reached the model:
 | Kimi, Vibe | its path or a reference | complete, with a model declared to take images |
 | OpenCode | its content | complete |
 | Grok | its content | not in the request; whether that depends on the model is not known |
-| Qwen 0.21.10 and 0.31.0 | its content, but only if the path has no spaces or letters outside ASCII | complete, with a model declared to take images |
+| Qwen 0.21.10 and 0.31.0 | its content, but not of every file | complete, with a model declared to take images |
 
-Cadenza sends Qwen a correct address (`file:///…/two%20words.txt`). Qwen looks for a file with `%20` in its name, does
-not find it, and leaves it out without a word. In the terminal, the model still sees the name in the text. A host that
-attaches a file should also name it in the prompt.
+**Qwen loses files without a word.** Given a link, as the other agents are, both versions read the file themselves and add
+its content to the prompt. They left it out, and said nothing, when:
+
+- the path had a space, a letter outside ASCII, `%`, `#` or `?`, even if only in the name of a folder: Qwen takes the
+  encoded address for the path itself;
+- the file was outside the working folder;
+- `.gitignore` or `.qwenignore` named it.
+
+The ignore files count as they were when Qwen started.
+
+A program can therefore send the text itself, with [`embed`](crates/cadenza-host/README.md#files-in-a-prompt), and the
+terminal does so with Qwen, and says it before you send. Four files were tried in both ways: one with a plain name, one
+with spaces, diacritics, `#` and `%`, one that is ignored and one outside the folder.
+
+| Agent | As a link (`files`) | Whole (`embed`) |
+|---|---|---|
+| Qwen 0.21.10 and 0.31.0 | the text of the first one only | the text of all four |
+| Grok, OpenCode | the text of all four, read by the agent | the text of all four |
+| Antigravity, Claude, Codex, Kimi, Vibe | no text, for the model to open | the text of all four |
+
+- **Nothing else was sent.** With a simulated agent under Qwen's name, every link and every text was compared with what
+  the agent received. No text left with `files`, and a file in the folder that was not named never appeared.
+- **What cannot go whole is refused.** A file of 64 KiB and one byte, a PDF and a file with a zero byte each made the call
+  fail, and no prompt reached the agent. So did `embed` with an agent that takes only links.
+- **In the terminal, with the real Qwen,** the line below the draft said `its whole text` for a file with spaces and
+  diacritics, and `link, may be dropped` for one that is too long. The text of the first reached the model. Of the
+  second, which had a plain name, Qwen read some by itself.
+- **A resumed session** does not show such text as something the user wrote.
 
 - **An agent that takes no images** was checked only with the simulated one: nothing is sent, and the draft stays whole.
 - **The clipboard** was checked on macOS. A pasted image reached the simulated agent at the same size, a copied block of

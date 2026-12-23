@@ -8,7 +8,7 @@ use agent_client_protocol::v1::schema::{
     self as acp, AvailableCommandInput, ContentBlock, ElicitationContentValue, ElicitationPropertySchema,
     ElicitationSchema, EmbeddedResource, EmbeddedResourceResource, IdleStopReason, ImageContent, MultiSelectItems,
     NoticeSeverity, PlanEntryStatus, ResourceLink, SessionConfigOptionValue, SessionUpdate, StateUpdate, StopReason,
-    ToolCallContent, ToolCallStatus, ToolKind,
+    TextResourceContents, ToolCallContent, ToolCallStatus, ToolKind,
 };
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use cadenza_core::agent::{
@@ -19,7 +19,7 @@ use cadenza_core::config::{McpServer, ServerAt};
 use cadenza_core::form::{self, Field, Form, Holds, Input};
 use cadenza_core::policy::{PromptMode, SystemPrompt};
 use cadenza_core::settings::Value;
-use cadenza_core::tool::{CallId, ToolCall, ToolChange, ToolContent, ToolInput, ToolStatus};
+use cadenza_core::tool::{CallId, Origin, Tool, ToolCall, ToolChange, ToolContent, ToolInput, ToolStatus};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_encode};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -97,10 +97,15 @@ pub fn marked(update: &SessionUpdate) -> Option<(SessionId, Option<String>)> {
     let (SessionUpdate::AgentMessageChunk(chunk) | SessionUpdate::AgentThoughtChunk(chunk)) = update else {
         return None;
     };
-    let meta = chunk.meta.as_ref()?;
+    mark(chunk.meta.as_ref())
+}
+
+fn mark(meta: Option<&acp::Meta>) -> Option<(SessionId, Option<String>)> {
+    let meta = meta?;
     let (id, title) = match meta.get("opencode/child-session") {
         Some(child) => (child.get("id"), child.get("title")),
-        None => (meta.get("parentToolCallId"), meta.get("subagentType")),
+        // Grok says it of what a subagent asks, and then of the session itself too.
+        None => (meta.get("parentToolCallId").or(meta.get("x.ai/requestingSessionId")), meta.get("subagentType")),
     };
     Some((id?.as_str()?.into(), title.and_then(|title| title.as_str()).map(str::to_owned)))
 }
@@ -132,7 +137,8 @@ pub fn update(update: SessionUpdate) -> Option<Update> {
         }
         SessionUpdate::ToolCall(it) => Update::Tool(ToolCall {
             id: call(&it.tool_call_id),
-            name: tool_name(it.name, it.meta.as_ref()),
+            tool: tool(it.name, it.meta.as_ref(), it.raw_input.as_ref()),
+            subagent: mark(it.meta.as_ref()).map(|(subagent, _)| subagent),
             title: it.title,
             status: status(it.status),
             is_read: it.kind == ToolKind::Read,
@@ -141,7 +147,11 @@ pub fn update(update: SessionUpdate) -> Option<Update> {
             input: it.raw_input.map(input),
         }),
         SessionUpdate::ToolCallUpdate(update) => {
-            let (id, change) = change(update);
+            // Claude says in full whose server it is only as it asks, and then in short again.
+            let claude = update.meta.as_ref().and_then(|meta| meta.get("claudeCode"));
+            let is_in_short = claude.is_some_and(|claude| claude.get("mcpServer").is_none());
+            let (id, mut change) = change(update);
+            change.tool.take_if(|tool| is_in_short && matches!(tool.origin, Origin::Server(_)));
             Update::ToolChanged(id, change)
         }
         SessionUpdate::SessionMessage(it) => Update::Message {
@@ -186,12 +196,16 @@ fn said_of(text: MaybeUndefined<String>) -> Option<String> {
     }
 }
 
-/// A file as a link, which every agent has to take, and an image as what is in it.
+/// A file as a link, which every agent has to take, and a text or an image as what is in it.
 pub fn attachment(attachment: Attachment) -> ContentBlock {
     match attachment {
         Attachment::File(path) => {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             ContentBlock::ResourceLink(ResourceLink::new(name, uri(&path)))
+        }
+        Attachment::Text { path, text } => {
+            let text = TextResourceContents::new(text, uri(&path));
+            ContentBlock::Resource(EmbeddedResource::new(EmbeddedResourceResource::TextResourceContents(text)))
         }
         Attachment::Image { media_type, data, .. } => {
             ContentBlock::Image(ImageContent::new(BASE64_STANDARD.encode(data), media_type))
@@ -220,9 +234,54 @@ fn content(content: &ContentBlock) -> String {
     }
 }
 
-/// The agent's own name for a tool. Qwen says it in a place of its own.
-fn tool_name(said: Option<String>, meta: Option<&acp::Meta>) -> Option<String> {
-    said.or_else(|| Some(meta?.get("toolName")?.as_str()?.to_owned()))
+/// Which tool it is, by the `name` the protocol has a place for, or by what the agent has in a place of its
+/// own. The protocol has no word for whose it is, so that this is known only of the agents that say it.
+fn tool(name: Option<String>, meta: Option<&acp::Meta>, input: Option<&serde_json::Value>) -> Option<Tool> {
+    let place = |key: &str| meta?.get(key);
+    let given = |key: &str| input?.get(key)?.as_str();
+    let of_server =
+        |(server, name): (&str, &str)| Tool { name: name.to_owned(), origin: Origin::Server(server.to_owned()) };
+    let own = |name: &str| Tool { name: name.to_owned(), origin: Origin::Own };
+
+    // Antigravity, Codex and Grok call them by one tool of their own, which is given both names.
+    if name.as_deref() == Some("call_mcp_tool") {
+        return given("ServerName").zip(given("ToolName")).map(of_server);
+    }
+    if place("is_mcp_tool_call").is_some_and(|is_so| is_so == true) {
+        return given("server").zip(given("tool")).map(of_server);
+    }
+    if let Some(grok) = place("x.ai/tool").and_then(|tool| tool.get("name")?.as_str()) {
+        return match grok {
+            "use_tool" => given("tool_name").and_then(|name| name.split_once("__")).map(of_server),
+            _ => Some(own(grok)),
+        };
+    }
+    if let Some(vibe) = place("tool_name").and_then(|name| name.as_str()) {
+        let parts = vibe.strip_prefix("mcp_").and_then(|name| name.split_once('.'));
+        return Some(parts.map_or_else(|| own(vibe), of_server));
+    }
+    if let Some(claude) = place("claudeCode").filter(|claude| claude.get("mcpServer").is_some()) {
+        return claudes(claude);
+    }
+    // Claude and Qwen.
+    let marked = place("claudeCode").and_then(|claude| claude.get("toolName")).or_else(|| place("toolName"));
+    if let Some(marked) = marked.and_then(|name| name.as_str()) {
+        let parts = marked.strip_prefix("mcp__").and_then(|name| name.split_once("__"));
+        return Some(parts.map_or_else(|| own(marked), of_server));
+    }
+    name.map(|name| Tool { name, origin: Origin::Unsaid })
+}
+
+/// The tool of a server that Claude asks for. It writes the servers "my docs" and "my.docs" as it does "my_docs" in
+/// the name, and says only here which it is, and whether it is one that the session was given.
+fn claudes(claude: &serde_json::Value) -> Option<Tool> {
+    let server = claude.get("mcpServer")?;
+    let (called, name) = (server.get("name")?.as_str()?, claude.get("toolName")?.as_str()?);
+    let is_plain = |letter: char| letter.is_ascii_alphanumeric() || letter == '_' || letter == '-';
+    let prefix = format!("mcp__{}__", called.replace(|letter| !is_plain(letter), "_"));
+    let is_given = server.get("source").is_some_and(|source| source == "dynamic");
+    let origin = if is_given { Origin::Server } else { Origin::OtherServer };
+    Some(Tool { name: name.strip_prefix(&prefix).unwrap_or(name).to_owned(), origin: origin(called.to_owned()) })
 }
 
 pub fn change(update: acp::ToolCallUpdate) -> (CallId, ToolChange) {
@@ -235,10 +294,12 @@ pub fn change(update: acp::ToolCallUpdate) -> (CallId, ToolChange) {
             .as_ref()
             .is_some_and(|raw| serde_json::from_str(title).is_ok_and(|told: serde_json::Value| told == *raw))
     };
-    let name = tool_name(fields.name, update.meta.as_ref());
-    let title = fields.title.and_then(|title| if is_input(&title) { name.clone() } else { Some(title) });
+    let meta = update.meta.as_ref();
+    let name = || Some(meta?.get("toolName")?.as_str()?.to_owned());
+    let title = fields.title.and_then(|title| if is_input(&title) { name() } else { Some(title) });
     let change = ToolChange {
-        name,
+        tool: tool(fields.name, meta, fields.raw_input.as_ref()),
+        subagent: mark(meta).map(|(subagent, _)| subagent),
         title,
         status: fields.status.map(status),
         is_read: fields.kind.map(|kind| kind == ToolKind::Read),
@@ -410,14 +471,18 @@ mod tests {
     }
 
     #[test]
-    fn a_file_goes_as_a_link_and_an_image_as_what_is_in_it() {
-        let file = attachment(Attachment::File("/a b/notă #1 100%.txt".into()));
-        let expected = json!({"type": "resource_link", "name": "notă #1 100%.txt",
-            "uri": "file:///a%20b/not%C4%83%20%231%20100%25.txt"});
-        assert_eq!(serde_json::to_value(file).unwrap(), expected);
+    fn a_file_goes_as_a_link_and_a_text_or_an_image_as_what_is_in_it() {
+        let path = std::path::PathBuf::from("/a b/notă #1 100%.txt");
+        let uri = "file:///a%20b/not%C4%83%20%231%20100%25.txt";
+        let text = Attachment::Text { path: path.clone(), text: "Bună".to_owned() };
         let image = Attachment::Image { name: "[image 1]".to_owned(), media_type: "image/png", data: vec![1, 2, 3, 4] };
-        let expected = json!({"type": "image", "mimeType": "image/png", "data": "AQIDBA=="});
-        assert_eq!(serde_json::to_value(attachment(image)).unwrap(), expected);
+        for (attached, expected) in [
+            (Attachment::File(path), json!({"type": "resource_link", "name": "notă #1 100%.txt", "uri": uri})),
+            (text, json!({"type": "resource", "resource": {"uri": uri, "text": "Bună"}})),
+            (image, json!({"type": "image", "mimeType": "image/png", "data": "AQIDBA=="})),
+        ] {
+            assert_eq!(serde_json::to_value(attachment(attached)).unwrap(), expected);
+        }
     }
 
     #[test]
@@ -482,7 +547,8 @@ mod tests {
         let all = json!({"command": "ls", "x": 1});
         let expected = ToolCall {
             id: "1".into(),
-            name: Some("edit".to_owned()),
+            tool: Some(Tool { name: "edit".to_owned(), origin: Origin::Unsaid }),
+            subagent: None,
             title: "Edit a".to_owned(),
             status: ToolStatus::UnderWay,
             is_read: false,
@@ -512,12 +578,89 @@ mod tests {
             "_meta": {"toolName": "mcp__a__b"}});
         let Some(Update::ToolChanged(_, change)) = sent(asked) else { panic!("no change") };
         assert_eq!(change.title.as_deref(), Some("mcp__a__b"), "or it would be asked for under another's title");
-        let named = json!({"sessionUpdate": "tool_call_update", "toolCallId": "1", "_meta": {"toolName": "mcp__a__b"}});
-        assert!(
-            matches!(sent(named), Some(Update::ToolChanged(_, change)) if change.name.as_deref() == Some("mcp__a__b"))
-        );
         let failed = json!({"sessionUpdate": "tool_call", "toolCallId": "1", "title": "a", "status": "failed"});
         assert!(matches!(sent(failed), Some(Update::Tool(ToolCall { status: ToolStatus::Failed, .. }))));
+    }
+
+    #[test]
+    fn whose_a_tool_is_is_told_only_by_what_the_agent_says_for_programs() {
+        let tool = |mut said: Json| {
+            said["sessionUpdate"] = json!("tool_call");
+            said["toolCallId"] = json!("1");
+            said.as_object_mut().unwrap().entry("title").or_insert(json!("a"));
+            let Some(Update::Tool(call)) = sent(said) else { panic!("no call") };
+            call.tool.map(|tool| (tool.name, tool.origin))
+        };
+        let of = |origin: Origin, name: &str| Some((name.to_owned(), origin));
+        let docs = || Origin::Server("docs".to_owned());
+        let fetch = of(docs(), "fetch");
+
+        // Claude, Qwen, Vibe, Antigravity, Codex and Grok, as each was seen to say it.
+        let claude = |name: &str| json!({"name": name, "_meta": {"claudeCode": {"toolName": name}}});
+        assert_eq!(tool(claude("mcp__docs__fetch")), fetch);
+        assert_eq!(tool(claude("mcp__docs__re__fetch")), of(docs(), "re__fetch"));
+        assert_eq!(tool(claude("Bash")), of(Origin::Own, "Bash"));
+        let asked = |name: &str, server: &str, source: &str| {
+            let server = json!({"name": server, "source": source});
+            json!({"name": name, "_meta": {"claudeCode": {"toolName": name, "mcpServer": server}}})
+        };
+        assert_eq!(tool(asked("mcp__docs__fetch", "docs", "dynamic")), fetch);
+        let other = |name: &str| Origin::OtherServer(name.to_owned());
+        assert_eq!(tool(asked("mcp__docs__fetch", "docs", "user")), of(other("docs"), "fetch"));
+        assert_eq!(tool(asked("mcp__my_docs__fetch", "my docs", "user")), of(other("my docs"), "fetch"));
+        assert_eq!(tool(asked("mcp__docs___fetch", "docs_", "project")), of(other("docs_"), "fetch"));
+        assert_eq!(tool(json!({"_meta": {"toolName": "mcp__docs__fetch"}})), fetch);
+        assert_eq!(tool(json!({"_meta": {"toolName": "run_shell_command"}})), of(Origin::Own, "run_shell_command"));
+        assert_eq!(tool(json!({"_meta": {"tool_name": "mcp_docs.fetch"}})), fetch);
+        assert_eq!(tool(json!({"_meta": {"tool_name": "bash"}})), of(Origin::Own, "bash"));
+        let agy = json!({"name": "call_mcp_tool", "rawInput": {"ServerName": "docs", "ToolName": "fetch"}});
+        assert_eq!(tool(agy), fetch);
+        let codex = json!({"_meta": {"is_mcp_tool_call": true}, "rawInput": {"server": "docs", "tool": "fetch"}});
+        assert_eq!(tool(codex), fetch);
+        let grok = |name: &str, input: Json| json!({"_meta": {"x.ai/tool": {"name": name}}, "rawInput": input});
+        assert_eq!(tool(grok("use_tool", json!({"tool_name": "docs__fetch"}))), fetch);
+        assert_eq!(tool(grok("run_terminal_command", json!({}))), of(Origin::Own, "run_terminal_command"));
+
+        // A name alone does not say whose it is, and what is given or shown to people says nothing.
+        assert_eq!(tool(json!({"name": "mcp__docs__fetch"})), of(Origin::Unsaid, "mcp__docs__fetch"));
+        assert_eq!(tool(json!({"name": "docs_fetch"})), of(Origin::Unsaid, "docs_fetch"));
+        assert_eq!(tool(json!({"rawInput": {"server": "docs", "tool": "fetch", "tool_name": "docs__fetch"}})), None);
+        assert_eq!(tool(json!({"title": "mcp__docs__fetch"})), None);
+        assert_eq!(tool(json!({"name": "call_mcp_tool"})), None);
+        assert_eq!(tool(grok("use_tool", json!({}))), None);
+    }
+
+    #[test]
+    fn a_call_is_of_the_tool_it_was_last_said_to_be_of() {
+        let begun = json!({"sessionUpdate": "tool_call", "toolCallId": "1", "title": "a", "name": "mcp__docs__fetch",
+            "_meta": {"claudeCode": {"toolName": "mcp__docs__fetch"}}});
+        let Some(Update::Tool(mut call)) = sent(begun) else { panic!("no call") };
+        let mut then = |mut more: Json| {
+            more["sessionUpdate"] = json!("tool_call_update");
+            more["toolCallId"] = json!("1");
+            let Some(Update::ToolChanged(_, change)) = sent(more) else { panic!("no change") };
+            call.update(change);
+            call.of_server().map(|(server, name)| format!("{server}/{name}"))
+        };
+        assert_eq!(then(json!({"title": "other: draw"})).as_deref(), Some("docs/fetch"));
+        assert_eq!(then(json!({"name": "fetch"})).as_deref(), Some("docs/fetch"), "said again in short");
+        assert_eq!(then(json!({"_meta": {"toolName": "mcp__other__draw"}})).as_deref(), Some("other/draw"));
+        assert_eq!(then(json!({"name": "fetch"})), None, "another, and not said whose");
+        let claude = |more: Json| {
+            let mut said = json!({"toolName": "mcp__docs__fetch"});
+            said.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            json!({"name": "mcp__docs__fetch", "_meta": {"claudeCode": said}})
+        };
+        assert_eq!(
+            then(claude(json!({"mcpServer": {"name": "do cs", "source": "dynamic"}}))).as_deref(),
+            Some("do cs/mcp__docs__fetch")
+        );
+        assert_eq!(
+            then(claude(json!({"mcpServer": {"name": "docs", "source": "dynamic"}}))).as_deref(),
+            Some("docs/fetch")
+        );
+        assert_eq!(then(claude(json!({"mcpServer": {"name": "docs", "source": "user"}}))), None);
+        assert_eq!(then(claude(json!({}))), None, "in short, once it has asked");
     }
 
     #[test]

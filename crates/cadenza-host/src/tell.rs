@@ -5,7 +5,7 @@ use cadenza_core::engine::{By, Drive, Engine, Happening, Reason, Request, Reques
 use cadenza_core::form::{self, Field, Form, Holds, Input};
 use cadenza_core::policy::{Applied, Need, To};
 use cadenza_core::settings::{About, Setting, Value};
-use cadenza_core::tool::{ToolCall, ToolChange, ToolContent, ToolStatus};
+use cadenza_core::tool::{Origin, Tool, ToolCall, ToolChange, ToolContent, ToolStatus};
 use cadenza_osc7501::{Record, Records, State};
 use serde_json::{Value as Json, json};
 
@@ -33,6 +33,8 @@ pub fn begun(engine: &Engine) -> Json {
         "session": engine.session().id().map(ToString::to_string),
         "agent": agent,
         "takes_images": engine.can().see,
+        "takes_embeds": engine.can().embed,
+        "loses_links": engine.can().loses_links,
         "applied": drive.map(|drive| drive.applied().iter().map(applied).collect::<Vec<_>>()),
         "fingerprint": drive.map(Drive::fingerprint),
         "settings": settings(engine.settings()),
@@ -148,11 +150,14 @@ fn update(update: Update) -> Option<(&'static str, Json)> {
         }
         Update::Tool(call) => ("tool", tool(&call)),
         Update::ToolChanged(id, change) => {
-            let ToolChange { title, status, is_read, content, places, input, .. } = change;
+            let ToolChange { tool, subagent, title, status, is_read, content, places, input } = change;
             let content = content.map(|content| content.iter().map(tool_content).collect::<Vec<_>>());
+            let (origin, server) = tool.as_ref().map(origin).unzip();
             let change = json!({
-                "id": id.to_string(), "title": title, "status": status.map(tool_status), "only_reads": is_read,
-                "content": content, "places": places, "input": input.map(|input| input.all),
+                "id": id.to_string(), "name": tool.as_ref().map(|tool| &tool.name), "origin": origin,
+                "server": server, "subagent": subagent.map(|subagent| subagent.to_string()), "title": title,
+                "status": status.map(tool_status), "only_reads": is_read, "content": content, "places": places,
+                "input": input.map(|input| input.all),
             });
             ("tool", change)
         }
@@ -199,9 +204,21 @@ fn update(update: Update) -> Option<(&'static str, Json)> {
     })
 }
 
+/// Whose a tool is, and the server's name if it is of one.
+fn origin(tool: &Tool) -> (&'static str, Option<&str>) {
+    match &tool.origin {
+        Origin::Own => ("agent", None),
+        Origin::Server(server) => ("server", Some(server)),
+        Origin::OtherServer(server) => ("other_server", Some(server)),
+        Origin::Unsaid => ("unknown", None),
+    }
+}
+
 fn tool(call: &ToolCall) -> Json {
+    let (origin, server) = call.tool.as_ref().map_or(("unknown", None), origin);
     json!({
-        "id": call.id.to_string(), "title": call.title, "status": tool_status(call.status), "only_reads": call.is_read,
+        "id": call.id.to_string(), "name": call.tool.as_ref().map(|tool| &tool.name), "origin": origin, "server": server,
+        "subagent": call.subagent.as_ref().map(ToString::to_string), "title": call.title, "status": tool_status(call.status), "only_reads": call.is_read,
         "content": call.content.iter().map(tool_content).collect::<Vec<_>>(), "places": call.places,
         "input": call.input.as_ref().map(|input| &input.all),
     })
@@ -227,6 +244,7 @@ fn request(Request { id, to, session, title, what }: Request) -> Json {
         To::Terminal => "terminal",
         To::Host => "host",
         To::Refuse => "refuse",
+        To::Approve => "approve",
     };
     let mut asked = json!({
         "request": number(id), "to": to, "session": session.map(|session| session.to_string()), "title": title,
@@ -343,6 +361,7 @@ pub fn reason(reason: Reason) -> &'static str {
         Reason::NoSession => "no_session",
         Reason::NoResume => "no_resume",
         Reason::NoImages => "no_images",
+        Reason::NoEmbeds => "no_embeds",
         Reason::Held => "held",
         Reason::Driven => "driven",
         Reason::Locked => "locked",

@@ -547,6 +547,10 @@ impl Agent {
                 eprintln!("out of luck");
                 std::process::exit(3);
             }
+            other if other.starts_with("ask ") => {
+                let said = serde_json::from_str(&other["ask ".len()..]).expect("what to ask for");
+                say(&self.ask_for(&said));
+            }
             other if session == EARLIER => {
                 let text = json!({"type": "text", "text": format!("You said after a while: {other}")});
                 update(EARLIER, json!({"sessionUpdate": "agent_message_chunk", "content": text}));
@@ -573,6 +577,36 @@ impl Agent {
             {"optionId": no, "name": "Reject", "kind": kind},
         ]);
         self.request("session/request_permission", json!({"sessionId": session, "toolCall": tool, "options": options}))
+    }
+
+    /// Asks for a tool in the words that `said` has for the `call`, and then for the question itself. Gives
+    /// what was chosen.
+    fn ask_for(&mut self, said: &Value) -> String {
+        let session = said["session"].as_str().map_or_else(current, str::to_owned);
+        if session != current() {
+            subagent(&current(), &session, "Helper", json!({"state": "running"}));
+        }
+        let with = |more: &Value, fixed: Value| {
+            let mut whole = more.as_object().cloned().unwrap_or_default();
+            whole.extend(fixed.as_object().cloned().unwrap_or_default());
+            json!(whole)
+        };
+        update(
+            &session,
+            with(&said["call"], json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read"})),
+        );
+        let options: Vec<Value> = said["options"]
+            .as_array()
+            .map_or_else(|| vec![json!("allow_once"), json!("reject_once")], Clone::clone)
+            .iter()
+            .enumerate()
+            .filter_map(|(at, kind)| Some((at, kind.as_str()?)))
+            .map(|(at, kind)| json!({"optionId": format!("{at} {kind}"), "name": "", "kind": kind}))
+            .collect();
+        let tool = with(&said["ask"], json!({"toolCallId": "t1"}));
+        self.request("session/request_permission", json!({"sessionId": session, "toolCall": tool, "options": options}));
+        let answer = self.response().unwrap_or_default();
+        answer["outcome"]["optionId"].as_str().unwrap_or("nothing").to_owned()
     }
 
     /// What the subagent of the session `left` still says and asks once the person has gone on.

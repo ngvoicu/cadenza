@@ -2,6 +2,7 @@
 //! exactly as strictly as revision 0.4 of the Program Status Protocol lets a terminal be.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
@@ -66,6 +67,12 @@ impl std::fmt::Display for Record {
     }
 }
 
+/// What a program needs of the environment. The rest may hold the keys of whoever runs the tests, and
+/// what a program is given can be in what a test shows as it fails.
+pub fn environment() -> impl Iterator<Item = (&'static str, OsString)> {
+    ["PATH", "HOME", "TMPDIR"].into_iter().filter_map(|name| Some((name, std::env::var_os(name)?)))
+}
+
 /// The program that is the fake agent.
 pub fn fake_agent() -> String {
     let agent = PathBuf::from(CLIENT).with_file_name("examples").join("fake_agent");
@@ -84,13 +91,18 @@ impl Wire {
     /// The arguments of the client before `--`, and then of the fake agent, that is to say it can do
     /// `capabilities`.
     pub fn start(&self, args: &[&str], capabilities: &str) -> Terminal {
-        self.start_in(Path::new(HERE), args, capabilities)
+        self.run(Path::new(HERE), args, "fake-agent", capabilities)
     }
 
-    /// The same, with the work in `folder`.
-    pub fn start_in(&self, folder: &Path, args: &[&str], capabilities: &str) -> Terminal {
+    /// With the work in `folder`, and an agent that says it is `named`.
+    #[allow(dead_code, reason = "only the tests of the terminal use it")]
+    pub fn start_in(&self, folder: &Path, named: &str, capabilities: &str) -> Terminal {
+        self.run(folder, &[], named, capabilities)
+    }
+
+    fn run(&self, folder: &Path, args: &[&str], named: &str, capabilities: &str) -> Terminal {
         let (agent, log) = (fake_agent(), self.path());
-        let agent = ["--", &agent, "--log", log, "--capabilities", capabilities];
+        let agent = ["--", &agent, "--log", log, "--named", named, "--capabilities", capabilities];
         Terminal::run_in(folder, CLIENT, &[args, &agent].concat(), &[], Some(FULL_REPLY), "")
     }
 
@@ -156,7 +168,7 @@ impl Terminal {
         Self::run_client(&["--resume", session, "--", &fake_agent()], &[], Some(FULL_REPLY), "")
     }
 
-    /// Runs the client as `args` say, with `env` besides what is around.
+    /// Runs the client as `args` say, with `env` besides what every program is given.
     pub fn run_client(args: &[&str], env: &[(&str, &str)], reply: Option<&'static str>, typed: &str) -> Self {
         Self::run_in(Path::new(HERE), CLIENT, args, env, reply, typed)
     }
@@ -178,8 +190,9 @@ impl Terminal {
         let mut command = CommandBuilder::new(program);
         command.args(args);
         command.cwd(folder);
+        command.env_clear();
+        environment().for_each(|(name, value)| command.env(name, value));
         command.env("TERM", "xterm-256color");
-        command.env_remove("TERM_PROGRAM");
         // What the person has set up is not for tests.
         command.env("XDG_CONFIG_HOME", "/nowhere");
         command.env("OSC7577_TOKEN", TOKEN);

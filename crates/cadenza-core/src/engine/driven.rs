@@ -9,7 +9,7 @@ use serde_json::{Map, Value as Json};
 use crate::agent::{Askable, Build, Can, Command, Effect, Ending, Permission, SessionId, SignIn, Update};
 use crate::config::{AgentProfile, Checked, McpServer, ServerAt};
 use crate::form::Form;
-use crate::policy::{Applied, Fixed, Need, OnDisconnect, Part, Policy, PromptMode, Source, SystemPrompt, To};
+use crate::policy::{self, Applied, Fixed, Need, OnDisconnect, Part, Policy, PromptMode, Source, SystemPrompt, To};
 use crate::profile::{self, Native};
 use crate::settings::{self, About, Setting, SettingId};
 use crate::text;
@@ -64,6 +64,8 @@ pub struct Drive {
     has_begun: bool,
     /// What is asked goes to the agent.
     pub(super) is_released: bool,
+    /// What is only given, and the program that drives the session has seen to.
+    accepted: Vec<Part>,
     pub(super) happened: Vec<Happening>,
 }
 
@@ -130,7 +132,7 @@ pub struct Request {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Requested {
-    Permission { call: Option<ToolCall>, options: Vec<Permission> },
+    Permission { call: Option<Box<ToolCall>>, options: Vec<Permission> },
     Form { message: String, form: Form },
     SignIn { why: String, ways: Vec<SignIn> },
 }
@@ -147,6 +149,7 @@ impl Drive {
             kept: Vec::new(),
             has_begun: false,
             is_released: false,
+            accepted: Vec::new(),
             happened: Vec::new(),
         }
     }
@@ -183,6 +186,23 @@ impl Drive {
     /// Whether the tool of `call` is not one of those there are to be, which the agent offers even so.
     pub(super) fn refuses(&self, call: &ToolCall) -> bool {
         self.wants.native.is_unlisted(call)
+    }
+
+    /// Whether the tool of `call` is one to approve, and that is certain: the agent says whose it is, and
+    /// just one of the `options` lets it run once. Another may do more, as when Qwen changes its mode with it.
+    /// None is while the session is held, as then it is not as the host has let it go on.
+    pub(super) fn approves(&self, call: &ToolCall, options: &[Permission]) -> bool {
+        let Some((server, name)) = call.of_server() else { return false };
+        let Some(approve) = &self.wants.policy.approve else { return false };
+        let is_vouched_for = |applied: &Applied| match applied.source {
+            Source::Profile => true,
+            Source::Given => self.accepted.contains(&Part::Approve),
+            _ => false,
+        };
+        let is_certain = self.applied.iter().any(|it| it.part == Part::Approve && is_vouched_for(it));
+        let is_named = approve.tools.get(server).is_some_and(|names| names.iter().any(|it| it == name));
+        let once = options.iter().filter(|option| option.effect == Effect::AllowOnce);
+        self.is_released && is_certain && is_named && once.count() == 1
     }
 
     pub(super) fn allows(&self, command: &str) -> bool {
@@ -233,10 +253,19 @@ impl Drive {
     }
 
     /// How far the agent's own way is known to do `part`, when it is what sees to it. Nothing says so
-    /// but that it was tried with this very version: what may be missing is only passed on.
+    /// but that it was tried with this very version: what may be missing is only passed on. What failed
+    /// on this computer counts for more than that it worked where this was built.
     fn by_native(&self, part: Part, need: Need) -> Option<(Source, String)> {
         let remark = self.wants.native.remark(part)?;
-        let is_known = self.is_tested() || self.wants.checked.iter().any(|it| it.is_of(&self.build, part));
+        // Where there is a list of tools, that is what turns off all the others.
+        let is_by_list = matches!(part, Part::Off(_)) && self.wants.native.remark(Part::Tools).is_some();
+        let tried = if is_by_list { Part::Tools } else { part };
+        let mut outcomes = self.wants.checked.iter().filter_map(|it| it.outcome(&self.build, tried));
+        if let Some(seen) = outcomes.clone().find_map(Result::err) {
+            let why = format!("a check of this version on this computer failed: {seen}");
+            return Some((Source::None, why));
+        }
+        let is_known = self.is_tested() || outcomes.next().is_some();
         let may_be_undone = self.wants.native.unsure.contains(&part);
         if is_known && !may_be_undone {
             return Some((Source::Profile, remark.to_owned()));
@@ -249,7 +278,9 @@ impl Drive {
             let known = format!("{name} {}", versions.join(" and "));
             format!("known to work in {}, and this is {}", known.trim(), format!("{told} {runs}").trim())
         };
-        Some((if need == Need::Required { Source::None } else { Source::Given }, why))
+        // Whether the server that is used is its own, the program that drives the session can see.
+        let is_for_host = is_known && part == Part::Approve;
+        Some((if need == Need::Required && !is_for_host { Source::None } else { Source::Given }, why))
     }
 
     /// Whether the agent says that it takes the system prompt there is to be.
@@ -310,9 +341,16 @@ impl Engine {
         let Some(drive) = &mut self.drive else { return true };
         drive.build = build;
         let is_taken = drive.is_prompt_taken(can);
-        if is_taken && let Some(ByProtocol { native, agent }) = drive.wants.by_protocol.take() {
+        // A session goes on in the way it was made: it may not take by the protocol what it had otherwise.
+        let made_with = drive.wants.made_with.as_ref().and_then(|made| made.fingerprint.as_ref());
+        let is_made_otherwise = made_with == Some(&drive.fingerprint);
+        if is_taken
+            && !is_made_otherwise
+            && let Some(ByProtocol { native, agent }) = drive.wants.by_protocol.take()
+        {
             // By the protocol alone, and not in the agent's own way too.
             drive.wants.native = native;
+            drive.fingerprint = policy::fingerprint(&format!("{} by the protocol", drive.fingerprint));
             if let Some(agent) = agent {
                 self.send(Command::StartAgain(agent));
                 return false;
@@ -344,6 +382,7 @@ impl Engine {
             functions.map(|(function, need)| (Part::Off(*function), Some(*need), "be made to go without it"));
         for (part, need, what) in [
             (Part::Tools, policy.tools.as_ref().map(|tools| tools.need), "be kept to a list of tools"),
+            (Part::Approve, policy.approve.as_ref().map(|approve| approve.need), "be known to say whose a tool is"),
             (
                 Part::Settings,
                 inherit.and_then(|it| left_out(it.settings, it.need)),
@@ -597,6 +636,7 @@ impl Engine {
             }
         }
         drive.is_released = unmet.is_empty();
+        accepted.clone_into(&mut drive.accepted);
         if unmet.is_empty() { Ok(()) } else { Err(unmet) }
     }
 
@@ -618,6 +658,8 @@ impl Engine {
         if drive.wants.policy.on_disconnect == OnDisconnect::End || !drive.is_released {
             return false;
         }
+        // Nobody is left who answers for them.
+        drive.wants.policy.approve = None;
         let requests = &mut drive.wants.policy.requests;
         for route in [&mut requests.permissions, &mut requests.forms, &mut requests.sign_in] {
             let to = route.unwrap_or(drive.wants.otherwise);
@@ -643,6 +685,7 @@ mod tests {
     use crate::form::{Content, Field, Holds, Input, Value as Filled};
     use crate::key::Key;
     use crate::settings::{Choice, Value};
+    use crate::tool::{Origin, Tool};
 
     /// Of a policy written as the program writes it, that goes to the program where it says nothing.
     fn wants(policy: serde_json::Value) -> Wants {
@@ -908,6 +951,15 @@ mod tests {
         assert!(matches!(&engine.take_happened()[0], Happening::TurnEnded { ending: it, .. } if *it == ending));
     }
 
+    fn of(server: &str) -> Origin {
+        Origin::Server(server.to_owned())
+    }
+
+    /// The call that `permission` asks for.
+    fn call_of(name: &str, origin: Origin) -> ToolCall {
+        ToolCall { tool: Some(Tool { name: name.to_owned(), origin }), ..ToolCall::unknown("t".into()) }
+    }
+
     #[test]
     fn a_tool_that_is_offered_and_not_to_be_is_refused_by_its_name() {
         let policy = json!({"tools": {"ask": {"host": ["rm"]}, "need": "preferred"}});
@@ -918,14 +970,34 @@ mod tests {
             engine.hear(Event::Opened("s".into(), Vec::new()));
             engine.release(&[]).unwrap();
             engine.say(By::Host, "Go", Vec::new()).unwrap();
-            let named = ToolCall { name: Some("mcp__host__rm".to_owned()), ..ToolCall::unknown("t".into()) };
-            engine.hear(Event::Update("s".into(), Update::Tool(named)));
+            engine.hear(Event::Update("s".into(), Update::Tool(call_of("rm", of("host")))));
             engine.take_happened();
             let (ask, answered) = permission(1, "s");
             engine.hear(ask);
             assert!(matches!(&engine.take_happened()[0], Happening::Asked(request) if request.to == to), "{listed}");
             assert_eq!(answered.try_recv().is_ok_and(|answer| answer == "no".into()), to == To::Refuse, "{listed}");
         }
+    }
+
+    #[test]
+    fn a_tool_to_approve_is_so_for_as_long_as_the_host_is_there() {
+        let policy = json!({"approve": {"tools": {"host": ["rm"]}, "need": "preferred"}, "on_disconnect": "refuse"});
+        let native = profile::native("claude", &wants(policy.clone()).policy, std::path::Path::new("/"));
+        let (mut engine, _) = engine(Wants { native, ..wants(policy) }, Vec::new());
+        engine.hear(connected(ALL));
+        engine.hear(Event::Opened("s".into(), Vec::new()));
+        engine.release(&[Part::Approve]).unwrap();
+        engine.say(By::Host, "Go", Vec::new()).unwrap();
+        engine.hear(Event::Update("s".into(), Update::Tool(call_of("rm", of("host")))));
+        let ask = |engine: &mut Engine, id| {
+            let (ask, answered) = permission(id, "s");
+            engine.hear(ask);
+            answered.try_recv()
+        };
+        assert_eq!(ask(&mut engine, 1), Ok("yes".into()));
+        assert!(root(&engine).starts_with("working"), "nobody is waited for");
+        assert!(engine.host_left());
+        assert_eq!(ask(&mut engine, 2), Ok("no".into()));
     }
 
     #[test]
@@ -1123,6 +1195,32 @@ mod tests {
     }
 
     #[test]
+    fn a_session_goes_on_in_the_way_in_which_it_was_told_of_the_prompt() {
+        let policy = json!({"system_prompt": {"mode": "override", "text": "a"}});
+        let native = Native { parts: vec![(Part::SystemPrompt, "")], tested: ("Fake", &["1"]), ..Native::default() };
+        let come_to = |fingerprint: Option<String>| {
+            let made_with = fingerprint.map(|it| MadeWith { fingerprint: Some(it), need: Need::Preferred });
+            let by_protocol = Some(ByProtocol { native: Native::default(), agent: None });
+            let (mut engine, _) =
+                engine(Wants { native: native.clone(), by_protocol, made_with, ..wants(policy.clone()) }, Vec::new());
+            engine.hear(connected(ALL));
+            let drive = engine.drive().unwrap();
+            let sources: Vec<_> = drive.applied().iter().map(|it| (it.part, it.source)).collect();
+            (sources, drive.fingerprint().to_owned())
+        };
+        let own = Drive::new(wants(policy.clone())).fingerprint().to_owned();
+        let (new, by_protocol) = come_to(None);
+        assert_eq!((new, by_protocol == own), (vec![(Part::SystemPrompt, Source::Agent)], false));
+        let alike = |source| vec![(Part::Session, Source::Given), (Part::SystemPrompt, source)];
+        assert_eq!(come_to(Some(by_protocol.clone())), (alike(Source::Agent), by_protocol));
+        assert_eq!(
+            come_to(Some(own.clone())),
+            (alike(Source::Profile), own),
+            "it would not take it by the protocol now"
+        );
+    }
+
+    #[test]
     fn what_an_agent_is_told_in_its_own_way_is_known_to_work_only_as_it_was_tried() {
         let native = |versions, own| Native {
             parts: vec![(Part::Tools, "")],
@@ -1172,6 +1270,32 @@ mod tests {
             why.contains("tools: fake cannot be kept to a list of tools") && why.contains("inherit.project: "),
             "{why}"
         );
+    }
+
+    #[test]
+    fn what_a_list_of_tools_turns_off_is_known_by_what_came_of_the_list() {
+        let off = Part::Off(Function::WebSearch);
+        let policy = json!({"tools": {"need": "preferred"}, "turn_off": {"web_search": "preferred"}});
+        let come_to = |met: &[Part], failed: &[Part], version| {
+            let checked = Checked {
+                agent: "fake".to_owned(),
+                name: "Fake".to_owned(),
+                version: "1".to_owned(),
+                way: String::new(),
+                met: met.iter().map(|part| part.name().to_owned()).collect(),
+                failed: failed.iter().map(|part| (part.name().to_owned(), "seen".to_owned())).collect(),
+            };
+            let parts = vec![(Part::Tools, ""), (off, "")];
+            let native = Native { parts, tested: ("Fake", version), ..Native::default() };
+            let wants = Wants { native, checked: vec![checked], ..wants(policy.clone()) };
+            let (mut engine, _) = engine(wants, Vec::new());
+            engine.hear(connected(ALL));
+            sources(&engine)
+        };
+        let both = |source| [(Part::Tools, source), (off, source)];
+        assert_eq!(come_to(&[Part::Tools], &[off], &["2"]), both(Source::Profile));
+        assert_eq!(come_to(&[off], &[Part::Tools], &["1"]), both(Source::None));
+        assert_eq!(come_to(&[off], &[], &["2"]), both(Source::Given));
     }
 
     #[test]

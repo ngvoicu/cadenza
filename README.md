@@ -96,11 +96,16 @@ of the path matches. Ctrl+V attaches the image on the clipboard, or files copied
 | Attachment | What the agent gets |
 |---|---|
 | A file | a link (`resource_link`). The agent reads it with its own tools and permissions. |
+| A text file of up to 64 KiB, with Qwen | its whole text, because Qwen [drops some linked files without a word](EVALUATION.md#files-and-images) |
 | A PNG, JPEG, GIF or WebP image | the image itself, if the agent accepts images |
 
-The line below the draft says what will be sent. An attachment lasts as long as its name in the text:
-Backspace right after the name removes both. Ctrl+P brings back a prompt with its attachments. If a file is
-gone, or the agent takes no images, nothing is sent and the draft is kept. Images are sent at full size.
+The line below the draft says what will be sent: `file` for a link, `image` or, with Qwen, `its whole text`.
+With Qwen, a longer file, or one that is not text, says `link, may be dropped`. The text goes whole even if
+the file is outside the folder or in an ignore file; erase its name if it should not.
+
+An attachment lasts as long as its name in the text: Backspace right after the name removes both. Ctrl+P
+brings back a prompt with its attachments. If a file is gone or cannot go as shown, or the agent takes no
+images, nothing is sent and the draft is kept. Images are sent at full size.
 
 On macOS use Ctrl+V: Cmd+V pastes only text, because that is all the terminal passes on.
 
@@ -145,7 +150,10 @@ Each adapter comes with its own copy of the agent. To use the one you installed,
 and Codex 0.166.0.
 
 **Signing in** stays with the agent. When it asks, you choose the method. If that is a command of the
-agent, it gets the terminal until it finishes, and then your conversation and draft come back.
+agent, it gets the terminal until it finishes, and then your conversation and draft come back. The panel shows
+that command before you confirm it, with the arguments and the names of the variables it adds. The values of
+variables, and arguments that look like keys, tokens or passwords, are replaced by `•••`. A short secret with
+nothing that names it as one is not recognised.
 
 ### Adding your own
 
@@ -193,6 +201,10 @@ Without `--headless`, that browser has a window. A program can also have `env`. 
 Values are passed on exactly as written; variables are not expanded. The file is read at startup, and the
 conversation begins with the names of the servers given to the agent.
 
+With **Antigravity** and **Vibe**, give a server that keeps something between calls, such as a browser, as a
+`command` and not by `url`. By address, Vibe opens a new session for each call, and Antigravity can wait for
+good. [What was tried](EVALUATION.md#mcp-servers)
+
 The agent decides when to ask for permission, and some rarely do:
 
 - **OpenCode** does not ask before MCP tools by default. Add a
@@ -208,7 +220,8 @@ The agent decides when to ask for permission, and some rarely do:
 
 An application can start `cadenza-acp`, send prompts, follow what happens and answer the agent's
 requests. It can also set the system prompt, the tools and what is inherited from the user, as far as the
-agent allows. A report says what was applied before any prompt is sent.
+agent allows, or only name the tools that may run without anyone watching. A report says what was applied before
+any prompt is sent.
 
 | Command | How it works |
 |---|---|
@@ -323,7 +336,8 @@ The tests start the real client in a terminal that follows the specification str
 `python3`, `node` 22.18 or later, and `go`.
 
 The scripts in `probe/` try real agents and other clients, isolated and without accounts. They are not part
-of the tests: [how to run them](COMPATIBILITY.md#reproducing-this).
+of the tests: [how to run them](COMPATIBILITY.md#reproducing-this). One of them
+[checks a new version of an agent](COMPATIBILITY.md#checking-a-new-version).
 
 ## License
 

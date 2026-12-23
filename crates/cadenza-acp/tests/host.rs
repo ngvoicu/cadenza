@@ -17,7 +17,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
-use support::{FULL_REPLY, TOKEN, Terminal, Wire, fake_agent};
+use support::{FULL_REPLY, TOKEN, Terminal, Wire, environment, fake_agent};
 
 const PATIENCE: Duration = Duration::from_secs(8);
 const DOWN: &str = "\x1b[B";
@@ -56,13 +56,14 @@ impl Host {
         Self::begin_with(way, &[("XDG_CONFIG_HOME", "/nowhere")])
     }
 
-    /// In an environment that has `env` besides.
+    /// With `env` besides what every program is given.
     fn begin_with(way: Way, env: &[(&str, &str)]) -> Self {
         let mut socket = None;
         let (program, output, input): (_, Box<dyn Read + Send>, Box<dyn Write>) = match way {
             Way::Headless => {
                 let mut command = Command::new(env!("CARGO_BIN_EXE_cadenza-acp"));
-                command.arg("--headless").envs(env.iter().copied()).env("OSC7577_TOKEN", TOKEN);
+                command.arg("--headless").env_clear().envs(environment());
+                command.envs(env.iter().copied()).env("OSC7577_TOKEN", TOKEN);
                 let pipes = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
                 let mut child = pipes.spawn().unwrap();
                 let (output, input) = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
@@ -672,6 +673,82 @@ fn a_server_of_the_host_is_not_taken_to_work_until_the_host_says_so() {
 }
 
 #[test]
+fn a_file_goes_as_a_link_and_whole_only_where_the_host_wants_that() {
+    let root = std::env::temp_dir().join(format!("cadenza-files-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("project")).unwrap();
+    std::fs::create_dir_all(root.join("elsewhere")).unwrap();
+    let root = root.canonicalize().unwrap();
+    let project = root.join("project");
+    let write = |name: &str, data: &[u8]| std::fs::write(project.join(name), data).unwrap();
+    write(".qwenignore", b"ignored.txt\n");
+    write("unnamed.txt", b"UNNAMED");
+    let longest = "a".repeat(64 * 1024);
+    let texts = [
+        ("plain.txt", "plain.txt", "PLAIN"),
+        ("notă #1 100%.txt", "not%C4%83%20%231%20100%25.txt", "NOTĂ"),
+        ("ignored.txt", "ignored.txt", "IGNORED"),
+        ("../elsewhere/out.txt", "../elsewhere/out.txt", "ELSEWHERE"),
+        ("longest.txt", "longest.txt", &*longest),
+    ];
+    texts.iter().for_each(|(name, _, text)| write(name, text.as_bytes()));
+    let others = [
+        ("too long.txt", "too%20long.txt", "it is longer than 64 KiB", [&*longest, "a"].concat().into_bytes()),
+        ("no text.pdf", "no%20text.pdf", "it is not text in UTF-8", b"%PDF\xff".to_vec()),
+        ("zero.bin", "zero.bin", "it is not text in UTF-8", b"a\0b".to_vec()),
+    ];
+    others.iter().for_each(|(name, _, _, data)| write(name, data));
+
+    let uri = |path: &str| format!("file://{}/{path}", project.to_str().unwrap());
+    let link = |(name, path): (&str, &str)| json!({"type": "resource_link", "name": name.rsplit('/').next(), "uri": uri(path)});
+    let named = texts.map(|(name, path, _)| (name, path)).into_iter().chain(others.each_ref().map(|it| (it.0, it.1)));
+    let named: Vec<_> = named.collect();
+    let said = json!({"type": "text", "text": "Look"});
+    let links: Vec<_> = std::iter::once(said.clone()).chain(named.iter().copied().map(link)).collect();
+    let whole =
+        texts.iter().map(|(_, path, text)| json!({"type": "resource", "resource": {"uri": uri(path), "text": text}}));
+    let whole: Vec<_> = std::iter::once(said).chain(whole).collect();
+
+    let takes = r#"{"promptCapabilities": {"embeddedContext": true}}"#;
+    for (agent, capabilities) in [("qwen-code", takes), ("qwen-code", "{}"), ("another", takes), ("another", "{}")] {
+        let wire = Wire::of(&format!("files-{agent}-{}", capabilities.len()));
+        let args = ["--log", wire.path(), "--named", agent, "--version", "0.31.0", "--capabilities", capabilities];
+        let mut host = Host::begin(Way::Headless);
+        let begun = host.start(&args, json!({"cwd": project}));
+        let is_taken = capabilities == takes;
+        assert_eq!((&begun["takes_embeds"], &begun["loses_links"]), (&json!(is_taken), &json!(agent == "qwen-code")));
+        host.call("release", json!({}));
+
+        let mut say = |field: &str, names: &[&str]| {
+            let said = host.call("prompt", json!({"text": "Look", field: names}));
+            if said["turn"].is_u64() {
+                host.told("turn", json!({"state": "ended"}));
+            }
+            said
+        };
+        assert!(say("files", &named.iter().map(|(name, _)| *name).collect::<Vec<_>>())["turn"].is_u64());
+        assert_eq!(wire.prompts(), [json!(links)], "{agent} {capabilities}");
+        let log = std::fs::read_to_string(wire.path()).unwrap();
+        for text in texts.map(|(_, _, text)| text).into_iter().chain(["UNNAMED"]) {
+            assert!(!log.contains(text), "a link says nothing of what is in the file");
+        }
+
+        for (name, _, why, _) in &others {
+            let refused = say("embed", &["plain.txt", name]);
+            assert_eq!(refused["message"], format!("embed: {name} cannot be read: {why}"));
+        }
+        let said = say("embed", &texts.map(|(name, _, _)| name));
+        if is_taken {
+            assert_eq!(wire.prompts(), [json!(links), json!(whole)], "{agent}");
+        } else {
+            assert_eq!(said["data"]["reason"], "no_embeds");
+            assert_eq!(wire.prompts().len(), 1);
+        }
+        assert!(!std::fs::read_to_string(wire.path()).unwrap().contains("UNNAMED"));
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn what_the_person_has_set_up_is_there_only_as_the_policy_has_it() {
     let config = std::env::temp_dir().join(format!("cadenza-config-{}", std::process::id()));
     std::fs::create_dir_all(config.join("cadenza")).unwrap();
@@ -711,6 +788,23 @@ fn what_the_person_has_set_up_is_there_only_as_the_policy_has_it() {
         assert!(empty.is_none_or(|empty| !empty.exists()), "it stays behind");
     }
     std::fs::remove_dir_all(config).unwrap();
+}
+
+#[test]
+fn a_test_that_fails_shows_no_key_of_whoever_runs_it() {
+    // The first is named as what an agent is told by, and the fake one says what it has of those.
+    let keys = ["OPENCODE_MADE_UP_KEY", "MADE_UP_KEY"];
+    if std::env::var_os(keys[0]).is_some() {
+        let mut host = Host::started(Way::Headless, &[], json!({}));
+        host.turn("environment");
+        panic!("{:#?}", host.told);
+    }
+    let mut fails = Command::new(std::env::current_exe().unwrap());
+    fails.args(["--exact", "a_test_that_fails_shows_no_key_of_whoever_runs_it"]);
+    let failed = fails.envs(keys.map(|name| (name, "made-up-7f3a"))).output().unwrap();
+    let shown = [failed.stdout, failed.stderr].map(|output| String::from_utf8(output).unwrap()).concat();
+    assert!(!failed.status.success() && shown.contains("OSC7577_TOKEN"), "it has not come to what it shows");
+    assert!(!shown.contains("made-up-7f3a"), "it shows a key");
 }
 
 /// A program that drives the agent known as `name`, which is the fake one with `args`, and its folder.
@@ -786,7 +880,6 @@ impl Tried {
         std::fs::create_dir_all(root.join("cadenza")).unwrap();
         let [starts, log] = ["starts", "log"].map(|name| root.join(name).to_str().unwrap().to_owned());
         let write = |name: &str, what: &Value| std::fs::write(root.join("cadenza").join(name), what.to_string());
-        // Of the environment only what is an agent's: the rest may hold the keys of whoever runs this.
         let own = "env | grep -E '^(CODEX_CONFIG|OPENCODE_[A-Z_]+|QWEN_SYSTEM_MD|VIBE_[A-Z_]+)='";
         let start = format!(r#"{{ echo "$@"; {own}; echo ====; }} >> '{starts}'; exec '{}' "$@""#, fake_agent());
         let can = json!({"loadSession": true, "sessionCapabilities": sessions}).to_string();
@@ -938,6 +1031,110 @@ fn a_new_version_is_known_to_work_once_it_was_checked_on_this_computer() {
     }
 }
 
+/// What `probe/verify.py` writes in `file` of a version of Codex, where it finds of each part what was
+/// wrong and what was not certain, and then may break off.
+fn check(file: &Path, version: &str, way: &Value, found: &[(&str, &[&str], &[&str])], breaks: bool) -> Vec<Value> {
+    const LOOK: &str = r#"
+import json, sys
+import verify
+came = json.loads(sys.argv.pop())
+def look(name, args, found):
+    found.build = came["build"]
+    for part, wrong, unsure in came["found"]:
+        found.came_to(part, set(wrong), set(unsure))
+    if came["breaks"]:
+        raise BrokenPipeError
+verify.look = look
+verify.main()
+"#;
+    let build = json!({"agent": "codex", "name": CODEX, "version": version, "way": way});
+    let came = json!({"build": build, "found": found, "breaks": breaks}).to_string();
+    let mut python = Command::new("python3");
+    python.args(["-c", LOOK, "--cadenza", "/nowhere", "--record", file.to_str().unwrap(), "codex", &came]);
+    python.env_clear().envs(environment()).env("PYTHONPATH", folder().join("../../probe"));
+    let output = python.env("PYTHONDONTWRITEBYTECODE", "1").output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let written: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    written["checked"].as_array().unwrap().clone()
+}
+
+#[test]
+fn what_failed_in_a_check_on_this_computer_is_not_taken_for_met_in_any_version() {
+    const WEB: &str = "turn_off.web_search";
+    const AGENTS: &str = "turn_off.subagents";
+    const SEEN: &str = "web_search is still there";
+    let come_to = |version: &str, need: &str, checked: &[Value]| {
+        let policy = json!({"turn_off": {"web_search": need, "subagents": need}});
+        let tried = Tried::of("codex", [CODEX, version], &json!({}), &[], &policy, checked);
+        ([WEB, AGENTS].map(|part| tried.source(part).to_owned()), tried)
+    };
+    let way = come_to("2.17.0", "required", &[]).1.begun["agent"]["way"].clone();
+    let file = std::env::temp_dir().join(format!("cadenza-checked-{}", std::process::id()));
+
+    // One check after another of the same agent: what each found and whether it broke off; and then where
+    // both parts come from in the version that is known here and in a new one, as they are preferred.
+    type Found<'a> = &'a [(&'a str, &'a [&'a str], &'a [&'a str])];
+    let checks: [(Found, bool, [&str; 2], [&str; 2]); 7] = [
+        // Only one of them was looked at: nothing is said against the other.
+        (&[(AGENTS, &[], &[])], true, ["profile", "profile"], ["given", "profile"]),
+        // What was seen before it broke off was seen.
+        (&[(WEB, &[SEEN], &[])], true, ["none", "profile"], ["none", "profile"]),
+        // That a later one cannot tell, or does not come to it, does away with nothing that failed.
+        (&[(WEB, &[], &["nobody has looked at it"])], false, ["none", "profile"], ["none", "profile"]),
+        (&[(AGENTS, &[], &[])], false, ["none", "profile"], ["none", "profile"]),
+        // One that passes does.
+        (&[(WEB, &[], &[]), (AGENTS, &[], &[])], false, ["profile", "profile"], ["profile", "profile"]),
+        // What was kept to and is not certain any more has nothing but what is known here.
+        (&[(WEB, &[], &["nobody has looked at it"])], false, ["profile", "profile"], ["given", "profile"]),
+        (&[(WEB, &[SEEN], &[]), (AGENTS, &[SEEN], &[])], false, ["none", "none"], ["none", "none"]),
+    ];
+    for (found, breaks, known, new) in checks {
+        for (version, expected) in [("2.17.0", known), ("2.17.1", new)] {
+            let checked = check(&file, version, &way, found, breaks);
+            let case = format!("{version} {found:?}: {checked:?}");
+            let (sources, tried) = come_to(version, "preferred", &checked);
+            assert_eq!(sources, expected, "{case}");
+            assert_eq!(tried.sent.iter().filter(|sent| sent["method"] == "session/prompt").count(), 1, "{case}");
+            let details = tried.begun["applied"].as_array().unwrap().iter();
+            for failed in details.filter(|it| it["source"] == "none") {
+                let why = format!("a check of this version on this computer failed: {SEEN}");
+                assert_eq!(failed["detail"], why, "{case}");
+            }
+
+            let (sources, tried) = come_to(version, "required", &checked);
+            if expected == ["profile", "profile"] {
+                assert_eq!(sources, expected, "{case}");
+                continue;
+            }
+            assert_eq!(sources.map(|it| it == "unmet"), expected.map(|it| it != "profile"), "{case}");
+            assert!(tried.sent.iter().all(|sent| sent["method"] == "initialize"), "no session was opened: {case}");
+        }
+    }
+
+    // It says nothing of another version, or of another way to tell the agent.
+    let failed = |version: &str, way: &Value| {
+        [json!({"agent": "codex", "name": CODEX, "version": version, "way": way, "met": [], "failed": {WEB: SEEN}})]
+    };
+    for checked in [failed("2.16.0", &way), failed("2.17.0", &json!("0123456789abcdef"))] {
+        assert_eq!(come_to("2.17.0", "required", &checked).0, ["profile", "profile"], "{checked:?}");
+    }
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn a_prompt_that_failed_in_the_agents_own_way_still_goes_by_the_protocol() {
+    let overrides = json!({"systemPrompt": {"mode": {"override": {}}}});
+    let policy = json!({"system_prompt": {"mode": "override", "text": "Be brief"}});
+    let tried =
+        |sessions: &Value, checked: &[Value]| Tried::of("codex", [CODEX, "2.17.0"], sessions, &[], &policy, checked);
+    let way = tried(&json!({}), &[]).begun["agent"]["way"].clone();
+    let failed = [json!({"agent": "codex", "name": CODEX, "version": "2.17.0", "way": way, "met": [],
+        "failed": {"system_prompt": "override: the prompt does not reach the model"}})];
+    assert_eq!(tried(&json!({}), &failed).source("system_prompt"), "unmet");
+    let by_protocol = tried(&overrides, &failed);
+    assert_eq!((by_protocol.source("system_prompt"), by_protocol.told("Be brief")), ("agent", vec!["protocol"]));
+}
+
 #[test]
 fn each_function_that_is_turned_off_is_reported_by_itself() {
     let tried = |version: &str, need: &str, checked: &[Value]| {
@@ -959,6 +1156,135 @@ fn each_function_that_is_turned_off_is_reported_by_itself() {
     let checked =
         json!({"agent": "codex", "name": CODEX, "version": "2.17.1", "way": way, "met": ["turn_off.subagents"]});
     assert_eq!(tried("2.17.1", "preferred", &[checked]).0, ["given", "profile", "none"], "each is checked by itself");
+}
+
+/// The agent known as `name`, under `policy`, with the servers `docs` and `other`.
+fn with_docs(name: &str, args: &[&str], policy: &Value) -> (Host, Value, PathBuf) {
+    let (mut host, config) = known_as(name, args);
+    let server = json!({"command": "/usr/bin/true"});
+    let servers = json!({"docs": server, "other": server});
+    let start = json!({"protocol": 1, "agent": {"name": name}, "cwd": folder(), "servers": servers, "policy": policy});
+    let begun = host.call("start", start);
+    (host, begun, config)
+}
+
+const CLAUDE: [&str; 4] = ["--named", "@agentclientprotocol/claude-agent-acp", "--version", "0.119.2"];
+
+/// As Claude says which tool it is.
+fn claudes(name: &str) -> Value {
+    json!({"name": name, "_meta": {"claudeCode": {"toolName": name}}})
+}
+
+/// Has the agent ask for a tool, as `said` has it. Gives what the host is told of the question, who closed
+/// it, and what was chosen.
+fn asked_for(host: &mut Host, said: Value) -> (Value, Value, String) {
+    host.call("prompt", json!({"text": format!("ask {said}")}));
+    let request = host.told("request", json!({}));
+    if request["to"] == "host" {
+        host.call("answer", json!({"request": request["request"], "option": "1 reject_once"}));
+    }
+    let closed = host.told("request_closed", json!({"request": request["request"]}));
+    let chosen = host.told("message", json!({"by": "agent"}))["text"].as_str().unwrap().to_owned();
+    host.told("turn", json!({"state": "ended"}));
+    (request, closed["by"].clone(), chosen)
+}
+
+#[test]
+fn a_tool_to_approve_runs_whenever_it_is_asked_for_and_no_other_does() {
+    // Nobody is there who answers for the rest.
+    let policy = json!({"approve": {"tools": {"docs": ["read"]}}, "requests": {"permissions": "refuse"}});
+    let (mut host, begun, config) = with_docs("claude", &CLAUDE, &policy);
+    let approve = begun["applied"].as_array().unwrap().iter().find(|it| it["requirement"] == "approve").unwrap();
+    assert_eq!(approve["source"], "profile", "{begun}");
+    host.call("release", json!({"accept": ["servers"]}));
+
+    let read = claudes("mcp__docs__read");
+    for _ in 0..2 {
+        let (request, by, chosen) = asked_for(&mut host, json!({"call": read}));
+        assert_eq!((&request["to"], &by), (&json!("approve"), &json!("policy")), "each time anew");
+        assert_eq!(chosen, "0 allow_once");
+    }
+    let always = json!(["reject_always", "allow_always", "allow_once"]);
+    assert_eq!(asked_for(&mut host, json!({"call": read, "options": always})).2, "2 allow_once", "never for good");
+    assert_eq!(asked_for(&mut host, json!({"call": read, "session": "child:1"})).2, "0 allow_once", "a subagent's too");
+
+    for (why, said) in [
+        ("another tool", json!({"call": claudes("mcp__docs__write")})),
+        ("another server", json!({"call": claudes("mcp__other__read")})),
+        ("its own", json!({"call": claudes("read")})),
+        ("not said whose", json!({"call": {"name": "mcp__docs__read"}})),
+        ("only a title", json!({"call": {"rawInput": {"a": 1}}, "ask": {"title": "mcp__docs__read"}})),
+        ("another by now", json!({"call": read, "ask": claudes("mcp__other__read")})),
+        ("two ways to say yes", json!({"call": read, "options": ["allow_once", "allow_once", "reject_once"]})),
+        ("only for good", json!({"call": read, "options": ["allow_always", "reject_once"]})),
+    ] {
+        let (request, by, chosen) = asked_for(&mut host, said);
+        assert_eq!((&request["to"], &by), (&json!("refuse"), &json!("policy")), "{why}");
+        assert!(chosen.ends_with("reject_once"), "{why}: {chosen}");
+    }
+    host.call("close", json!({}));
+    host.ended();
+    std::fs::remove_dir_all(config).unwrap();
+
+    // The next session has none of it, unless it is asked for again.
+    let (mut host, _, config) = with_docs("claude", &CLAUDE, &json!({}));
+    host.call("release", json!({"accept": ["servers"]}));
+    assert_eq!(asked_for(&mut host, json!({"call": read})).0["to"], "host");
+    host.call("close", json!({}));
+    host.ended();
+    std::fs::remove_dir_all(config).unwrap();
+}
+
+#[test]
+fn a_tool_is_not_approved_where_it_is_not_known_that_the_agent_says_whose_it_is() {
+    let approve = |need: &str| json!({"approve": {"tools": {"docs": ["read"]}, "need": need}});
+    let read = json!({"call": claudes("mcp__docs__read")});
+    let newer = ["--named", CLAUDE[1], "--version", "0.120.0"];
+    for (name, args, source) in [("claude", &newer[..], "given"), ("kimi", &[], "none"), ("other", &[], "none")] {
+        let (host, begun, config) = with_docs(name, args, &approve("required"));
+        assert_eq!(begun["data"]["unmet"][0]["requirement"], "approve", "{name}: {begun}");
+        host.ended();
+        std::fs::remove_dir_all(config).unwrap();
+
+        let (mut host, begun, config) = with_docs(name, args, &approve("preferred"));
+        let applied = begun["applied"].as_array().unwrap().iter().find(|it| it["requirement"] == "approve").unwrap();
+        assert_eq!(applied["source"], source, "{name}: {begun}");
+        host.call("release", json!({"accept": ["servers"]}));
+        assert_eq!(asked_for(&mut host, read.clone()).0["to"], "host", "{name}");
+        // What is only given, the host may take on itself.
+        host.call("release", json!({"accept": ["servers", "approve"]}));
+        let to = if source == "given" { "approve" } else { "host" };
+        assert_eq!(asked_for(&mut host, read.clone()).0["to"], to, "{name}");
+        host.call("close", json!({}));
+        host.ended();
+        std::fs::remove_dir_all(config).unwrap();
+    }
+}
+
+#[test]
+fn a_host_is_told_whose_a_tool_is_and_which_subagent_calls_it() {
+    let mut host = Host::started(Way::Headless, &[], json!({}));
+    let grok = json!({"_meta": {"x.ai/requestingSessionId": "child:9", "x.ai/tool": {"name": "run_terminal_command"}}});
+    let opencode = json!({"name": "bash", "_meta": {"opencode/child-session": {"id": "ses_2", "title": "Helper"}}});
+    for (call, name, origin, server, subagent) in [
+        (claudes("mcp__docs__fetch"), json!("fetch"), "server", json!("docs"), json!(null)),
+        (claudes("Bash"), json!("Bash"), "agent", json!(null), json!(null)),
+        (grok, json!("run_terminal_command"), "agent", json!(null), json!("child:9")),
+        (opencode, json!("bash"), "unknown", json!(null), json!("ses_2")),
+        (json!({}), json!(null), "unknown", json!(null), json!(null)),
+    ] {
+        let content = json!([{"type": "content", "content": {"type": "text", "text": "It is outside the project"}}]);
+        let (request, ..) = asked_for(&mut host, json!({"call": call, "ask": {"content": content}}));
+        let expected = (&name, &json!(origin), &server, &subagent);
+        let told = |tool: &Value| {
+            let [name, origin, server, subagent] =
+                ["name", "origin", "server", "subagent"].map(|key| tool[key].clone());
+            assert_eq!((&name, &origin, &server, &subagent), expected, "{tool}");
+        };
+        told(&request["tool"]);
+        told(host.told.iter().rfind(|told| told["method"] == "tool").map(|told| &told["params"]).unwrap());
+        assert!(request["tool"]["content"].to_string().contains("outside the project"), "the reason: {request}");
+    }
 }
 
 #[test]
@@ -1099,7 +1425,7 @@ fn a_session_is_driven_the_same_from_every_language() {
                 for (args, lines, code) in sessions {
                     let mut command = Command::new(&example[0]);
                     command.args(&example[1..]).args(["--cadenza", env!("CARGO_BIN_EXE_cadenza-acp"), "--command"]);
-                    command.args(*args).env("XDG_CONFIG_HOME", "/nowhere");
+                    command.args(*args).env_clear().envs(environment()).env("XDG_CONFIG_HOME", "/nowhere");
                     let ran = command.output().unwrap_or_else(|error| panic!("{} is needed: {error}", example[0]));
                     let said = String::from_utf8_lossy(&ran.stdout);
                     assert_eq!(
@@ -1129,7 +1455,8 @@ fn the_example_in_python_fills_in_a_form_with_and_without_a_terminal() {
     ];
 
     let mut command = Command::new(&python[0]);
-    let output = command.args([&args[..], &asks].concat()).env("XDG_CONFIG_HOME", "/nowhere").output().unwrap();
+    command.args([&args[..], &asks].concat()).env_clear().envs(environment()).env("XDG_CONFIG_HOME", "/nowhere");
+    let output = command.output().unwrap();
     assert_eq!(String::from_utf8_lossy(&output.stdout).lines().collect::<Vec<_>>(), expected);
 
     let mut terminal = Terminal::run_program(&python[0], &[&args[..], &["--beside"], &asks].concat());

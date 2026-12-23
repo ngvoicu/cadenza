@@ -1,5 +1,6 @@
 //! What is on the screen: laid out for its size first, and then drawn.
 
+use cadenza_core::agent::Can;
 use cadenza_core::config::AgentProfile;
 use cadenza_core::engine::Shown;
 use cadenza_core::menu::Menu;
@@ -54,7 +55,7 @@ impl Screen {
         let menu = match (&app.menu, &app.conversation.search) {
             (Some(open), _) => menu(&open.menu, width),
             (None, Some(_)) => layout::inset(&[SEARCH_KEYS.fg(theme::MUTED).into()], width),
-            (None, None) => attached(&app.draft, width),
+            (None, None) => attached(&app.draft, app.engine.can(), width),
         };
         let (prompt, left_out) = lay_prompt(app, agent, width, usize::from(area.height) / 2);
         let to_read = if prompt.as_ref().is_some_and(|prompt| prompt.is_in_short) { area.height / 5 } else { 0 };
@@ -156,8 +157,8 @@ fn draw_query(frame: &mut Frame, query: &str, border: Block, has_keys: bool, are
     frame.render_widget(Line::from(vec![query.into(), Span::styled(" ", cursor)]), within);
 }
 
-/// What goes along with the draft, if anything does.
-fn attached(draft: &Draft, width: u16) -> Vec<Row> {
+/// What goes along with the draft to an agent that `can` this much, if anything does.
+fn attached(draft: &Draft, can: Can, width: u16) -> Vec<Row> {
     let attached = draft.attached();
     if attached.is_empty() {
         return Vec::new();
@@ -166,7 +167,7 @@ fn attached(draft: &Draft, width: u16) -> Vec<Row> {
     for (at, attached) in attached.iter().enumerate() {
         line.push_span(if at == 0 { "" } else { ", " }.fg(theme::MUTED));
         line.push_span(attached.name.clone());
-        line.push_span(format!(" ({})", attached.kind()).fg(theme::MUTED));
+        line.push_span(format!(" ({})", attached.kind(can)).fg(theme::MUTED));
     }
     line.push_span(" · erase its name to leave it out".fg(theme::MUTED));
     layout::inset(&[line.into()], width)

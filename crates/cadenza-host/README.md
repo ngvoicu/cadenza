@@ -76,7 +76,7 @@ One process holds one session. Exit codes:
 |---|---|---|
 | `start` | [below](#start) | Starts the agent and opens the session. |
 | `release` | `accept`: list of requirements | Lets prompts through. `accept` names the [`given`](#the-report) requirements that you have checked yourself. |
-| `prompt` | `text`, `files` | Begins a turn and returns its number. `files` are paths, relative to `cwd`. |
+| `prompt` | `text`, [`files`, `embed`](#files-in-a-prompt) | Begins a turn and returns its number. |
 | `cancel` | | Stops the turn. |
 | `answer` | `request`, and at most one of `option`, `content`, `way` | [Answers a request](#agent-requests). |
 | `set` | `setting`, `value` | Changes a setting, named by its `id` or by `model`, `effort` or `mode`. Responds once the agent confirms. |
@@ -95,11 +95,34 @@ There is no prompt queue: `prompt` fails with `busy` while a turn is running.
 | `policy` | [what the session is allowed to do](#policy) |
 | `session` | `{"id", "fingerprint", "need"}`, to [resume an earlier session](#resuming) |
 
-The result has `session`, `agent` (the `name` and `version` it gives, if any), `takes_images`,
-`applied`, `fingerprint` and `settings`.
+The result has `session`, `agent`, `takes_images`, `takes_embeds`, `loses_links`, `applied`, `fingerprint` and
+`settings`. `agent` has the
+`name` and `version` that the agent gives, if any, and `way`, a mark of how this Cadenza passes it what ACP
+has no word for. What was [checked](../../COMPATIBILITY.md#checking-a-new-version) counts for that way only.
 
 If the agent needs signing in, the request arrives *before* the response to `start`. Keep reading
 notifications while you wait.
+
+### Files in a prompt
+
+`files` and `embed` are lists of paths, relative to `cwd`.
+
+| Field | What Cadenza sends |
+|---|---|
+| `files` | a link to each file (`resource_link`), and nothing of its text. A PNG, JPEG, GIF or WebP goes as the image, if the agent `takes_images`. |
+| `embed` | the whole text of each file, with its address (an ACP embedded resource) |
+
+- **This is the same for every agent.** Text leaves only for a file that you name in `embed`. Cadenza does not
+  check whether that file is outside `cwd`, or in `.gitignore` or an ignore file of the agent.
+- **`embed` takes UTF-8 text of up to 64 KiB (65,536 bytes) per file,** and an agent that `takes_embeds`. For
+  anything else the call fails, with `invalid` or `no_embeds`. Nothing is sent, not even as a link.
+- **What an agent does with a link is up to it.** Some give the model only the path. Grok, OpenCode and Qwen read
+  the file at once and add its text to the prompt.
+- **`loses_links` means that the agent is known to leave out some linked files without saying so.** This is Qwen,
+  if the path has a space, a letter outside ASCII, `%`, `#` or `?`, or if the file is outside `cwd` or ignored.
+  Use `embed` for text. For any other file, write its path in `text`, so that the model can open it.
+
+A Cadenza that has no `embed` yet has no `takes_embeds` in the result of `start` either.
 
 ## Policy
 
@@ -118,6 +141,7 @@ no other way, the requirement is reported as `none`.
   "commands": {"allow": ["compact"]},
   "tools": {"allow": {"host": ["read"]}, "ask": {"host": ["write"]}},
   "inherit": {},
+  "turn_off": {"web_search": "required", "subagents": "preferred"},
   "requests": {"permissions": "host", "forms": "refuse", "sign_in": "terminal"},
   "on_disconnect": "end"
 }
@@ -129,9 +153,39 @@ no other way, the requirement is reported as `none`.
 | `model`, `effort`, `mode` | The value, as the agent writes it. With `locked` the user cannot change it; the host still can, with `set`. |
 | `commands` | The only `/` commands of the agent that are let through. |
 | `tools` | The only tools of the session, by server. Those in `allow` run without asking; those in `ask` ask every time. If `ask` is empty, every permission request is refused. |
+| `approve` | Tools of the session's MCP servers that Cadenza [says yes to](#approving-chosen-tools), once each time the agent asks. Everything else stays as it is without it. Not together with `tools`. |
 | `inherit` | What to keep of the user's: `settings`, `project`, `servers`. Without `inherit` everything is kept; with `{}` nothing is. Sign-in is always kept. |
+| `turn_off` | What the agent is not to do with its own tools: `web_search`, `web_fetch` (reading a page), `browser`, `screen`, `subagents`. Each is `required` or `preferred`, and has its own line in the report, such as `turn_off.web_search`. The rest of its tools stay, and so does an MCP server that does the same. |
 | `requests` | Who answers permissions, forms and sign-in: `terminal`, `host` or `refuse`. The default is the terminal, or the host when there is none. [What each choice means](#who-answers) |
 | `on_disconnect` | `end` closes the session when the host goes away. `refuse`, only next to a terminal, lets the user carry on; whatever was for the host is refused. |
+
+### Approving chosen tools
+
+For work without anyone watching, name the tools that may run. The agent keeps its own tools, its settings and the
+project's rules:
+
+```json
+{
+  "approve": {"tools": {"docs": ["read", "search"]}},
+  "requests": {"permissions": "refuse"}
+}
+```
+
+- **Cadenza answers each request with `allow_once`.** It never gives a permanent answer and passes nothing to the
+  agent. The host still sees every `request`, with `"to": "approve"`, and its `request_closed` by `policy`.
+- **Only a tool that is certain to be the one is approved.** The agent has to say its name and its server in a field
+  meant for programs. The same name on another server, one of the agent's own tools, a tool known only by its title,
+  or a request with two different ways to say yes once, goes where `requests.permissions` says.
+- **It ends with the session,** or when the host goes away. A resumed session has only what its own `start` asks for;
+  `approve` is not part of the `fingerprint`.
+- **It answers questions, and asks none.** What the agent runs without asking still runs, and what the user has
+  forbidden in the agent's settings stays forbidden. If the user's settings say to ask for a tool, `approve` answers
+  that question too: agents do not say why they ask.
+- **The agent's own tools are not in it,** because a name such as `Bash` would approve every command. With
+  `"permissions": "host"` you get the name and the input of each, and answer one by one.
+
+Whether an agent asks at all depends on its mode: see [what runs without a
+question](../../COMPATIBILITY.md#what-runs-without-a-question).
 
 ### The report
 
@@ -142,7 +196,7 @@ Each item in `applied` has `requirement`, `need`, `source` and, where there is s
 |---|---|---|
 | `cadenza` | Cadenza enforces it itself | yes |
 | `agent` | the agent confirmed the value, or announces that it supports the requirement | yes |
-| `profile` | it was requested in the agent's own way, on a version it was tested with | yes |
+| `profile` | it was requested in the agent's own way, on a version where its effect was checked | yes |
 | `given` | it was passed on, but nothing shows that it took effect | only if you name it in `release` |
 | `none` | it is not met | no: `start` fails with `unmet` |
 
@@ -151,18 +205,35 @@ Your server can see whether the agent asked for its list of tools; send `release
 0.21.10, for one, opens the session before it connects to the servers, so a prompt sent at once goes
 out without their tools.
 
+If a server is given by address to Antigravity or Vibe, `detail` also says what does not work that way.
+With both, a server such as a browser's has to be given as a command:
+[what was tried](../../EVALUATION.md#mcp-servers).
+
 ### What each agent supports
 
 `commands`, `inherit.servers` and `requests` work with every agent. `model`, `effort` and `mode` work
 where the agent announces the setting. The rest depends on the agent and its version: see the
 [Agent capability matrix](../../COMPATIBILITY.md#agent-capability-matrix), which links to the evidence.
 
-Requirements that ACP has no word for are passed in each agent's own way, tested on the versions in
-that table. On any other version they are `none`, so the start stops. With `"need": "preferred"` they
-are still passed on, without confirmation.
+Cadenza prefers ACP. If the agent announces that it takes the system prompt in the `mode` you ask for,
+the prompt goes that way on any version. What ACP has no word for is passed in the agent's own way. That
+counts as `profile` on the versions in that table, and on those
+[checked on this computer](../../COMPATIBILITY.md#when-an-agent-is-updated). On any other version a
+required item stops the start, and one with `"need": "preferred"` is passed on and reported as `given`.
+If a check on this computer saw it fail with the version that runs, it is `none`, even if that version is in
+the table, and `detail` says what was seen. The option is still passed on when the item is preferred.
 
+- **`turn_off`** works with Claude, Codex, Grok, OpenCode, Qwen and Vibe. Codex and Grok have one switch
+  for `web_search` and `web_fetch`: asked for `web_fetch` alone, they get `none`; asked for both,
+  `web_fetch` is only `given`. Grok loses its tool for running code together with `subagents`. With
+  OpenCode, add `"inherit": {}` if it is required: an agent that the user or the project has defined
+  could otherwise be allowed the tool by name.
 - **`tools` with Claude and Qwen** also needs `inherit` without `settings` and without `project`.
   Otherwise whatever the user or the project has allowed would run too.
+- **`approve`** works with Antigravity, Claude, Grok, Qwen and Vibe, and with Codex once you accept it in `release`:
+  if the user has a server of the same name in Codex's settings, Codex calls that one, and only your server can tell.
+  Kimi, OpenCode and the others do not say for certain whose a tool is, so it is `none`. With Vibe it is also `none`
+  if the server or a tool has `-` in its name.
 - **The mode, with `tools`.** Claude and Qwen are kept in `default` and Vibe in `ask`, the only modes
   in which they ask before every tool that is not allowed. Another `mode` is refused with `invalid`.
 - **Unlisted tools can still be visible to the model:** the other tools of the host's servers with
@@ -183,7 +254,7 @@ are still passed on, without confirmation.
 ### Resuming
 
 A session keeps the instructions it was created with. That is why you pass back the `fingerprint` from
-the first `start`: it covers `system_prompt`, `tools` and `inherit`. If it matches, the `session`
+the first `start`: it covers `system_prompt`, `tools`, `inherit` and `turn_off`. If it matches, the `session`
 requirement is `given`; otherwise it is `none`. Cadenza stores nothing, so the fingerprint is the host's
 word, not proof.
 
@@ -212,7 +283,7 @@ at the requested value.
 | `turn` | `turn`, `state` (`began` or `ended`); `by` (`host` or `person`) and `text` when it begins; `ending` and `why` when it ends |
 | `message` | `by` (`agent`, `thought` or `person`), `text` in chunks, and `id` if the agent sends one |
 | `notice` | `level` (`info`, `warning`, `error`) and `text`: something for people that is not part of the answer |
-| `tool` | `id`, `title`, `status` (`running`, `completed`, `failed`), `only_reads`, `input`, `content`, `places`. A later one with the same `id` carries only what changed. |
+| `tool` | `id`, [`name`, `origin`, `server`, `subagent`](#whose-a-tool-is), `title`, `status` (`running`, `completed`, `failed`), `only_reads`, `input`, `content`, `places`. A later one with the same `id` carries only what changed. |
 | `plan` | `steps`, each with `text` and `status` (`pending`, `running`, `completed`) |
 | `commands` | `commands`, each with `name`, `about` and `takes` |
 | `usage` | `used` and `size` of the context, in tokens, and `cost` (`amount`, `currency`) |
@@ -231,6 +302,23 @@ at the requested value.
 - A field with nothing in it is left out.
 - `person` on the wire is the user at the terminal.
 
+### Whose a tool is
+
+These fields are in `tool` notifications and in the `tool` of a permission request. Only what the agent says in a field
+meant for programs goes in them. Cadenza never guesses from the title.
+
+| Field | Content |
+|---|---|
+| `name` | the tool's name, without the server's. Left out if the agent does not give it. |
+| `origin` | `server`: of an MCP server. `other_server`: of one that the agent has from elsewhere, such as the user's settings; only Claude says so. `agent`: the agent's own. `unknown`: the agent does not say. |
+| `server` | the name of that server, with `origin` `server` |
+| `subagent` | the subagent that calls it, where the agent only marks the call (Grok's requests, OpenCode). Claude and Codex give a subagent a `session` of its own, and it is that. Antigravity, Kimi and Vibe do not say. |
+
+- **The reason** for a request, where the agent gives one, is in the `content` of its `tool`.
+- **A tool ran without a question** if its `id` never came in a `request`.
+- **A server's name does not prove which server it is** if the user has another of the same name in the agent's
+  settings. This was seen with Codex. A name that nobody else would use avoids it.
+
 ### Agent requests
 
 | `kind` | Content | Answer with |
@@ -241,7 +329,7 @@ at the requested value.
 
 - **The host gets only one-time answers:** `allow_once` and `reject_once`. Some agents write permanent
   ones (`allow_always`, `reject_always`) into the project's settings, so only the user can give them, in
-  the terminal. To allow something every time, answer every request.
+  the terminal. To allow something every time, answer every request, or [name the tool](#approving-chosen-tools).
 - **When Cadenza refuses**, by policy or because the host is gone, it chooses `reject_once`. If the agent
   does not offer that, it cancels the request.
 - **An `answer` with none of the three means no.** The permission is cancelled, the form is declined,
@@ -257,6 +345,7 @@ answer closes a request.
 | `host` | `request`, then `request_closed` by `host` | its answer counts |
 | `terminal` | `request`, then `request_closed` by `person` | `not_yours` |
 | `refuse` | `request`, and at once `request_closed` by `policy` | `closed` |
+| `approve` | the same, for a [tool to approve](#approving-chosen-tools) | `closed` |
 
 The agent can also take a request back, which closes it by `agent`. Two kinds of request are settled
 earlier, because the agent is told at the start what it may ask for:
@@ -285,11 +374,14 @@ earlier, because the agent is told at the start what it may ask for:
 | `held` | `release` has not been sent, or drift has stopped the work |
 | `busy` | a turn is running |
 | `sign_in`, `gone`, `no_session` | sign-in is missing, the agent has stopped, there is no session |
-| `no_images`, `command` | the agent takes no images, or the policy does not allow the command |
+| `no_images`, `no_embeds` | the agent takes no images, or only links to files |
+| `command` | the policy does not allow the command |
 | `closed`, `not_yours` | the request is already closed, or it is the user's to answer |
 
 ## What is not guaranteed
 
+- **That a turn goes on after a refusal.** Grok and OpenCode end it, as `cancelled`. Antigravity,
+  Claude, Codex, Kimi, Qwen and Vibe go on.
 - **That the model obeys.** The report says what the agent was given, not what the model will do.
 - **The agent's side requests.** Antigravity, Claude, Codex, Grok, Qwen and Vibe send requests of their
   own without the host's prompt, usually to title the session. Codex also asks a model this way whether

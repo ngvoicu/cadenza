@@ -128,8 +128,8 @@ pub fn agents(file: Option<&Path>) -> Result<BTreeMap<String, AgentProfile>, Str
     Ok(known.into_iter().chain(listed).map(|agent| (agent.name.clone(), agent)).collect())
 }
 
-/// An agent that was tried on this computer, and the parts of a policy that it was found to keep to
-/// when told of them in its own way.
+/// An agent that was tried on this computer, and what came of each part of a policy that it was told of
+/// in its own way. Of a part that is not in it nothing is known.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Checked {
     /// Which agent it is for, by the name it is known here.
@@ -140,12 +140,22 @@ pub struct Checked {
     pub version: String,
     /// The way it was told, which is another once this program tells it otherwise.
     pub way: String,
+    /// The parts that it kept to.
     pub met: Vec<String>,
+    /// Those that it was seen not to keep to, each with what was seen.
+    #[serde(default)]
+    pub failed: BTreeMap<String, String>,
 }
 
 impl Checked {
-    pub fn is_of(&self, build: &Build, part: Part) -> bool {
-        self.name == build.name && self.version == build.version && self.met.iter().any(|met| met == part.name())
+    /// Whether the agent that is `build` kept to `part`, or what was seen instead. None where that is
+    /// not known.
+    pub fn outcome(&self, build: &Build, part: Part) -> Option<Result<(), &str>> {
+        if self.name != build.name || self.version != build.version {
+            return None;
+        }
+        let failed = self.failed.get(part.name()).map(|why| Err(&**why));
+        failed.or_else(|| self.met.iter().any(|met| met == part.name()).then_some(Ok(())))
     }
 }
 

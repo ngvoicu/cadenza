@@ -97,6 +97,8 @@ pub enum Reason {
     /// The agent cannot go on with a session of before.
     NoResume,
     NoImages,
+    /// It takes links to files, and not what is in them.
+    NoEmbeds,
     /// The program that drives the session has not let anything be asked yet.
     Held,
     /// It is for the program that drives the session to do.
@@ -151,7 +153,7 @@ pub enum News {
 
 struct Prompt {
     wait: Wait,
-    /// Whose it is to answer. One to refuse is never kept.
+    /// Whose it is to answer. One that is nobody's is never kept.
     to: To,
     panel: Panel,
 }
@@ -577,13 +579,17 @@ impl Engine {
                 return Err(self.refuse(Reason::Command));
             }
         }
-        let image = attached.iter().find_map(|attached| match attached {
-            Attachment::Image { name, .. } => Some(name),
-            Attachment::File(_) => None,
-        });
-        if let Some(name) = image.filter(|_| !self.can.see) {
-            let said = format!("Not sent: {} takes no images. Erase {name} to send the rest.", self.name);
-            return Err(Refusal { reason: Reason::NoImages, said });
+        for attached in &attached {
+            let (reason, said) = match attached {
+                Attachment::Image { name, .. } if !self.can.see => {
+                    (Reason::NoImages, format!("takes no images. Erase {name} to send the rest."))
+                }
+                Attachment::Text { path, .. } if !self.can.embed => {
+                    (Reason::NoEmbeds, format!("takes only links to files, and not what is in {}.", path.display()))
+                }
+                _ => continue,
+            };
+            return Err(Refusal { reason, said: format!("Not sent: {} {said}", self.name) });
         }
         self.send(Command::Prompt(session, text.to_owned(), attached));
         self.transcript.person(text, (by == By::Host).then_some("host"));
@@ -782,6 +788,7 @@ impl Engine {
             Reason::NoSession => "No session is open: /new starts one.".to_owned(),
             Reason::NoResume => format!("{name} cannot go on with earlier sessions."),
             Reason::NoImages => format!("{name} takes no images."),
+            Reason::NoEmbeds => format!("{name} takes only links to files."),
             Reason::Held => "Nothing can be asked yet: this session was started by another program.".to_owned(),
             Reason::Driven => {
                 "This session was started by another program, and no other can be opened here.".to_owned()
@@ -816,11 +823,13 @@ impl Engine {
         }
         let prompt = match what {
             Asked::Permission { session, call, change, mut options, answer } => {
-                let line = self.transcript.ask(&session, &self.session, &call, change);
+                let line = self.transcript.ask(&session, &self.session, &call, *change);
                 let call = self.transcript.place_of(&session, &call);
                 let wait = Wait { id: Some(id), session: Some(session), kind: Kind::Permission, line };
-                let to = match call.and_then(|at| self.transcript.call(at)) {
-                    Some(call) if self.drive.as_ref().is_some_and(|drive| drive.refuses(call)) => To::Refuse,
+                let known = self.drive.as_ref().zip(call.and_then(|at| self.transcript.call(at)));
+                let to = match known {
+                    Some((drive, call)) if drive.refuses(call) => To::Refuse,
+                    Some((drive, call)) if drive.approves(call, &options) => To::Approve,
                     _ => self.whose(Kind::Permission),
                 };
                 if let Some(drive) = &self.drive {
@@ -848,10 +857,13 @@ impl Engine {
 
     fn wait_for(&mut self, prompt: Prompt) {
         self.happened_to(&prompt);
-        let is_refused = prompt.to == To::Refuse;
+        let to = prompt.to;
         self.prompts.push_back(prompt);
-        if is_refused {
-            self.say_no(self.prompts.len() - 1, By::Policy);
+        let at = self.prompts.len() - 1;
+        match to {
+            To::Refuse => self.say_no(at, By::Policy),
+            To::Approve => self.say_yes(at),
+            To::Terminal | To::Host => {}
         }
     }
 
@@ -862,7 +874,7 @@ impl Engine {
         let Some(drive) = &mut self.drive else { return };
         let what = match panel {
             Panel::Permission { call, options, .. } => Requested::Permission {
-                call: call.and_then(|at| transcript.call(at)).cloned(),
+                call: call.and_then(|at| transcript.call(at)).cloned().map(Box::new),
                 options: options.clone(),
             },
             Panel::Question { message, form, .. } => Requested::Form { message: message.clone(), form: form.clone() },
@@ -886,6 +898,15 @@ impl Engine {
             Some(Panel::Question { answer, .. }) => answer.give(None),
             Some(Panel::SignIn { why, .. }) if !self.session.is_open() => self.not_opened(why),
             Some(Panel::SignIn { .. } | Panel::Mode { .. }) | None => {}
+        }
+    }
+
+    /// Lets the tool that the one at `at` is about run this once.
+    fn say_yes(&mut self, at: usize) {
+        if let Some(Panel::Permission { options, answer, .. }) = self.take(at, By::Policy)
+            && let Some(yes) = options.iter().find(|option| option.effect == Effect::AllowOnce)
+        {
+            answer.give(yes.id.clone());
         }
     }
 
@@ -1092,8 +1113,17 @@ mod tests {
         }
     }
 
-    pub const ALL: Can =
-        Can { load: true, list: true, close: true, reach: true, see: true, be_told: true, be_told_anew: true };
+    pub const ALL: Can = Can {
+        load: true,
+        list: true,
+        close: true,
+        reach: true,
+        see: true,
+        embed: true,
+        loses_links: false,
+        be_told: true,
+        be_told_anew: true,
+    };
 
     /// With the session "s" open.
     fn opened() -> (Engine, Told) {
@@ -1225,10 +1255,11 @@ mod tests {
     }
 
     #[test]
-    fn an_image_goes_only_to_an_agent_that_takes_them() {
+    fn an_image_or_a_text_goes_only_to_an_agent_that_takes_them() {
+        let text = || Attachment::Text { path: "/b.txt".into(), text: "b".to_owned() };
         let attached = || {
             let image = Attachment::Image { name: "[image 1]".to_owned(), media_type: "image/png", data: vec![1] };
-            vec![Attachment::File("/a.txt".into()), image]
+            vec![Attachment::File("/a.txt".into()), text(), image]
         };
         let (mut engine, told) = opened();
         engine.say(By::Person, "Look", attached()).unwrap();
@@ -1237,6 +1268,10 @@ mod tests {
         engine.can.see = false;
         let why = why(engine.say(By::Person, "Look", attached()));
         assert_eq!(why, "Not sent: fake takes no images. Erase [image 1] to send the rest.");
+        engine.can.embed = false;
+        let refusal = engine.say(By::Host, "Look", vec![text()]).unwrap_err();
+        let said = "Not sent: fake takes only links to files, and not what is in /b.txt.";
+        assert_eq!((refusal.reason, &*refusal.said), (Reason::NoEmbeds, said));
         assert_eq!(told.take(), []);
         engine.say(By::Person, "Look", vec![Attachment::File("/a.txt".into())]).unwrap();
     }
@@ -1257,7 +1292,7 @@ mod tests {
         let what = Asked::Permission {
             session: session.into(),
             call: "t".into(),
-            change: ToolChange { title: Some("rm a".to_owned()), ..ToolChange::default() },
+            change: Box::new(ToolChange { title: Some("rm a".to_owned()), ..ToolChange::default() }),
             options: options
                 .map(|(id, name, effect)| Permission { id: id.into(), name: name.to_owned(), effect })
                 .into(),

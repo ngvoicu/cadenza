@@ -103,6 +103,10 @@ pub struct Can {
     pub reach: bool,
     /// Take images in what the person says.
     pub see: bool,
+    /// Take the text of a file there, and not only a link to it.
+    pub embed: bool,
+    /// It is known to leave out some of the files it is linked to, and does not say so.
+    pub loses_links: bool,
     /// Take instructions from the client besides its own.
     pub be_told: bool,
     /// Take them in place of its own.
@@ -121,6 +125,8 @@ pub struct Build {
 pub enum Attachment {
     /// A file, for the agent to read where it is.
     File(PathBuf),
+    /// All that is in the file at `path`.
+    Text { path: PathBuf, text: String },
     /// An image, and what the person calls it.
     Image { name: String, media_type: &'static str, data: Vec<u8> },
 }
@@ -277,7 +283,7 @@ pub enum Asked {
         session: SessionId,
         call: CallId,
         /// What the question says of the call: it may be nothing.
-        change: ToolChange,
+        change: Box<ToolChange>,
         options: Vec<Permission>,
         answer: Answer<PermissionId>,
     },

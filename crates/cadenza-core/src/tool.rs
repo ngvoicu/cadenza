@@ -2,15 +2,17 @@
 
 use std::path::PathBuf;
 
-use crate::agent::ids;
+use crate::agent::{SessionId, ids};
 
 ids!(CallId);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolCall {
     pub id: CallId,
-    /// The agent's own name for the tool, if it says it.
-    pub name: Option<String>,
+    /// Which tool it is, if the agent says it.
+    pub tool: Option<Tool>,
+    /// The subagent that calls it, where the agent only marks it with that.
+    pub subagent: Option<SessionId>,
     pub title: String,
     pub status: ToolStatus,
     /// All it does is read, which is for the agent.
@@ -19,6 +21,25 @@ pub struct ToolCall {
     /// The files it touches.
     pub places: Vec<PathBuf>,
     pub input: Option<ToolInput>,
+}
+
+/// A tool as the agent names it for programs. The title of a call is for people, and names none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tool {
+    pub name: String,
+    pub origin: Origin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    /// The agent's own.
+    Own,
+    /// Of the server of this name.
+    Server(String),
+    /// Of a server that the agent has from elsewhere than the session, such as the person's settings.
+    OtherServer(String),
+    /// The agent does not say.
+    Unsaid,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +71,8 @@ pub struct ToolInput {
 /// What is said anew of a tool call. The rest of it stays as it was.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ToolChange {
-    pub name: Option<String>,
+    pub tool: Option<Tool>,
+    pub subagent: Option<SessionId>,
     pub title: Option<String>,
     pub status: Option<ToolStatus>,
     pub is_read: Option<bool>,
@@ -64,7 +86,8 @@ impl ToolCall {
     pub fn unknown(id: CallId) -> Self {
         Self {
             id,
-            name: None,
+            tool: None,
+            subagent: None,
             title: "tool call".to_owned(),
             status: ToolStatus::UnderWay,
             is_read: false,
@@ -75,14 +98,26 @@ impl ToolCall {
     }
 
     pub fn update(&mut self, change: ToolChange) {
-        let ToolChange { name, title, status, is_read, content, places, input } = change;
-        self.name = name.or(self.name.take());
+        let ToolChange { tool, subagent, title, status, is_read, content, places, input } = change;
+        let is_said_again = |tool: &Tool| {
+            tool.origin == Origin::Unsaid && self.tool.as_ref().is_some_and(|known| known.name == tool.name)
+        };
+        self.tool = tool.filter(|tool| !is_said_again(tool)).or(self.tool.take());
+        self.subagent = subagent.or(self.subagent.take());
         replace(&mut self.title, title);
         replace(&mut self.status, status);
         replace(&mut self.is_read, is_read);
         replace(&mut self.content, content);
         replace(&mut self.places, places);
         self.input = input.or(self.input.take());
+    }
+
+    /// The session's server that its tool is of, and what that calls it, where the agent says both.
+    pub fn of_server(&self) -> Option<(&str, &str)> {
+        match self.tool.as_ref()? {
+            Tool { name, origin: Origin::Server(server) } => Some((server, name)),
+            _ => None,
+        }
     }
 
     /// The command it runs, if it does.

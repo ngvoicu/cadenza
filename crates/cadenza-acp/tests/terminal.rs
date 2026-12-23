@@ -147,7 +147,7 @@ const SEES: &str = r#"{"promptCapabilities": {"image": true}}"#;
 #[test]
 fn files_and_images_go_along_as_the_protocol_has_them() {
     let (folder, wire) = (folder("along"), Wire::of("along"));
-    let mut terminal = wire.start_in(&folder, &[], SEES);
+    let mut terminal = wire.start_in(&folder, "fake-agent", SEES);
     terminal.wait_root("idle");
     terminal.press("mail ana@example.com @prob");
     terminal.wait_screen("→ notă de probă.txt  două foi/");
@@ -177,9 +177,44 @@ fn files_and_images_go_along_as_the_protocol_has_them() {
 }
 
 #[test]
+fn a_text_that_would_be_lost_as_a_link_is_seen_to_go_whole_before_it_is_sent() {
+    let (folder, wire) = (folder("whole"), Wire::of("whole"));
+    let path = folder.join("două foi/notă de probă.txt");
+    std::fs::write(folder.join("lung.txt"), "a".repeat(64 * 1024 + 1)).unwrap();
+    let takes = r#"{"promptCapabilities": {"embeddedContext": true}}"#;
+    let mut terminal = wire.start_in(&folder, "qwen-code", takes);
+    terminal.wait_root("idle");
+    terminal.press("see @prob");
+    terminal.wait_screen("→ notă de probă.txt");
+    terminal.press(&format!("{ENTER}and @lung"));
+    terminal.wait_screen("→ lung.txt");
+    terminal.press(ENTER);
+    terminal.wait_screen("goes along: @două foi/notă de probă.txt (its whole text), @lung.txt (link, may be dropped)");
+    assert!(wire.prompts().is_empty());
+
+    // What was said to go whole is not sent in another way.
+    std::fs::write(&path, b"a\xff").unwrap();
+    terminal.press(ENTER);
+    terminal.wait_screen("Not sent: @două foi/notă de probă.txt cannot be read: it is not text in UTF-8");
+    assert!(wire.prompts().is_empty());
+    std::fs::write(&path, "Bună\n").unwrap();
+    terminal.press(ENTER);
+    terminal.wait_root("done You said: see @două foi/notă de probă.txt and @lung.txt");
+    let uri = |path: &str| format!("file://{}/{path}", folder.to_str().unwrap());
+    let sent = json!([
+        {"type": "text", "text": "see @două foi/notă de probă.txt and @lung.txt"},
+        {"type": "resource",
+            "resource": {"uri": uri("dou%C4%83%20foi/not%C4%83%20de%20prob%C4%83.txt"), "text": "Bună\n"}},
+        {"type": "resource_link", "name": "lung.txt", "uri": uri("lung.txt")},
+    ]);
+    assert_eq!(wire.prompts(), [sent]);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
 fn nothing_is_sent_when_something_cannot_go_along() {
     let (folder, wire) = (folder("not-along"), Wire::of("not-along"));
-    let mut terminal = wire.start_in(&folder, &[], "{}");
+    let mut terminal = wire.start_in(&folder, "fake-agent", "{}");
     terminal.wait_root("idle");
     terminal.press("see @semn");
     terminal.wait_screen("→ semn verde.png");
@@ -200,7 +235,7 @@ fn nothing_is_sent_when_something_cannot_go_along() {
 #[test]
 fn a_prompt_takes_no_key_from_a_file_being_chosen() {
     let (folder, wire) = (folder("chosen"), Wire::of("chosen"));
-    let mut terminal = wire.start_in(&folder, &[], SEES);
+    let mut terminal = wire.start_in(&folder, "fake-agent", SEES);
     terminal.wait_root("idle");
     terminal.press(&format!("permit late{ENTER}@"));
     terminal.wait_screen("→ semn verde.png");
@@ -331,6 +366,7 @@ fn what_is_missing_for_an_agent_is_told_before_it_starts() {
     let client = |agent: &str| {
         let client = std::process::Command::new(env!("CARGO_BIN_EXE_cadenza-acp"))
             .args([agent])
+            .env_clear()
             .env("PATH", "/nowhere")
             .env("XDG_CONFIG_HOME", "/nowhere")
             .output()

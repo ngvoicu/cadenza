@@ -17,6 +17,7 @@ pub struct Policy {
     pub mode: Option<Fixed>,
     pub commands: Option<Commands>,
     pub tools: Option<Tools>,
+    pub approve: Option<Approve>,
     pub inherit: Option<Inherit>,
     /// What the agent can do by itself that it is to go without. A server that does the same stays.
     pub turn_off: BTreeMap<Function, Need>,
@@ -80,6 +81,17 @@ pub struct Tools {
     pub need: Need,
 }
 
+/// Tools that are let run whenever the agent asks for one of them, once each time. All the others are asked
+/// for as they are without this.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Approve {
+    /// Those of the servers the agent is given, by server.
+    pub tools: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub need: Need,
+}
+
 /// Something that an agent may be able to do with tools of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -126,6 +138,9 @@ pub enum To {
     Host,
     /// Nobody: the answer is no.
     Refuse,
+    /// Nobody: the answer is yes, as the tool is one to approve. No policy sends all that is asked here.
+    #[serde(skip)]
+    Approve,
 }
 
 /// What happens once the program that drives the session is gone.
@@ -143,6 +158,8 @@ pub enum OnDisconnect {
 pub enum Part {
     SystemPrompt,
     Tools,
+    /// That the agent says which tool it asks for, so that the ones to approve can be told.
+    Approve,
     /// That the agent goes without this.
     Off(Function),
     Commands,
@@ -160,9 +177,10 @@ pub enum Part {
     Mode,
 }
 
-const PARTS: [(Part, &str); 16] = [
+const PARTS: [(Part, &str); 17] = [
     (Part::SystemPrompt, "system_prompt"),
     (Part::Tools, "tools"),
+    (Part::Approve, "approve"),
     (Part::Off(Function::WebSearch), "turn_off.web_search"),
     (Part::Off(Function::WebFetch), "turn_off.web_fetch"),
     (Part::Off(Function::Browser), "turn_off.browser"),
@@ -255,10 +273,12 @@ impl Policy {
         if !has_terminal && self.on_disconnect == OnDisconnect::Refuse {
             return Err("on_disconnect: without a terminal nobody would be left to go on".to_owned());
         }
-        let Some(tools) = &self.tools else { return Ok(()) };
-        let is_plain = |name: &str| {
-            !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+        let Some(tools) = &self.tools else {
+            return self.approve.as_ref().map_or(Ok(()), |approve| approve.check(servers));
         };
+        if self.approve.is_some() {
+            return Err("approve: with \"tools\", those that run without a question are in its \"allow\"".to_owned());
+        }
         if let Some(name) = servers.iter().find(|name| !is_plain(name)) {
             return Err(format!("servers: \"{name}\" may have only letters, digits, _ and - in it, with \"tools\""));
         }
@@ -297,6 +317,32 @@ impl Policy {
         shaping.extend((!self.turn_off.is_empty()).then(|| serde_json::json!(self.turn_off)));
         fingerprint(&serde_json::json!(shaping).to_string())
     }
+}
+
+impl Approve {
+    /// Agents write a server and its tool in one, with `__` between them. Where that could be read in two
+    /// ways, nothing would tell what is asked for.
+    fn check(&self, servers: &[&str]) -> Result<(), String> {
+        for (server, names) in &self.tools {
+            if !servers.contains(&&**server) {
+                return Err(format!("approve: there is no server \"{server}\""));
+            }
+            if !is_plain(server) || server.contains("__") || server.ends_with('_') {
+                return Err(format!("approve: \"{server}\" may have only letters, digits, - and single _ in it"));
+            }
+            if let Some(other) = servers.iter().find(|other| other.starts_with(&format!("{server}__"))) {
+                return Err(format!("approve: the tools of \"{server}\" cannot be told from those of \"{other}\""));
+            }
+            if let Some(name) = names.iter().find(|name| !is_plain(name)) {
+                return Err(format!("approve: \"{name}\" may have only letters, digits, _ and - in it"));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_plain(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
 }
 
 /// The same for the same text in every build. It guards against a mistake alone.
@@ -363,6 +409,26 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_to_approve_is_one_that_no_other_is_taken_for() {
+        let check = |written: &str, servers: &[&str]| {
+            let policy = policy(&format!(r#"{{"approve": {{"tools": {written}}}}}"#)).unwrap();
+            policy.check(servers, false).err().unwrap_or_default()
+        };
+        let read = r#"{"docs": ["read"]}"#;
+        // What the person calls a server of theirs is no reason not to begin.
+        assert_eq!(check(read, &["docs", "my server", "docs_two"]), "");
+        assert_eq!(check(read, &["other"]), "approve: there is no server \"docs\"");
+        assert!(check(read, &["docs", "docs__two"]).contains("cannot be told from"));
+        for name in ["a__b", "a_", "a b"] {
+            assert!(check(&format!(r#"{{"{name}": ["read"]}}"#), &[name]).contains("only letters"), "{name}");
+        }
+        assert!(check(r#"{"docs": ["*"]}"#, &["docs"]).contains("only letters"));
+        let both = policy(r#"{"tools": {}, "approve": {"tools": {}}}"#).unwrap().check(&[], false);
+        assert!(both.unwrap_err().starts_with("approve: with \"tools\""));
+        assert!(policy(r#"{"requests": {"permissions": "approve"}}"#).is_err(), "all of them at once");
+    }
+
+    #[test]
     fn a_fingerprint_is_of_what_shapes_a_session() {
         let of = |written: &str| policy(written).unwrap().fingerprint("a");
         let first = of(r#"{"system_prompt": {"mode": "append", "text": "a"}}"#);
@@ -370,6 +436,7 @@ mod tests {
         assert_ne!(first, of(r#"{"system_prompt": {"mode": "append", "text": "b"}}"#));
         assert_ne!(first, of(r#"{"system_prompt": {"mode": "append", "text": "a"}, "inherit": {}}"#));
         assert_eq!(of("{}"), "03372386ff6e1759", "the same in every build");
+        assert_eq!(of("{}"), of(r#"{"approve": {"tools": {"docs": ["read"]}}}"#), "it is of the process alone");
         let without = |need: &str| of(&format!(r#"{{"turn_off": {{"web_search": "{need}"}}}}"#));
         assert_ne!(of("{}"), without("required"));
     }
