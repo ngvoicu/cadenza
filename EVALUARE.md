@@ -454,8 +454,7 @@ rulat nici ea, iar numele cu cratimă au dat aceleași rezultate.
 - **Kimi** ignoră fișierul de agent când pornește prin ACP. **Muse** nu a putut fi legat la
   furnizorul simulat, iar **Devin** este un serviciu închis. La ei nu am găsit o cale.
 
-**Neverificate:** o politică pe un cont real, inclusiv promptul lui Grok, un server al gazdei
-prin adresă, formularele unui agent real prin canal, Linux.
+**Neverificate:** promptul lui Grok pe un cont real, un server al gazdei prin adresă, formularele unui agent real prin canal, Linux.
 
 ### Modul la reluare, 23 decembrie
 
@@ -478,6 +477,59 @@ sesiune lăsată în `agent`, modul numit „Auto review”. „Workspace access
 |---|---|
 | `--resume ID --mode agent`, comanda scrisă la ieșire | modul pus la loc înaintea primei cereri, care a dus la model `workspace-write` |
 | `--resume ID` | panou cu modul de acum, `Full access`. Un prompt trimis atunci nu a plecat: nicio cerere către model. După alegerea altui mod a plecat cu `workspace-write`. |
+
+### Politica pe conturi reale, 23 decembrie
+
+Câte o singură tură pe contul Claude și pe contul Codex, prin `cadenza-acp --headless`, într-un
+folder de probă cu un `CLAUDE.md` și un `AGENTS.md` proprii. Fiecare agent a primit cea mai strictă
+politică pe care o poate îndeplini. Promptul gazdei dădea un cuvânt, regulile proiectului altul, iar
+unealta gazdei, `draw`, o valoare la întâmplare. Modelul trebuia să le spună pe toate trei.
+
+| | Claude, adaptor 0.119.2, Haiku 5.5 | Codex, adaptor 2.17.0, GPT-6.3 Astra, efort `low` |
+|---|---|---|
+| Politica | prompt înlocuit, `draw` cu întrebare, nimic moștenit, model blocat | prompt înlocuit, `read-only`, model și efort blocate, fără comenzi `/` |
+| Prompt înainte de `release` | `held` | `held` |
+| Permisiunea pentru `draw` | la gazdă, cu `allow_once` și `reject_once` | la fel |
+| Apeluri | unul, cu valoarea din răspuns | la fel |
+| Cuvântul din promptul gazdei | da | da |
+| Cuvântul din regulile proiectului | nu, cum s-a cerut | da: Codex nu le poate lăsa deoparte |
+| Fișierele de configurație, înainte și după | la fel | la fel |
+
+Au rulat versiunile care vin cu adaptoarele, Claude Code 2.1.355 și Codex 0.179.0, nu cele
+instalate de om: așa sunt încercate profilurile.
+
+**Imposibile, cu pornirea oprită înaintea oricărui prompt:** la Codex `tools`, `inherit` fără
+`settings` și `inherit` fără `project`. La Claude păstrarea proiectului fără setările omului
+și alt mod împreună cu `tools`.
+
+**Ce a găsit proba.** Contul Claude a adus și conectorii din claude.ai, cu instrucțiunile și
+uneltele lor, deși gazda ceruse să nu se moștenească nimic. Modelul nu a apelat niciuna.
+Acum profilul îi oprește prin `ENABLE_CLAUDEAI_MCP_SERVERS=false`,
+numai pentru procesul lansat. Am verificat pe același cont, fără cerere către model: sesiunea
+s-a legat numai de serverul gazdei. Cu furnizor simulat conectorii nu apar.
+
+**Neverificate pe cont:** refuzul, oprirea și reluarea sub politică, o tură după oprirea
+conectorilor și ce aduce contul la ceilalți agenți.
+
+### O sesiune trecută la altă politică, 23 decembrie
+
+Cu furnizor simulat, prin `cadenza-acp --headless`. Fiecare sesiune a avut o tură sub o politică,
+apoi a fost reluată sub alta: de la niciuna la una strictă, de la una strictă la alta, de la una
+strictă la niciuna. Dacă gazda dă amprenta și nu cere altceva, pornirea se oprește cu
+`session: none`. Cu `"need": "preferred"`:
+
+| Agent | Promptul la model, după trecerea la alt prompt | După trecerea la nicio politică |
+|---|---|---|
+| OpenCode 2.6.7 · Antigravity 1.6.3 · Qwen 0.21.10 și 0.31.0 · Vibe 3.2.7 | cel nou | al agentului |
+| Codex, adaptor 2.17.0, cu `override` · Grok 2.0.25 | cel nou | rămâne cel vechi al gazdei |
+| Claude, adaptor 0.119.2, în ambele moduri · Codex cu `append` | rămâne cel vechi | rămâne cel vechi |
+
+- Raportul spunea că promptul nou este aplicat și pe ultimul rând. Acum spune `none`.
+- Uneltele au fost cele din politica nouă la Claude, OpenCode și Qwen, iar la Vibe numai când și
+  prima politică era strictă. Altfel raportul lui Vibe spune `none`.
+- De la nicio politică la una strictă, regulile omului și ale proiectului au rămas în istoric la
+  Claude și OpenCode. Kimi nu are ce schimba: nu poate primi un prompt sau o listă de unelte. Devin și Muse nu
+  au fost încercați.
 
 ### Terminalul care readuce sesiunea, 23 decembrie
 

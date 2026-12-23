@@ -216,6 +216,22 @@ impl Drive {
         })
     }
 
+    /// How far the session to go on with is known to have been made under this policy. None when it is
+    /// a new one, or when there is nothing in it that this policy or the one before could leave.
+    fn made_alike(&self) -> Option<(Need, Source, &'static str)> {
+        let MadeWith { fingerprint, need } = self.wants.made_with.as_ref()?;
+        let shapes = self.wants.policy.shapes_a_session();
+        let (source, why) = match fingerprint {
+            Some(fingerprint) if *fingerprint != self.fingerprint => {
+                (Source::None, "it was made under another policy, and may still have in it what this leaves out")
+            }
+            _ if !shapes => return None,
+            Some(_) => (Source::Given, "as its fingerprint has it"),
+            None => (Source::None, "without a fingerprint nothing tells the policy it was made under"),
+        };
+        Some((*need, source, why))
+    }
+
     fn unmet(&self) -> Vec<Applied> {
         self.applied.iter().filter(|applied| applied.is_unmet()).cloned().collect()
     }
@@ -250,6 +266,11 @@ impl Engine {
         let Some(drive) = &mut self.drive else { return true };
         drive.build = build;
         let policy = drive.wants.policy.clone();
+        let made_alike = drive.made_alike();
+        let is_of_another = made_alike.is_some_and(|(_, source, _)| source == Source::None);
+        if let Some((need, source, why)) = made_alike {
+            drive.came_to(Part::Session, need, source, why);
+        }
 
         if let Some(prompt) = &policy.system_prompt {
             let is_taken = match prompt.mode {
@@ -258,6 +279,9 @@ impl Engine {
             };
             let mode = if prompt.mode == PromptMode::Append { "beside its own" } else { "in place of its own" };
             let (source, why) = drive.by_native(Part::SystemPrompt).unwrap_or_else(|| match is_taken {
+                true if is_of_another => {
+                    (Source::None, format!("{name} goes on with the one that the session was made with"))
+                }
                 true => (Source::Agent, drive.wants.native.aside.to_owned()),
                 false => (Source::None, format!("{name} takes no system prompt {mode}")),
             });
@@ -303,19 +327,6 @@ impl Engine {
                 None => (Source::Given, "agents do not say when a server did not start".to_owned()),
             };
             drive.came_to(Part::Servers, Need::Required, source, why);
-        }
-        if let Some(MadeWith { fingerprint, need }) = &drive.wants.made_with
-            && drive.wants.policy.shapes_a_session()
-        {
-            let need = *need;
-            let (source, why) = match fingerprint {
-                Some(fingerprint) if *fingerprint == drive.fingerprint => (Source::Given, "as its fingerprint has it"),
-                Some(_) => {
-                    (Source::None, "it was made under another policy, and may still have in it what this leaves out")
-                }
-                None => (Source::None, "without a fingerprint nothing tells the policy it was made under"),
-            };
-            drive.came_to(Part::Session, need, source, why);
         }
         self.meets_all()
     }
@@ -990,11 +1001,29 @@ mod tests {
                 None => assert!(not_begun(&mut engine).starts_with("session: ")),
             }
         }
-        // Where nothing shapes the session it is as any other.
-        let made_with = Some(MadeWith { fingerprint: None, need: Need::Required });
-        let (mut engine, _) = engine(Wants { made_with, ..wants(json!({})) }, Vec::new());
-        engine.hear(connected(ALL));
-        assert_eq!(sources(&engine), []);
+        // Where nothing shapes the session it is as any other, unless what it was made under did.
+        let plain = Drive::new(wants(json!({}))).fingerprint().to_owned();
+        for (fingerprint, expected) in [(None, true), (Some(plain), true), (Some(print), false)] {
+            let made_with = Some(MadeWith { fingerprint, need: Need::Required });
+            let (mut engine, _) = engine(Wants { made_with, ..wants(json!({})) }, Vec::new());
+            engine.hear(connected(ALL));
+            match expected {
+                true => assert_eq!(sources(&engine), []),
+                false => assert!(not_begun(&mut engine).starts_with("session: ")),
+            }
+        }
+    }
+
+    #[test]
+    fn a_session_goes_on_with_the_prompt_it_was_made_with() {
+        let policy = json!({"system_prompt": {"mode": "append", "text": "a", "need": "preferred"}});
+        let print = Drive::new(wants(policy.clone())).fingerprint().to_owned();
+        for (fingerprint, source) in [(print, Source::Agent), ("other".to_owned(), Source::None)] {
+            let made_with = Some(MadeWith { fingerprint: Some(fingerprint), need: Need::Preferred });
+            let (mut engine, _) = engine(Wants { made_with, ..wants(policy.clone()) }, Vec::new());
+            engine.hear(connected(ALL));
+            assert!(sources(&engine).contains(&(Part::SystemPrompt, source)));
+        }
     }
 
     #[test]

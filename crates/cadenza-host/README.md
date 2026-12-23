@@ -155,7 +155,8 @@ se oprește. Cu `"need": "preferred"` profilul se aplică, dar fără confirmare
   ele, din uneltele lui proprii rămân numai cele pentru fișiere, comenzi și obiective.
 - **Claude** nu poate lăsa deoparte `settings` dacă păstrezi `project`. El caută regulile și în
   folderele de deasupra proiectului, unde sunt de obicei și cele ale omului. Fără `settings`
-  se pierde și o cheie scrisă în `settings.json`. Autentificarea cu contul rămâne.
+  se pierd și o cheie scrisă în `settings.json`, și conectorii contului claude.ai.
+  Autentificarea cu contul rămâne.
 - **OpenCode** fără `settings` nu mai are niciun skill, fiindcă ale omului nu se pot lăsa
   deoparte separat.
 - **Codex** păstrează, lângă promptul care îl înlocuiește pe al lui, și notele despre
@@ -166,10 +167,15 @@ se oprește. Cu `"need": "preferred"` profilul se aplică, dar fără confirmare
 
 ### Reluarea
 
-O sesiune veche păstrează în ea instrucțiunile cu care a fost făcută. De aceea, când
-politica are `system_prompt`, `tools` sau `inherit`, dă înapoi `fingerprint` de la primul
-`start`. Dacă se potrivește, cerința `session` este `given`, altfel este `none`. Cadenza nu
-salvează nimic, deci amprenta este cuvântul gazdei, nu o dovadă.
+O sesiune veche păstrează în ea instrucțiunile cu care a fost făcută. De aceea dă înapoi
+`fingerprint` de la primul `start`: el ține de `system_prompt`, `tools` și `inherit`. Dacă se
+potrivește, cerința `session` este `given`, altfel este `none`. Cadenza nu salvează nimic,
+deci amprenta este cuvântul gazdei, nu o dovadă.
+
+O sesiune trece la altă politică numai cu `"need": "preferred"` în `session`, iar raportul
+spune ce s-a aplicat din cea nouă. Ce au primit înainte agentul și modelul rămâne în istoric,
+inclusiv regulile omului. Un prompt transmis prin ACP, la Claude și la Codex cu `append`, nu
+se mai schimbă: agentul îl păstrează pe cel de la început, iar `system_prompt` este `none`.
 
 Unii agenți redeschid o sesiune în alt mod decât cel în care a rămas. Raportul arată în
 `settings` modul în care este acum, înainte de `release`. O gazdă pentru care modul contează

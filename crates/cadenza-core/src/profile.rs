@@ -79,7 +79,15 @@ fn claude(policy: &Policy) -> Native {
                 let above = "a project under the person's folder brings their rules with it: leave out the project too";
                 native.amiss.push((Part::Settings, above));
             }
-            false => native.sees_to(Part::Settings, "a key that is written in its settings is left out with them"),
+            false => {
+                let gone =
+                    "a key that is written in its settings and the connectors of the account are left out with them";
+                native.sees_to(Part::Settings, gone);
+            }
+        }
+        if !inherit.settings {
+            // They come with the account, and not with the settings.
+            native.set("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
         }
         match inherit.project {
             true => sources.extend(["project", "local"]),
@@ -403,6 +411,7 @@ mod tests {
         let options = json!({"settingSources": [], "tools": [], "allowedTools": ["mcp__host__read"]});
         assert_eq!(Json::Object(native.meta.clone()), json!({"claudeCode": {"options": options}}));
         assert_eq!((&*native.env["CLAUDE_CODE_EXECUTABLE"], native.asks_in), ("", Some("default")));
+        assert_eq!(native.env["ENABLE_CLAUDEAI_MCP_SERVERS"], "false");
 
         let project = told("claude", &policy(json!({"inherit": {"project": true}, "tools": {}})));
         assert_eq!(parts(&project), [], "it finds the person's rules above it, and what it allows would run");
@@ -411,6 +420,7 @@ mod tests {
         let person = told("claude", &policy(json!({"inherit": {"settings": true}})));
         assert_eq!(parts(&person), [Part::Project]);
         assert_eq!(person.meta["claudeCode"]["options"], json!({"settingSources": ["user"]}));
+        assert_eq!(person.env.get("ENABLE_CLAUDEAI_MCP_SERVERS"), None, "they are the person's too");
     }
 
     #[test]

@@ -510,6 +510,26 @@ fn a_session_of_before_is_gone_on_with_under_the_policy_it_was_made_under() {
 }
 
 #[test]
+fn a_session_that_goes_from_one_policy_to_another_is_not_said_to_be_under_the_new_one() {
+    let told = |text| json!({"system_prompt": {"mode": "append", "text": text, "need": "preferred"}});
+    let args = ["--capabilities", r#"{"loadSession": true, "sessionCapabilities": {"systemPrompt": {}}}"#];
+    let made_under =
+        |policy: Value| Host::begin(Way::Headless).start(&args, json!({"policy": policy}))["fingerprint"].clone();
+    let kept = json!([["session", "none"], ["system_prompt", "none"]]);
+    for (before, after, applied) in [
+        (json!({}), told("Be brief"), &kept),
+        (told("Be brief"), told("Be kind"), &kept),
+        (told("Be brief"), json!({}), &json!([["session", "none"]])),
+        (json!({}), json!({}), &json!([])),
+    ] {
+        let session = json!({"id": "calm-otter", "fingerprint": made_under(before), "need": "preferred"});
+        let report = Host::begin(Way::Headless).start(&args, json!({"policy": after, "session": session}));
+        let parts = report["applied"].as_array().unwrap().iter().map(|it| json!([it["requirement"], it["source"]]));
+        assert_eq!(&Value::Array(parts.collect()), applied, "{report}");
+    }
+}
+
+#[test]
 fn the_mode_of_a_session_of_before_is_told_and_set_before_it_is_let_go_on() {
     let cases = [(json!(null), Some("default")), (json!("plan"), Some("plan")), (json!("ask"), None)];
     for (way, (asked, found)) in BOTH.into_iter().flat_map(|way| cases.clone().map(|case| (way, case))) {
@@ -636,8 +656,9 @@ fn an_agent_that_says_only_its_version_is_known_by_it_and_told_in_its_own_place(
             "start",
             json!({"protocol": 1, "agent": {"name": "grok"}, "cwd": folder(), "policy": policy, "session": session}),
         );
-        let told = (&begun["agent"], &begun["applied"][0]["source"]);
-        assert_eq!(told, (&json!({"version": "2.0.25"}), &json!("profile")), "{begun}");
+        let prompt = begun["applied"].as_array().unwrap().iter().find(|it| it["requirement"] == "system_prompt");
+        assert_eq!(prompt.unwrap()["source"], "profile", "{begun}");
+        assert_eq!(begun["agent"], json!({"version": "2.0.25"}));
         host.call("close", json!({}));
         assert_eq!(host.ended().0, 0);
         let written = std::fs::read_to_string(&log).unwrap();
