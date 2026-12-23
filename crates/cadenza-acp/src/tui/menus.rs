@@ -4,14 +4,15 @@
 use std::cmp::Reverse;
 use std::time::{Duration, SystemTime};
 
-use cadenza_core::agent::{AgentCommand, Earlier, SessionId};
+use cadenza_core::agent::{AgentCommand, Earlier, SessionId, Speaker};
 use cadenza_core::menu::{Item, Menu, Pressed};
 use cadenza_core::settings::{self, About, Setting, SettingId, Value};
 use cadenza_core::text;
+use cadenza_core::transcript::Kind;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use super::app::App;
-use super::keys;
+use super::{keys, markdown};
 
 /// A menu that is open.
 pub struct Open {
@@ -33,10 +34,12 @@ pub enum Action {
     },
     Set(SettingId, Value),
     Resume(SessionId),
+    Copy(String),
 }
 
 const NEW: &str = "new";
 const RESUME: &str = "resume";
+const COPY: &str = "copy";
 const QUIT: &str = "quit";
 const MODEL: &str = "model";
 const EFFORT: &str = "effort";
@@ -112,6 +115,7 @@ impl App {
             }
             Action::Set(setting, value) => self.engine.set(setting, value),
             Action::Resume(session) => self.open(Some(session)),
+            Action::Copy(text) => self.copy(&text),
         }
     }
 
@@ -126,6 +130,7 @@ impl App {
         if self.engine.can().load {
             commands.push((RESUME.to_owned(), "Go on with an earlier session".to_owned()));
         }
+        commands.push((COPY.to_owned(), "Copy an answer, or the code in one".to_owned()));
         commands.push((QUIT.to_owned(), "Leave".to_owned()));
         commands
     }
@@ -176,6 +181,7 @@ impl App {
     fn run(&mut self, name: &str, rest: &str) {
         match name {
             QUIT => self.leaving = true,
+            COPY => self.choose_copy(rest),
             NEW => self.open(None),
             // Where none can be gone on with, this says so.
             RESUME if !rest.is_empty() || !self.engine.can().load => self.open(Some(rest.into())),
@@ -232,6 +238,42 @@ impl App {
             true => self.engine.notify("There are no other sessions in this folder."),
             false => self.choose("Resume".to_owned(), items, ""),
         }
+    }
+
+    /// Lets the person choose what to copy of what the agent said, the last of it first.
+    fn choose_copy(&mut self, query: &str) {
+        let said = self.engine.transcript().entries().iter().rev();
+        let answers = said.filter(|entry| matches!(entry.kind, Kind::Said(Speaker::Agent, _)));
+        let items = answers.flat_map(|answer| {
+            let code = markdown::code_blocks(&answer.text).into_iter();
+            let code = code.map(|(language, code)| (format!("code {language}"), code));
+            std::iter::once(("answer".to_owned(), answer.text.clone())).chain(code).map(|(name, text)| {
+                let text = text.trim_matches('\n');
+                let lines = text.lines().count();
+                let first =
+                    text::cut(&text::line(text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default()), 200);
+                Item {
+                    name,
+                    detail: format!("{lines} line{} · {first}", if lines == 1 { "" } else { "s" }),
+                    id: first,
+                    is_current: false,
+                    does: Action::Copy(text.to_owned()),
+                }
+            })
+        });
+        let items: Vec<Item<Action>> = items.collect();
+        match items.is_empty() {
+            true => self.engine.notify("There is no answer to copy yet."),
+            false => self.choose("Copy".to_owned(), items, query),
+        }
+    }
+
+    fn copy(&mut self, text: &str) {
+        let notice = match self.clipboard.write(text) {
+            Ok(()) => "Copied.".to_owned(),
+            Err(why) => format!("Not copied: {}", text::line(&why)),
+        };
+        self.engine.notify(notice);
     }
 
     /// Lets the person choose the model.

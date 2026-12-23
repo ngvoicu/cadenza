@@ -17,6 +17,8 @@ use super::{link, theme};
 pub struct Row {
     pub line: Line<'static>,
     links: Vec<Link>,
+    /// It starts within a word, which the row before had no room for.
+    pub is_within_word: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -29,7 +31,7 @@ struct Link {
 impl<T: Into<Line<'static>>> From<T> for Row {
     /// The addresses written out in it lead where they say.
     fn from(line: T) -> Self {
-        let mut row = Self { line: line.into(), links: Vec::new() };
+        let mut row = Self { line: line.into(), ..Self::default() };
         row.find_links();
         row
     }
@@ -74,7 +76,8 @@ impl Row {
 
     /// It with `span` before it.
     pub fn after(self, span: impl Into<Span<'static>>) -> Self {
-        let mut row = Self { line: Line::from(span.into()).style(self.line.style), links: Vec::new() };
+        let line = Line::from(span.into()).style(self.line.style);
+        let mut row = Self { line, links: Vec::new(), is_within_word: self.is_within_word };
         row.append(self);
         row
     }
@@ -91,7 +94,7 @@ impl Row {
         let within = |at: usize| at.clamp(range.start, range.end) - range.start;
         let links =
             self.links.iter().map(|link| Link { at: within(link.at.start)..within(link.at.end), ..link.clone() });
-        Self { line, links: links.filter(|link| !link.at.is_empty()).collect() }
+        Self { line, links: links.filter(|link| !link.at.is_empty()).collect(), is_within_word: self.is_within_word }
     }
 }
 
@@ -114,8 +117,9 @@ pub fn wrap(row: &Row, width: usize) -> Vec<Row> {
     let rows = parts.iter().map(|part| {
         // Between two rows there is only what they were broken at.
         let start = at + text[at..].find(&**part).unwrap_or(0);
+        let is_within_word = if start == 0 { row.is_within_word } else { start == at };
         at = start + part.len();
-        row.cut(start..at)
+        Row { is_within_word, ..row.cut(start..at) }
     });
     rows.collect()
 }
@@ -169,6 +173,15 @@ pub fn draw<'a>(frame: &mut Frame, rows: impl IntoIterator<Item = &'a Row>, area
         }
         last = links.pop();
     }
+}
+
+/// Marks the bytes `at` of the row drawn in `area`.
+pub fn mark(frame: &mut Frame, row: &Row, at: &Range<usize>, style: Style, area: Rect) {
+    let text = row.text();
+    let columns = |to: usize| u16::try_from(Line::from(&text[..to]).width()).unwrap_or(u16::MAX);
+    let start = area.x.saturating_add(columns(at.start));
+    let marked = Rect { x: start, width: columns(at.end).saturating_sub(columns(at.start)), ..area };
+    frame.buffer_mut().set_style(marked.intersection(area), style);
 }
 
 #[cfg(test)]

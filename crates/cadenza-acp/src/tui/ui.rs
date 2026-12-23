@@ -18,6 +18,8 @@ const MAX_DRAFT_LINES: usize = 8;
 /// How much of a menu is seen at once.
 const MENU_LINES: usize = 8;
 
+const SEARCH_KEYS: &str = "↑↓ to go through them · ctrl+o to look in all output · esc to leave";
+
 /// Everything there is to draw, and where.
 pub struct Screen {
     conversation: Rect,
@@ -43,9 +45,13 @@ struct Prompt {
 impl Screen {
     pub fn of(app: &mut App, area: Rect) -> Self {
         let width = area.width;
-        let has_query = app.menu.as_ref().is_some_and(|open| open.title.is_some());
+        let has_query = query(app).is_some();
         let draft = if has_query { 1 } else { app.draft.lines().len().min(MAX_DRAFT_LINES) };
-        let menu = app.menu.as_ref().map(|open| menu(&open.menu, width)).unwrap_or_default();
+        let menu = match (&app.menu, &app.conversation.search) {
+            (Some(open), _) => menu(&open.menu, width),
+            (None, Some(_)) => layout::inset(&[SEARCH_KEYS.fg(theme::MUTED).into()], width),
+            (None, None) => Vec::new(),
+        };
         let (prompt, left_out) = lay_prompt(app, width, usize::from(area.height) / 2);
         let to_read = if prompt.as_ref().is_some_and(|prompt| prompt.is_in_short) { area.height / 5 } else { 0 };
         let rows = |rows: usize| u16::try_from(rows).unwrap_or(u16::MAX);
@@ -64,7 +70,13 @@ impl Screen {
     }
 
     pub fn draw(self, app: &App, records: &Records, frame: &mut Frame) {
-        layout::draw(frame, app.conversation.seen(self.conversation.height), self.conversation);
+        let seen: Vec<&Row> = app.conversation.seen(self.conversation.height).collect();
+        layout::draw(frame, seen.iter().copied(), self.conversation);
+        for (row, bytes, is_at) in app.conversation.found(self.conversation.height) {
+            let style = Style::new().fg(Color::Black).bg(if is_at { theme::WARNING } else { theme::MUTED });
+            let area = self.conversation.rows().nth(row).unwrap_or_default();
+            layout::mark(frame, seen[row], bytes, style, area);
+        }
         if let Some(Prompt { rows, needed, .. }) = &self.prompt {
             let block =
                 Block::new().padding(Padding::uniform(1)).style(Style::new().fg(theme::TEXT).bg(theme::PENDING_BG));
@@ -76,10 +88,10 @@ impl Screen {
         }
 
         let has_keys = !app.is_on_prompt();
-        let choice = app.menu.as_ref().and_then(|open| Some((open.title.as_ref()?, open.menu.query())));
-        let title = choice.map(|(title, _)| title.clone().fg(theme::ACCENT));
+        let query = query(app);
+        let title = query.as_ref().map(|(title, _)| title.clone().fg(theme::ACCENT));
         let border = border([title, label(app, records)], if has_keys { theme::RULE } else { theme::DIM });
-        if let Some((_, query)) = choice {
+        if let Some((_, query)) = query {
             draw_query(frame, query, border, has_keys, self.input);
         } else {
             let within = border.inner(self.input);
@@ -109,6 +121,20 @@ pub fn choose<T>(frame: &mut Frame, title: &str, menu: &Menu<T>, place: Line) {
     draw_query(frame, menu.query(), border([Some(title.to_owned().fg(theme::ACCENT)), None], theme::RULE), true, input);
     layout::draw(frame, &choices, listed);
     frame.render_widget(place, foot);
+}
+
+/// What the person looks for, in place of the draft, and what it is they look through.
+fn query(app: &App) -> Option<(String, &str)> {
+    if let Some(open) = &app.menu {
+        return Some((open.title.clone()?, open.menu.query()));
+    }
+    let search = app.conversation.search.as_ref()?;
+    let place = match search.place() {
+        Some((at, count)) => format!(" · {at}/{count}"),
+        None if search.query().is_empty() => String::new(),
+        None => " · nothing like it".to_owned(),
+    };
+    Some((format!("Search{place}"), search.query()))
 }
 
 /// The lines above and below what the person writes, with what is said on the first.

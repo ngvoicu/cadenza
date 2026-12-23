@@ -16,6 +16,7 @@ cadenza-core = { path = "crates/cadenza-core" }
 cadenza-osc7501 = { path = "crates/cadenza-osc7501" }
 
 agent-client-protocol = { version = "5.10", features = ["process"] }
+arboard = { version = "3.7", features = ["wayland-data-control"] }
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 futures = "0.3"
 portable-pty = "0.9"

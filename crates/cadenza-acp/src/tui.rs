@@ -11,6 +11,7 @@ mod layout;
 mod link;
 mod markdown;
 mod menus;
+mod search;
 mod theme;
 mod tool;
 mod ui;
@@ -28,6 +29,7 @@ use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste, Eve
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::SetTitle;
 
+use crate::clipboard::System;
 use crate::launch::Launch;
 use crate::platform;
 use app::{App, SPIN};
@@ -78,7 +80,8 @@ fn run_in(terminal: &mut DefaultTerminal, mut agents: Vec<Launch>, servers: Vec<
     let tell = move |event| drop(sender.send(Event::Agent(Box::new(event))));
     let (agent, thread) = cadenza_acp_v1::start(launch.agent.clone(), cwd, tell);
     let session = launch.resume.as_deref().map(SessionId::from);
-    let mut app = App::new(Engine::new(name.clone(), servers, session, agent), footer, &answer.typed);
+    let mut app =
+        App::new(Engine::new(name.clone(), servers, session, agent), footer, System::default(), &answer.typed);
     let ended = follow(terminal, &events, &mut app, &mut reporter);
 
     // A terminal that is gone takes neither, and there is nothing more to do about it.

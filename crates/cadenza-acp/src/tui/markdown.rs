@@ -8,14 +8,42 @@ use ratatui::text::Span;
 use super::layout::{self, Row};
 use super::{code, link, theme};
 
+const OPTIONS: Options = Options::ENABLE_TABLES.union(Options::ENABLE_STRIKETHROUGH).union(Options::ENABLE_TASKLISTS);
+
 /// The rows of `written` in `width` columns, in `style` where Markdown has none of its own.
 /// With `spelled_out` every link has its address written after it.
 pub fn rows(written: &str, style: Style, width: usize, spelled_out: bool) -> Vec<Row> {
-    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut page = Page { width, spelled_out, styles: vec![style], ..Page::default() };
-    Parser::new_ext(written, options).for_each(|event| page.take(event));
+    Parser::new_ext(written, OPTIONS).for_each(|event| page.take(event));
     page.end_line();
     page.rows
+}
+
+/// The language and the text of each code block in `written`, as it was written.
+pub fn code_blocks(written: &str) -> Vec<(String, String)> {
+    let mut blocks = Vec::new();
+    let mut is_within = false;
+    for event in Parser::new_ext(written, OPTIONS) {
+        match event {
+            Event::Start(Tag::CodeBlock(kind)) => {
+                is_within = true;
+                blocks.push((language(&kind), String::new()));
+            }
+            Event::End(TagEnd::CodeBlock) => is_within = false,
+            Event::Text(text) if is_within => {
+                blocks.iter_mut().last().into_iter().for_each(|(_, code)| code.push_str(&text::clean(&text)));
+            }
+            _ => {}
+        }
+    }
+    blocks
+}
+
+fn language(kind: &CodeBlockKind) -> String {
+    match kind {
+        CodeBlockKind::Fenced(info) => text::line(info.split([' ', ',']).next().unwrap_or_default()),
+        CodeBlockKind::Indented => String::new(),
+    }
 }
 
 #[derive(Default)]
@@ -93,11 +121,7 @@ impl Page {
             }
             Tag::CodeBlock(kind) => {
                 self.start_block();
-                let language = match kind {
-                    CodeBlockKind::Fenced(info) => text::line(info.split([' ', ',']).next().unwrap_or_default()),
-                    CodeBlockKind::Indented => String::new(),
-                };
-                self.code = Some((language, String::new()));
+                self.code = Some((language(&kind), String::new()));
             }
             Tag::List(first) => {
                 match self.lists.is_empty() {

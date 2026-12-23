@@ -19,6 +19,7 @@ pub struct Entry {
     /// The title of that session when it is a subagent.
     pub of: Option<String>,
     pub kind: Kind,
+    /// As it was written, but for what a terminal would take for more than text.
     pub text: String,
     /// It is another one each time the entry changes, and of no other entry there ever was here.
     pub revision: u64,
@@ -53,7 +54,7 @@ impl Transcript {
     }
 
     pub fn person(&mut self, said: &str) {
-        self.push(Kind::Said(Speaker::Person, None), text::block(said));
+        self.push(Kind::Said(Speaker::Person, None), text::clean(said));
     }
 
     /// The person has said something in it.
@@ -62,7 +63,7 @@ impl Transcript {
     }
 
     pub fn error(&mut self, error: &str) {
-        self.push(Kind::Error, text::block(error));
+        self.push(Kind::Error, text::clean(error));
     }
 
     /// Takes in an update of `session`, which is `within` itself or one of its subagents.
@@ -73,7 +74,7 @@ impl Transcript {
             Update::Said { by: Speaker::Person, .. } if within.is_open() => {}
             Update::Said { by, message, text } => {
                 let kind = Kind::Said(*by, message.clone());
-                self.said(session, of, kind).text.push_str(&text::block(text));
+                self.said(session, of, kind).text.push_str(&text::clean(text));
             }
             Update::Tool(call) => *self.call(session, of, &call.id) = call.clone(),
             Update::ToolChanged(id, change) => self.call(session, of, id).update(change.clone()),
@@ -88,10 +89,10 @@ impl Transcript {
                     *known = between;
                 }
                 if let Some(text) = text {
-                    entry.text = text::block(text);
+                    entry.text = text::clean(text);
                 }
             }
-            Update::MessageMore(id, text) => self.message(session, of, id).text.push_str(&text::block(text)),
+            Update::MessageMore(id, text) => self.message(session, of, id).text.push_str(&text::clean(text)),
             _ => {}
         }
     }

@@ -1,11 +1,15 @@
 //! The conversation as it is shown.
 
+use std::ops::Range;
+
 use cadenza_core::agent::Speaker;
+use cadenza_core::text;
 use cadenza_core::transcript::{Entry, Kind, Transcript};
 use ratatui::style::{Style, Stylize as _};
 use ratatui::text::Line;
 
 use super::layout::{self, Row};
+use super::search::Search;
 use super::{markdown, theme, tool};
 
 const KEYS: &str = "/ commands · esc stop · ctrl+c clear/exit · ctrl+o expand · shift+tab effort · ctrl+t mode";
@@ -24,6 +28,10 @@ pub struct Conversation {
     is_spelled_out: bool,
     /// How many lines above its end the view is.
     scrolled: usize,
+    /// How wide it was laid out last, and in how many lines.
+    measured: (u16, usize),
+    /// What is looked for in it.
+    pub search: Option<Search>,
 }
 
 /// What came of laying an entry out. It stands until the entry or the width is another.
@@ -51,13 +59,15 @@ impl Conversation {
             is_expanded: false,
             is_spelled_out: !are_links_followed,
             scrolled: 0,
+            measured: (0, 0),
+            search: None,
         }
     }
 
     /// Shows all there is of the tool calls, or again only what tells most.
     pub fn expand(&mut self) {
         self.is_expanded = !self.is_expanded;
-        (self.laid, self.asked) = (Vec::new(), Laid::default());
+        (self.laid, self.asked, self.measured) = (Vec::new(), Laid::default(), (0, 0));
     }
 
     pub fn scroll_up(&mut self, lines: usize) {
@@ -83,13 +93,64 @@ impl Conversation {
                 laid.keep((entry.revision, width), || lay(entry, width, self.is_expanded, self.is_spelled_out));
             }
         }
-        self.scrolled = self.scrolled.min(self.rows().count().saturating_sub(height.into()));
+        let count = self.rows().count();
+        let (was_width, was_count) = std::mem::replace(&mut self.measured, (width, count));
+        if self.scrolled > 0 && was_width == width {
+            // What comes after what the person reads does not move it.
+            self.scrolled = (self.scrolled + count).saturating_sub(was_count);
+        }
+        let height = usize::from(height);
+        self.scrolled = self.scrolled.min(count.saturating_sub(height));
+
+        let shown = self.laid.iter().enumerate().filter(|(at, _)| Some(*at) != left_out);
+        let to_see = self.search.as_mut().and_then(|search| search.look(shown.map(|(at, laid)| (at, &*laid.rows))));
+        if let Some((entry, row)) = to_see {
+            let row = self.start_of(entry) + row;
+            let first = self.first_seen(height);
+            if !(first..first + height).contains(&row) {
+                self.scrolled = count.saturating_sub(row.saturating_sub(height / 2) + height);
+            }
+        }
     }
 
     /// The rows that are seen in `height` of them.
     pub fn seen(&self, height: u16) -> impl Iterator<Item = &Row> {
-        let height = usize::from(height);
-        self.rows().skip(self.rows().count().saturating_sub(self.scrolled + height)).take(height)
+        self.rows().skip(self.first_seen(height.into())).take(height.into())
+    }
+
+    /// What was found in the rows that are seen in `height` of them: which row, which bytes of it,
+    /// and whether it is what the person is at.
+    pub fn found(&self, height: u16) -> impl Iterator<Item = (usize, &Range<usize>, bool)> {
+        let first = self.first_seen(height.into());
+        let found = self.search.iter().flat_map(Search::found);
+        found.filter_map(move |(entry, row, bytes, is_at)| {
+            let row = (self.start_of(entry) + row).checked_sub(first)?;
+            (row < usize::from(height)).then_some((row, bytes, is_at))
+        })
+    }
+
+    /// Looks for something in what is shown, from the end of what is seen up.
+    pub fn begin_search(&mut self) {
+        let mut last = self.measured.1.saturating_sub(self.scrolled + 1);
+        let mut from = (0, 0);
+        for (entry, laid) in self.laid.iter().enumerate().filter(|(at, _)| Some(*at) != self.left_out) {
+            from = (entry, last);
+            if last < laid.rows.len() {
+                break;
+            }
+            last -= laid.rows.len();
+        }
+        self.search = Some(Search::from(from));
+    }
+
+    fn first_seen(&self, height: usize) -> usize {
+        self.measured.1.saturating_sub(self.scrolled + height)
+    }
+
+    /// How many rows there are before those of `entry`.
+    fn start_of(&self, entry: usize) -> usize {
+        let before = self.laid.iter().enumerate().take(entry).filter(|(at, _)| Some(*at) != self.left_out);
+        before.map(|(_, laid)| laid.rows.len()).sum()
     }
 
     /// The tool call `at` in `transcript`, laid out for the question about it.
@@ -120,7 +181,8 @@ fn wrapped(lines: Vec<Line<'static>>, width: u16) -> Vec<Row> {
 
 fn lay(entry: &Entry, width: u16, is_expanded: bool, is_spelled_out: bool) -> Vec<Row> {
     let written = |style: Style| -> Vec<Row> {
-        entry.text.trim_matches('\n').lines().map(|line| Line::from(line.to_owned()).style(style).into()).collect()
+        let text = text::block(&entry.text);
+        text.trim_matches('\n').lines().map(|line| Line::from(line.to_owned()).style(style).into()).collect()
     };
     let markdown = |style: Style| markdown::rows(&entry.text, style, layout::inner(width), is_spelled_out);
     let mut background = None;
@@ -231,6 +293,52 @@ mod tests {
         assert_eq!(seen(2), ["8", ""]);
         assert_eq!(seen(1000)[0], "cadenza · agent");
         assert_eq!(seen(0)[0], "cadenza · agent", "it stays where it is");
+    }
+
+    #[test]
+    fn what_is_read_stays_where_it_is_while_more_comes() {
+        let (mut conversation, mut transcript) = (Conversation::new(true), begun());
+        (1..=9).for_each(|n| transcript.error(&n.to_string()));
+        let seen = |conversation: &mut Conversation, transcript: &Transcript| {
+            conversation.lay_out(transcript, None, 40, 2);
+            conversation.seen(2).map(|row| row.line.to_string().trim().to_owned()).collect::<Vec<_>>()
+        };
+        seen(&mut conversation, &transcript);
+        conversation.scroll_up(4);
+        assert_eq!(seen(&mut conversation, &transcript), ["7", ""]);
+        transcript.error("10");
+        assert_eq!(seen(&mut conversation, &transcript), ["7", ""]);
+        conversation.scroll_to_end();
+        transcript.error("11");
+        assert_eq!(seen(&mut conversation, &transcript), ["11", ""]);
+    }
+
+    #[test]
+    fn a_search_shows_where_it_is_and_stays_there_while_more_comes() {
+        let (mut conversation, mut transcript) = (Conversation::new(true), begun());
+        for n in 1..=9 {
+            transcript.error(&format!("{n} the parser reads"));
+        }
+        // What is found in the rows that are seen: which row, what it says there, and if it is here.
+        let found = |conversation: &mut Conversation, transcript: &Transcript| {
+            conversation.lay_out(transcript, None, 14, 3);
+            let rows: Vec<Row> = conversation.seen(3).cloned().collect();
+            let found =
+                conversation.found(3).map(|(row, at, is_here)| (row, rows[row].text()[at.clone()].to_owned(), is_here));
+            (rows[0].text().trim().to_owned(), found.collect::<Vec<_>>())
+        };
+        found(&mut conversation, &transcript);
+        conversation.begin_search();
+        conversation.search.as_mut().unwrap().set_query("Parser reads".to_owned());
+        let last = ("9 the parser".to_owned(), vec![(0, "parser".to_owned(), true), (1, "reads".to_owned(), true)]);
+        assert_eq!(found(&mut conversation, &transcript), last);
+        conversation.search.as_mut().unwrap().go(false);
+        let first = found(&mut conversation, &transcript);
+        assert_eq!(conversation.search.as_ref().unwrap().place(), Some((1, 9)));
+        assert!(first.1.iter().any(|(_, _, is_here)| *is_here), "{first:?}");
+        transcript.error("10 the parser reads");
+        assert_eq!(found(&mut conversation, &transcript), first);
+        assert_eq!(conversation.search.as_ref().unwrap().place(), Some((1, 10)));
     }
 
     #[test]

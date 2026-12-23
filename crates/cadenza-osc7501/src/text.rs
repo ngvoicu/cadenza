@@ -6,9 +6,14 @@ pub fn line(raw: &str) -> String {
     shown.split(' ').filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-/// A block of it, whose line breaks stand. Safe to call on each piece of a stream.
+/// A block of it to be shown, whose line breaks stand. Safe to call on each piece of a stream.
 pub fn block(raw: &str) -> String {
-    raw.replace('\t', "    ").chars().filter(|c| *c == '\n' || is_shown(*c)).collect()
+    clean(&raw.replace('\t', "    "))
+}
+
+/// The same with its tabs, as it is to be kept or given to another program.
+pub fn clean(raw: &str) -> String {
+    raw.chars().filter(|c| matches!(c, '\n' | '\t') || is_shown(*c)).collect()
 }
 
 /// `text`, or as much of it as `max` bytes hold with an ellipsis at its end.
@@ -43,6 +48,7 @@ mod tests {
     #[test]
     fn a_block_keeps_its_line_breaks() {
         assert_eq!(block("fn a() {\r\n\tb\x1b[31m\n}"), "fn a() {\n    b[31m\n}");
+        assert_eq!(clean("fn a() {\r\n\tb \x1b[31m\n}"), "fn a() {\n\tb [31m\n}");
     }
 
     #[test]

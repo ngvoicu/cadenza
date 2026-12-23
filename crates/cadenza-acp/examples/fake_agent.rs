@@ -310,7 +310,11 @@ impl Agent {
                 self.request_permission(&current(), &tool);
                 self.response();
             }
-            "permit" => {
+            asked @ ("permit" | "permit late") => {
+                if asked == "permit late" {
+                    // The person is at something else by then.
+                    std::thread::sleep(Duration::from_millis(400));
+                }
                 // The question says only which call it is about, as Devin's does.
                 let command = json!({"command": "cargo publish --token \"$TOKEN\""});
                 update(

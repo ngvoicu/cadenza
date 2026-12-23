@@ -9,15 +9,18 @@ use support::{FULL_REPLY, Terminal, Wire, fake_agent};
 
 const DOWN: &str = "\x1b[B";
 const UP: &str = "\x1b[A";
+const LEFT: &str = "\x1b[D";
 const TAB: &str = "\t";
 const SHIFT_TAB: &str = "\x1b[Z";
 const CTRL_C: &str = "\x03";
+const CTRL_F: &str = "\x06";
 const CTRL_L: &str = "\x0c";
 const CTRL_N: &str = "\x0e";
 const CTRL_P: &str = "\x10";
 const CTRL_T: &str = "\x14";
 const CTRL_O: &str = "\x0f";
 const PAGE_UP: &str = "\x1b[5~";
+const ERASE: &str = "\x7f";
 const ENTER: &str = "\r";
 const ESC: &str = "\x1b";
 
@@ -83,6 +86,52 @@ fn a_prompt_leaves_the_draft_as_it_is() {
     terminal.press(&format!("{DOWN}{DOWN}{ENTER}"));
     terminal.wait_root(r#"done Chose "no""#);
     terminal.wait_screen("half a thought");
+}
+
+#[test]
+fn a_prompt_takes_no_key_from_a_search() {
+    let wire = Wire::of("search");
+    let mut terminal = wire.start(&[], "{}");
+    terminal.wait_root("idle");
+    terminal.press(&format!("permit late{ENTER}{CTRL_F}late"));
+    terminal.wait_screen("Search · 1/1");
+    terminal.wait_root("blocked permission cargo publish");
+    terminal.press(&format!("{DOWN}{ENTER}{DOWN}{ENTER}!"));
+    terminal.wait_screen("Search · nothing like it");
+    assert_eq!(wire.answers(), []);
+    terminal.press(ESC);
+    terminal.wait_screen("tab to answer");
+    terminal.press(&format!("{TAB}{DOWN}{ENTER}"));
+    terminal.wait_root(r#"done Chose "yes""#);
+    assert_eq!(wire.answers(), [(101, "yes".to_owned())]);
+}
+
+#[test]
+fn a_search_goes_through_what_was_said_and_leaves_the_draft() {
+    let mut terminal = started("markdown");
+    terminal.wait_root("done What was wrong");
+    terminal.press(&format!("half a thought{}", LEFT.repeat(7)));
+    terminal.press(&format!("{CTRL_F}TAKE_word"));
+    // The last is in the code, and the first out of sight until it is gone to.
+    terminal.wait("the last", |held| held.shows("Search · 2/2") && held.shows("fn take_word"));
+    terminal.press(ENTER);
+    terminal.wait("the first", |held| held.shows("Search · 1/2") && held.shows("read past the end"));
+    terminal.press(UP);
+    terminal.wait_screen("Search · 2/2");
+    terminal.press(DOWN);
+    terminal.wait_screen("Search · 1/2");
+    terminal.press(ESC);
+    terminal.wait("the draft", |held| held.shows("half a thought") && !held.shows("Search"));
+    terminal.press("fine ");
+    terminal.wait_screen("half a fine thought");
+}
+
+#[test]
+fn what_was_said_before_is_searched_too() {
+    let mut terminal = Terminal::resume("calm-otter");
+    terminal.wait_root("idle");
+    terminal.press(&format!("{CTRL_F}any time"));
+    terminal.wait_screen("Search · 1/1");
 }
 
 #[test]
@@ -367,11 +416,11 @@ fn the_agent_is_given_the_servers_that_are_listed() {
 fn the_commands_of_the_client_and_of_the_agent_are_in_one_menu() {
     let mut terminal = Terminal::start(&[]);
     terminal.wait_root("idle");
-    terminal.press("/");
-    terminal.wait_screen("/model    Model · Fake 1 · cadenza");
-    terminal.wait_screen("//model   The agent's own");
+    terminal.press("/model");
+    terminal.wait_screen("/model   Model · Fake 1 · cadenza");
+    terminal.wait_screen("//model  The agent's own");
     // What the menu does with a key is not a turn, nor something the person is waited for with.
-    terminal.press("comp");
+    terminal.press(&format!("{}comp", ERASE.repeat(5)));
     terminal.wait("one of them", |held| held.shows("→ /compact") && !held.shows("/plan"));
     terminal.press(ENTER);
     terminal.wait_root("done You said: /compact");
