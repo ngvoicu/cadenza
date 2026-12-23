@@ -145,7 +145,7 @@ fn follow(
     const MAX_PER_FRAME: usize = 256;
     let mut records = app.engine.records();
     while !app.leaving {
-        terminal.draw(|frame| Screen::of(app, frame.area()).draw(app, &records, frame))?;
+        terminal.draw(|frame| Screen::of(app, agent, frame.area()).draw(app, &records, frame))?;
         // Something is under way that the person watches.
         let is_busy = records.get(&None).is_none_or(|root| matches!(root.report.state, State::Working { .. }));
         let first = match events.next(is_busy.then_some(SPIN)) {

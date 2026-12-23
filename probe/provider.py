@@ -9,6 +9,7 @@ import json
 import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from uuid import uuid4
 
 FORMS = {"/messages": "anthropic", "/responses": "responses", "/chat/completions": "chat"}
 MARK = r"\bTOOL (\w+)|\bCALL (\{.*?\}\})|\bPLAIN\b"
@@ -77,9 +78,14 @@ def wanted(asked):
     return None
 
 
+def fresh():
+    """An id that no other answer has: agents join the ones that share it."""
+    return uuid4().hex
+
+
 def anthropic(asked, call):
     usage = {"input_tokens": 10, "output_tokens": 1}
-    message = {"id": "m1", "type": "message", "role": "assistant", "model": asked.get("model"), "content": [], "stop_reason": None}
+    message = {"id": fresh(), "type": "message", "role": "assistant", "model": asked.get("model"), "content": [], "stop_reason": None}
     yield {"type": "message_start", "message": {**message, "usage": usage}}
     if call:
         block = {"type": "tool_use", "id": "", "name": call[0], "input": {}}
@@ -94,22 +100,23 @@ def anthropic(asked, call):
 
 
 def responses(asked, call):
-    yield {"type": "response.created", "response": {"id": "r1"}}
+    response, said = fresh(), fresh()
+    yield {"type": "response.created", "response": {"id": response}}
     if call:
-        item = {"type": "function_call", "id": "f1", "call_id": "", "name": call[0], "arguments": json.dumps(call[1])}
+        item = {"type": "function_call", "id": said, "call_id": "", "name": call[0], "arguments": json.dumps(call[1])}
         item |= {"namespace": call[2]} if call[2] else {}
     else:
-        item = {"type": "message", "id": "m1", "role": "assistant", "content": [{"type": "output_text", "text": "Done."}]}
+        item = {"type": "message", "id": said, "role": "assistant", "content": [{"type": "output_text", "text": "Done."}]}
         yield {"type": "response.output_item.added", "output_index": 0, "item": {**item, "content": []}}
-        yield {"type": "response.output_text.delta", "item_id": "m1", "output_index": 0, "content_index": 0, "delta": "Done."}
+        yield {"type": "response.output_text.delta", "item_id": said, "output_index": 0, "content_index": 0, "delta": "Done."}
     yield {"type": "response.output_item.done", "output_index": 0, "item": item}
     details = {"input_tokens_details": None, "output_tokens_details": None}
     usage = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15, **details}
-    yield {"type": "response.completed", "response": {"id": "r1", "output": [item], "usage": usage}}
+    yield {"type": "response.completed", "response": {"id": response, "output": [item], "usage": usage}}
 
 
 def chat(asked, call):
-    about = {"id": "c1", "object": "chat.completion.chunk", "created": 1, "model": asked.get("model")}
+    about = {"id": fresh(), "object": "chat.completion.chunk", "created": 1, "model": asked.get("model")}
     if call:
         function = {"name": call[0], "arguments": json.dumps(call[1])}
         delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": "", "type": "function", "function": function}]}
@@ -125,7 +132,7 @@ def gemini(asked, call):
     part = {"functionCall": {"name": call[0], "args": call[1], "id": ""}} if call else {"text": "Done."}
     usage = {"promptTokenCount": 10, "candidatesTokenCount": 5, "totalTokenCount": 15}
     candidate = {"index": 0, "content": {"role": "model", "parts": [part]}, "finishReason": "STOP"}
-    yield {"candidates": [candidate], "usageMetadata": usage, "modelVersion": "simulated", "responseId": "r1"}
+    yield {"candidates": [candidate], "usageMetadata": usage, "modelVersion": "simulated", "responseId": fresh()}
 
 
 class Provider(ThreadingHTTPServer):

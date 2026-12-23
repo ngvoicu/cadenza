@@ -298,7 +298,10 @@ fn signing_in_by_a_command_has_the_terminal_until_it_ends() {
     let mut terminal = Terminal::start(&["--auth-in", file.to_str().unwrap()]);
     terminal.wait_root("blocked auth Sign in to fake_agent");
     let sign_in = |terminal: &mut Terminal, asked: &str, code: &str| {
-        terminal.press(&format!("{DOWN}{ENTER}"));
+        terminal.press(DOWN);
+        terminal.wait_screen("--sign-in");
+        terminal.wait_screen("sets: FAKE_SIGN_IN=•••");
+        terminal.press(ENTER);
         terminal.wait_screen(asked);
         terminal.press(code);
     };

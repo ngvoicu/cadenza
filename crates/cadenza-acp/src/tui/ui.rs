@@ -1,5 +1,6 @@
 //! What is on the screen: laid out for its size first, and then drawn.
 
+use cadenza_core::config::AgentProfile;
 use cadenza_core::engine::Shown;
 use cadenza_core::menu::Menu;
 use cadenza_osc7501::{Records, State};
@@ -13,7 +14,7 @@ use super::app::App;
 use super::conversation;
 use super::draft::Draft;
 use super::layout::{self, Row};
-use super::theme;
+use super::{sign_in, theme};
 
 const MAX_DRAFT_LINES: usize = 8;
 /// How much of a menu is seen at once.
@@ -45,7 +46,8 @@ struct Prompt {
 }
 
 impl Screen {
-    pub fn of(app: &mut App, area: Rect) -> Self {
+    /// `agent` is what runs in it, for what the person is to know of that.
+    pub fn of(app: &mut App, agent: &AgentProfile, area: Rect) -> Self {
         let width = area.width;
         let has_query = query(app).is_some();
         let draft = if has_query { 1 } else { app.draft.area.lines().len().min(MAX_DRAFT_LINES) };
@@ -54,7 +56,7 @@ impl Screen {
             (None, Some(_)) => layout::inset(&[SEARCH_KEYS.fg(theme::MUTED).into()], width),
             (None, None) => attached(&app.draft, width),
         };
-        let (prompt, left_out) = lay_prompt(app, width, usize::from(area.height) / 2);
+        let (prompt, left_out) = lay_prompt(app, agent, width, usize::from(area.height) / 2);
         let to_read = if prompt.as_ref().is_some_and(|prompt| prompt.is_in_short) { area.height / 5 } else { 0 };
         let rows = |rows: usize| u16::try_from(rows).unwrap_or(u16::MAX);
         let [conversation, asked, input, choices, foot] = Layout::vertical([
@@ -201,10 +203,10 @@ fn menu<T>(menu: &Menu<T>, width: u16) -> Vec<Row> {
 /// What waits for the person, if anything does, and the entry of the conversation that is shown in
 /// it and not there. A tool call that takes more than `most` rows is left there, where all of it
 /// can be gone through.
-fn lay_prompt(app: &mut App, width: u16, most: usize) -> (Option<Prompt>, Option<usize>) {
+fn lay_prompt(app: &mut App, agent: &AgentProfile, width: u16, most: usize) -> (Option<Prompt>, Option<usize>) {
     let has_keys = app.is_on_prompt();
     let Some(shown) = app.engine.prompt() else { return (None, None) };
-    let Shown { heading, said, call, rows: choices, problem, is_yours } = shown;
+    let Shown { heading, said, call, rows: choices, runs, problem, is_yours } = shown;
     let lay =
         |text: &str, style: Style| layout::wrap(&Line::from(text.to_owned()).style(style).into(), layout::inner(width));
     let mut rows: Vec<Row> = said.lines().flat_map(|line| lay(line, Style::new().bold())).collect();
@@ -228,6 +230,8 @@ fn lay_prompt(app: &mut App, width: u16, most: usize) -> (Option<Prompt>, Option
         rows.extend(lay(&format!("{mark} {}", choice.text), style));
         current = current.or(marked.then(|| rows.len() - 1));
     }
+    let runs = runs.map(|with| sign_in::preview(agent, with)).unwrap_or_default();
+    rows.extend(runs.iter().flat_map(|line| lay(&format!("    {line}"), Style::new().fg(theme::MUTED))));
     rows.extend(problem.iter().flat_map(|problem| lay(problem, Style::new().fg(theme::ERROR))));
     rows.push(Row::default());
     let keys = match (is_yours, has_keys) {

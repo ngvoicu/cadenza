@@ -196,6 +196,8 @@ pub struct Shown<'a> {
     /// Where the tool call it is about is in the transcript.
     pub call: Option<usize>,
     pub rows: Vec<Row>,
+    /// What runs once the person confirms what is chosen.
+    pub runs: Option<&'a SignInCommand>,
     pub problem: Option<&'a str>,
     /// The person can answer it here.
     pub is_yours: bool,
@@ -336,11 +338,15 @@ impl Engine {
                 ("goes on with an earlier session: in which mode?", &**why, None, rows, None)
             }
         };
+        let runs = match &prompt.panel {
+            Panel::SignIn { chosen, .. } => chosen.and_then(|at| self.sign_ins.get(at)?.command.as_ref()),
+            _ => None,
+        };
         if is_yours {
-            return Some(Shown { heading: format!("{who} {asks}{more}"), said, call, rows, problem, is_yours });
+            return Some(Shown { heading: format!("{who} {asks}{more}"), said, call, rows, runs, problem, is_yours });
         }
         let heading = format!("{who} {asks}{more} · not here, but where it was started from");
-        Some(Shown { heading, said, call, rows: Vec::new(), problem: None, is_yours })
+        Some(Shown { heading, said, call, rows: Vec::new(), runs: None, problem: None, is_yours })
     }
 
     /// The person is here, and has seen what there was to see.
@@ -1481,7 +1487,11 @@ mod tests {
         engine.hear(Event::Connected { sign_ins: vec![sign_in], can: ALL, build: Build::default() });
         engine.hear(Event::SignInNeeded("Who?".to_owned()));
         told.take();
-        [Key::Down, Key::Confirm].into_iter().for_each(|key| engine.answer(key));
+        assert_eq!(engine.prompt().unwrap().runs, None);
+        engine.answer(Key::Down);
+        assert_eq!(engine.prompt().unwrap().runs, Some(&command), "it is shown before it runs");
+        assert_eq!(engine.sign_in(), None);
+        engine.answer(Key::Confirm);
         assert_eq!((engine.sign_in(), engine.sign_in()), (Some(command), None), "once");
         assert_eq!(told.take(), [], "it is not the agent's to do");
         engine.hear(Event::SignedIn);
