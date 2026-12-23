@@ -401,8 +401,12 @@ impl Engine {
     }
 
     fn send_open(&self) {
-        let system_prompt = self.drive.as_ref().and_then(Drive::system_prompt);
-        let terms = Terms { servers: self.servers.clone(), system_prompt };
+        let drive = self.drive.as_ref();
+        let terms = Terms {
+            servers: self.servers.clone(),
+            system_prompt: drive.and_then(Drive::system_prompt),
+            meta: drive.map(Drive::meta).unwrap_or_default(),
+        };
         self.send(Command::Open(self.session.id().cloned(), terms));
     }
 
@@ -684,8 +688,11 @@ impl Engine {
                 if self.drive.as_ref().is_some_and(Drive::asks_each_time) {
                     options.retain(|option| option.effect != Effect::AllowAlways);
                 }
-                let panel = Panel::Permission { call, options, chosen: None, answer };
-                Prompt { to: self.whose(Kind::Permission), wait, panel }
+                let to = match call.and_then(|at| self.transcript.call(at)) {
+                    Some(call) if self.drive.as_ref().is_some_and(|drive| drive.refuses(call)) => To::Refuse,
+                    _ => self.whose(Kind::Permission),
+                };
+                Prompt { to, wait, panel: Panel::Permission { call, options, chosen: None, answer } }
             }
             Asked::Question { session, message, form: Some(form), answer } => {
                 let wait = Wait { id: Some(id), session, kind: Kind::Question, line: text::line(&message) };
@@ -1265,7 +1272,7 @@ mod tests {
             engine.hear(Event::Connected { sign_ins: Vec::new(), can: Can { reach, ..ALL }, build: Build::default() });
             assert_eq!(
                 told.take(),
-                [Command::Open(None, Terms { servers: servers[..given].to_vec(), system_prompt: None })]
+                [Command::Open(None, Terms { servers: servers[..given].to_vec(), ..Terms::default() })]
             );
             assert_eq!(engine.notice(), (!reach).then_some("fake cannot use far."));
         }

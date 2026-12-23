@@ -58,6 +58,11 @@ impl Setting {
         }
     }
 
+    /// Whether it is set to `value`, by the agent's own name for it.
+    pub fn is_at(&self, value: &str) -> bool {
+        self.choices.iter().any(|choice| choice.is_current && choice.value.to_string() == value)
+    }
+
     /// The name of what it is set to.
     pub fn current(&self) -> Option<String> {
         self.choices.iter().find(|choice| choice.is_current).map(|choice| text::line(&choice.name))

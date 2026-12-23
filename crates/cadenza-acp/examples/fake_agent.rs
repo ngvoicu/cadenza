@@ -227,12 +227,13 @@ impl Agent {
                 let all = json!({"loadSession": true, "sessionCapabilities": {"list": {}, "close": {}}});
                 let capabilities = argument("--capabilities")
                     .map_or(all, |capabilities| serde_json::from_str(&capabilities).expect("capabilities"));
-                let info = json!({"name": "fake-agent", "version": "1.0"});
-                respond(
-                    id,
-                    json!({"protocolVersion": 1, "agentInfo": info, "agentCapabilities": capabilities,
-                    "authMethods": methods}),
-                );
+                let mut greeting = json!({"protocolVersion": 1, "agentCapabilities": capabilities,
+                    "authMethods": methods});
+                match argument("--only-version") {
+                    Some(version) => greeting["_meta"] = json!({"agentVersion": version}),
+                    None => greeting["agentInfo"] = json!({"name": "fake-agent", "version": "1.0"}),
+                }
+                respond(id, greeting);
             }
             Some("session/new") if self.signed_in => {
                 self.servers = servers(&message["params"]["mcpServers"]);
@@ -334,8 +335,10 @@ impl Agent {
                 say("Mended.\nIt was a typo.");
             }
             "servers" => say(&format!("Given: {}", self.servers)),
+            "arguments" => say(&json!(std::env::args().skip(1).collect::<Vec<_>>()).to_string()),
             "environment" => {
-                let all = std::env::vars().filter(|(name, _)| name.starts_with("OPENCODE_"));
+                let all =
+                    std::env::vars().filter(|(name, _)| name.starts_with("OPENCODE_") || name.starts_with("QWEN_"));
                 say(&json!(all.collect::<std::collections::BTreeMap<_, _>>()).to_string());
             }
             "warn" => {

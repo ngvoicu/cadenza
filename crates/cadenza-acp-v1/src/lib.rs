@@ -15,8 +15,8 @@ use agent_client_protocol::v1::schema::{
     AuthCapabilities, AuthenticateRequest, CancelNotification, ClientCapabilities, ClientSessionCapabilities,
     CloseSessionRequest, ContentBlock, CreateElicitationRequest, CreateElicitationResponse, ElicitationAcceptAction,
     ElicitationAction, ElicitationCapabilities, ElicitationFormCapabilities, ElicitationMode, ElicitationScope,
-    Implementation, InitializeRequest, ListSessionsRequest, LoadSessionRequest, NewSessionRequest, NoticeCapabilities,
-    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    Implementation, InitializeRequest, ListSessionsRequest, LoadSessionRequest, Meta, NewSessionRequest,
+    NoticeCapabilities, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     SelectedPermissionOutcome, SessionConfigOption, SessionId, SessionModeState, SessionNotification,
     SetSessionConfigOptionRequest, SetSessionModeRequest, SubagentCapabilities,
 };
@@ -210,7 +210,8 @@ fn run(command: Command, cx: &ConnectionTo<Agent>, cwd: &Path, shared: &Arc<Shar
         Command::Open(None, terms) => {
             let request = NewSessionRequest::new(cwd)
                 .mcp_servers(convert::servers(terms.servers))
-                .system_prompt(terms.system_prompt.map(convert::system_prompt));
+                .system_prompt(terms.system_prompt.map(convert::system_prompt))
+                .meta(Some(terms.meta).filter(|meta| !meta.is_empty()));
             cx.prepare_request(request).on_receiving_result(async move |opened| {
                 shared.opened(opened.map(|opened| (opened.session_id, opened.config_options, opened.modes)));
                 Ok(())
@@ -220,7 +221,8 @@ fn run(command: Command, cx: &ConnectionTo<Agent>, cwd: &Path, shared: &Arc<Shar
             let session = SessionId::new(session.to_string());
             let request = LoadSessionRequest::new(session.clone(), cwd)
                 .mcp_servers(convert::servers(terms.servers))
-                .system_prompt(terms.system_prompt.map(convert::system_prompt));
+                .system_prompt(terms.system_prompt.map(convert::system_prompt))
+                .meta(Some(terms.meta).filter(|meta| !meta.is_empty()));
             cx.prepare_request(request).on_receiving_result(async move |opened| {
                 shared.opened(opened.map(|opened| (session, opened.config_options, opened.modes)));
                 Ok(())
@@ -317,7 +319,12 @@ async fn greet(cx: ConnectionTo<Agent>, shared: Arc<Shared>) -> Result<()> {
     if agent.protocol_version != ProtocolVersion::V1 {
         return Err(Error::internal_error().data("the agent does not speak ACP version 1"));
     }
-    let build = agent.agent_info.map(|agent| Build { name: agent.name, version: agent.version });
+    let version = |meta: Meta| Some(meta.get("agentVersion")?.as_str()?.to_owned());
+    let build = match agent.agent_info {
+        Some(agent) => Build { name: agent.name, version: agent.version },
+        // Grok says only its version, and in a place of its own.
+        None => Build { name: String::new(), version: agent.meta.and_then(version).unwrap_or_default() },
+    };
     let sessions = agent.agent_capabilities.session_capabilities;
     let can = Can {
         load: agent.agent_capabilities.load_session,
@@ -329,7 +336,7 @@ async fn greet(cx: ConnectionTo<Agent>, shared: Arc<Shared>) -> Result<()> {
         be_told_anew: sessions.system_prompt.is_some_and(|it| it.mode.is_some_and(|mode| mode.override_.is_some())),
     };
     let sign_ins = agent.auth_methods.iter().map(convert::sign_in).collect();
-    shared.tell(Event::Connected { sign_ins, can, build: build.unwrap_or_default() });
+    shared.tell(Event::Connected { sign_ins, can, build });
     Ok(())
 }
 

@@ -73,7 +73,7 @@ Nu există coadă de prompturi: cu o tură în curs, `prompt` răspunde `busy`.
 | `policy` | [ce are voie sesiunea](#politica) |
 | `session` | `{"id", "fingerprint", "need"}`, ca să continui o sesiune anterioară |
 
-Răspunsul conține `session`, `agent` (`name`, `version`), `takes_images`, `applied`,
+Răspunsul conține `session`, `agent` (`name`, `version`, cât spune el), `takes_images`, `applied`,
 `fingerprint` și `settings`. Dacă agentul cere autentificare, cererea sosește înaintea
 răspunsului la `start`, deci gazda trebuie să citească anunțurile și cât așteaptă.
 
@@ -129,13 +129,37 @@ pleacă fără uneltele lor.
 |---|---|
 | `commands`, `inherit.servers`, `requests` | toți |
 | `model`, `effort`, `mode` | cei care anunță setarea |
-| `system_prompt` cu `append` | Claude, Codex |
-| `system_prompt` cu `override` | Claude, OpenCode 2.6.7 |
-| `tools`, `inherit.settings`, `inherit.project` | OpenCode 2.6.7 |
+| `system_prompt` cu `append` | Antigravity, Claude, Codex, Vibe |
+| `system_prompt` cu `override` | Claude, Codex, Grok, OpenCode, Qwen |
+| `tools` | Claude, OpenCode, Qwen, Vibe |
+| `inherit.settings`, `inherit.project` | Claude, OpenCode, Qwen |
 
-La OpenCode, `inherit` fără `settings` oprește toate skill-urile, fiindcă ale omului nu se
-pot lăsa deoparte separat. Pe altă versiune, cerințele rezolvate prin profil sunt `none`, deci
-pornirea se oprește. Cu `"need": "preferred"` profilul se aplică, dar fără confirmare.
+Devin, Kimi și Muse îndeplinesc numai primele două rânduri. Restul cerințelor sunt `none`:
+nu am găsit o cale sigură.
+
+Ce nu are cuvânt în ACP se cere în felul propriu al fiecărui agent, încercat pe Antigravity
+1.6.3, Claude cu adaptorul 0.119.2, Codex cu adaptorul 2.17.0, Grok 2.0.25, OpenCode 2.6.7,
+Qwen 0.21.10 și 0.31.0, Vibe 3.2.7. Pe altă versiune aceste cerințe sunt `none`, deci pornirea
+se oprește. Cu `"need": "preferred"` profilul se aplică, dar fără confirmare.
+
+- **`tools` la Claude și Qwen** cere și `inherit` fără `settings` și fără `project`. Altfel ar
+  rula și ce au permis omul sau proiectul.
+- **Modul, când ceri `tools`:** Claude și Qwen rămân în `default`, iar Vibe în `ask`, singurele
+  în care întreabă înaintea oricărei unelte nepermise. Alt `mode` este refuzat cu `invalid`.
+- **Uneltele din afara listei** pot fi totuși văzute de model: la Claude și Qwen, celelalte
+  unelte ale serverelor gazdei, iar la Vibe uneltele lui proprii. Apelul lor este refuzat.
+- **Qwen** lasă deoparte setările omului și pe ale proiectului împreună, sau pe niciuna. Fără
+  ele, din uneltele lui proprii rămân numai cele pentru fișiere, comenzi și obiective.
+- **Claude** nu poate lăsa deoparte `settings` dacă păstrezi `project`. El caută regulile și în
+  folderele de deasupra proiectului, unde sunt de obicei și cele ale omului. Fără `settings`
+  se pierde și o cheie scrisă în `settings.json`. Autentificarea cu contul rămâne.
+- **OpenCode** fără `settings` nu mai are niciun skill, fiindcă ale omului nu se pot lăsa
+  deoparte separat.
+- **Codex** păstrează, lângă promptul care îl înlocuiește pe al lui, și notele despre
+  skill-uri și permisiuni.
+- **Grok** a primit promptul la autentificarea cu o cheie. Cu un cont nu am verificat.
+- **Antigravity, Codex, Grok și Vibe** citesc setările omului orice li s-ar spune. La Vibe,
+  aici intră și comenzile din `hooks.toml`.
 
 ### Reluarea
 
@@ -204,11 +228,14 @@ prin gazdă. Omul se autentifică o dată în `cadenza-acp` obișnuit.
 ## Ce nu garantează
 
 - **Ascultarea modelului.** Raportul spune ce a primit agentul, nu ce va face modelul.
-- **Cererile auxiliare ale agentului.** Claude, Codex și Qwen trimit singuri cereri scurte,
-  cu textul omului și fără promptul gazdei.
+- **Cererile auxiliare ale agentului.** Antigravity, Claude, Codex, Grok, Qwen și Vibe trimit
+  singuri cereri fără promptul gazdei, de obicei pentru titlul sesiunii. Codex întreabă așa
+  și dacă o unealtă poate rula.
 - **Izolarea.** O unealtă care rulează comenzi poate ajunge oriunde ajunge omul. Pentru
   izolare pornește `cadenza-acp` într-un sandbox.
 - **Configurația administrată de organizație**, care la OpenCode are prioritate.
+- **Curățenia după o oprire forțată.** Unii agenți citesc promptul gazdei dintr-un fișier
+  temporar, vizibil numai utilizatorului. El dispare la închidere, dar nu și după `kill -9`.
 - **Efectul unei unelte deja pornite** când tura se oprește. Cadenza nu retrimite nimic.
 
 O gazdă care nu mai citește este tratată ca plecată după 64 MiB în așteptare. Windows nu

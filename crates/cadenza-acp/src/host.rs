@@ -17,7 +17,7 @@ use cadenza_host::{Host, Start, Starting};
 
 use crate::attached::Attached;
 use crate::files::File;
-use crate::launch::{self, EmptyFolder, Setup};
+use crate::launch::{self, PrivateFolder, Setup};
 use crate::{NO_TERMINAL, platform};
 
 /// More than this in line to be read, and whoever is to read it is taken to be gone: what waits
@@ -118,15 +118,15 @@ impl Channel {
 
 /// Finds all there is to be for the session, and goes to its folder.
 fn prepare(start: Start, has_terminal: bool) -> Result<Setup, String> {
-    let Start { agent, cwd, session, servers, policy, .. } = start;
+    let Start { agent, cwd, session, servers, mut policy, .. } = start;
     if !cwd.is_absolute() {
         return Err("cwd: it has to be the whole path of the folder".to_owned());
     }
     std::env::set_current_dir(&cwd).map_err(|error| format!("cwd: {}: {error}", cwd.display()))?;
     let path = std::env::var_os("PATH").unwrap_or_default();
     let program = |command: &str| platform::program(command, &path, &cwd);
-    let folder = platform::config_folder();
-    let file = |name: &str| folder.as_ref().map(|folder| folder.join(name));
+    let config = platform::config_folder();
+    let file = |name: &str| config.as_ref().map(|folder| folder.join(name));
 
     let mut agent = match (agent.name, agent.command) {
         (Some(name), None) if agent.args.is_empty() && agent.env.is_empty() => {
@@ -157,12 +157,15 @@ fn prepare(start: Start, has_terminal: bool) -> Result<Setup, String> {
     }
     policy.check(&all.iter().map(|server| &*server.name).collect::<Vec<_>>(), has_terminal)?;
 
-    let empty = match policy.inherit.is_some_and(|inherit| !inherit.settings) {
-        true => Some(EmptyFolder::new().map_err(|error| format!("cadenza-acp: no empty folder can be made: {error}"))?),
-        false => None,
+    let path = PrivateFolder::free_path();
+    let native = profile::native(&agent.name, &policy, &path);
+    native.hold_mode(&mut policy)?;
+    let folder = match native.parts.is_empty() {
+        true => None,
+        false => Some(PrivateFolder::new(path, &native.files).map_err(|error| format!("cadenza-acp: {error}"))?),
     };
-    let native = profile::native(&agent.name, &policy, empty.as_ref().map(EmptyFolder::path));
     agent.env.extend(native.env.clone());
+    agent.args.extend(native.args.clone());
     let (session, made_with) = session
         .map(|session| {
             let made_with = MadeWith { fingerprint: session.fingerprint, need: session.need };
@@ -171,7 +174,7 @@ fn prepare(start: Start, has_terminal: bool) -> Result<Setup, String> {
         .unzip();
     let otherwise = if has_terminal { To::Terminal } else { To::Host };
     let drive = Drive::new(Wants { agent: agent.name.clone(), policy, native, servers: given, otherwise, made_with });
-    Ok(Setup { agent, servers: all, session, drive: Some(drive), empty })
+    Ok(Setup { agent, servers: all, session, drive: Some(drive), folder })
 }
 
 impl Hosted {

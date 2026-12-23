@@ -7,6 +7,8 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use serde_json::{Map, Value as Json};
+
 use crate::config::McpServer;
 use crate::form::{Content, Form};
 use crate::policy::SystemPrompt;
@@ -333,6 +335,8 @@ pub enum Command {
 pub struct Terms {
     pub servers: Vec<McpServer>,
     pub system_prompt: Option<SystemPrompt>,
+    /// What is said to this agent alone, in the place the protocol leaves for it.
+    pub meta: Map<String, Json>,
 }
 
 /// The way to the agent. When it is dropped the agent is asked to go.

@@ -118,6 +118,7 @@ pub fn update(update: SessionUpdate) -> Option<Update> {
         }
         SessionUpdate::ToolCall(it) => Update::Tool(ToolCall {
             id: call(&it.tool_call_id),
+            name: tool_name(it.name, it.meta.as_ref()),
             title: it.title,
             status: status(it.status),
             is_read: it.kind == ToolKind::Read,
@@ -203,6 +204,11 @@ fn content(content: &ContentBlock) -> String {
     }
 }
 
+/// The agent's own name for a tool. Qwen says it in a place of its own.
+fn tool_name(said: Option<String>, meta: Option<&acp::Meta>) -> Option<String> {
+    said.or_else(|| Some(meta?.get("toolName")?.as_str()?.to_owned()))
+}
+
 pub fn change(update: acp::ToolCallUpdate) -> (CallId, ToolChange) {
     let fields = update.fields;
     // Qwen asks with only what the tool is given for a title, which does not tell the tool.
@@ -213,6 +219,7 @@ pub fn change(update: acp::ToolCallUpdate) -> (CallId, ToolChange) {
             .is_some_and(|raw| serde_json::from_str(title).is_ok_and(|told: serde_json::Value| told == *raw))
     };
     let change = ToolChange {
+        name: tool_name(fields.name, update.meta.as_ref()),
         title: fields.title.filter(|title| !is_input(title)),
         status: fields.status.map(status),
         is_read: fields.kind.map(|kind| kind == ToolKind::Read),
@@ -430,7 +437,7 @@ mod tests {
 
     #[test]
     fn a_tool_call_is_told_whole_and_what_changes_of_it_alone() {
-        let call = json!({"sessionUpdate": "tool_call", "toolCallId": "1", "title": "Edit a", "kind": "edit",
+        let call = json!({"sessionUpdate": "tool_call", "toolCallId": "1", "title": "Edit a", "kind": "edit", "name": "edit",
         "status": "in_progress", "locations": [{"path": "/a"}], "rawInput": {"command": "ls", "x": 1},
         "content": [
             {"type": "content", "content": text("out")},
@@ -440,6 +447,7 @@ mod tests {
         let all = json!({"command": "ls", "x": 1});
         let expected = ToolCall {
             id: "1".into(),
+            name: Some("edit".to_owned()),
             title: "Edit a".to_owned(),
             status: ToolStatus::UnderWay,
             is_read: false,
@@ -465,6 +473,10 @@ mod tests {
             let Some(Update::ToolChanged(_, change)) = sent(titled) else { panic!("no change") };
             assert_eq!(change.title.as_deref(), told, "a title is more than what the tool is given");
         }
+        let named = json!({"sessionUpdate": "tool_call_update", "toolCallId": "1", "_meta": {"toolName": "mcp__a__b"}});
+        assert!(
+            matches!(sent(named), Some(Update::ToolChanged(_, change)) if change.name.as_deref() == Some("mcp__a__b"))
+        );
         let failed = json!({"sessionUpdate": "tool_call", "toolCallId": "1", "title": "a", "status": "failed"});
         assert!(matches!(sent(failed), Some(Update::Tool(ToolCall { status: ToolStatus::Failed, .. }))));
     }

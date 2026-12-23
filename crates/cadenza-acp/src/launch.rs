@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{io, process};
 
 use cadenza_core::agent::{Event, SessionId};
@@ -31,37 +32,38 @@ pub struct Setup {
     pub session: Option<SessionId>,
     /// What another program wants of it, if one drives it.
     pub drive: Option<Drive>,
-    /// What the agent reads in place of the person's own configuration, if anything.
-    pub empty: Option<EmptyFolder>,
+    /// What the agent reads in place of the person's own, if anything.
+    pub folder: Option<PrivateFolder>,
 }
 
-/// A folder with nothing in it, that is there for as long as this is.
-pub struct EmptyFolder(PathBuf);
+/// What an agent reads in place of the person's own: a folder that nobody writes to, there for as
+/// long as this is.
+pub struct PrivateFolder(PathBuf);
 
-impl EmptyFolder {
-    pub fn new() -> io::Result<Self> {
-        let path = std::env::temp_dir().join(format!("cadenza-empty-{}", process::id()));
-        // One of a process that was killed, and had the same number.
-        std::fs::remove_dir(&path).ok();
-        platform::make_closed_folder(&path)?;
+impl PrivateFolder {
+    /// Where there is none yet.
+    pub fn free_path() -> PathBuf {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        std::env::temp_dir().join(format!("cadenza-{}-{}", process::id(), now.as_nanos()))
+    }
+
+    /// At `path`, with `files` in it by their names.
+    pub fn new(path: PathBuf, files: &[(&str, String)]) -> io::Result<Self> {
+        platform::make_closed_folder(&path, files)?;
         Ok(Self(path))
     }
-
-    pub fn path(&self) -> &Path {
-        &self.0
-    }
 }
 
-impl Drop for EmptyFolder {
+impl Drop for PrivateFolder {
     fn drop(&mut self) {
-        std::fs::remove_dir(&self.0).ok();
+        platform::remove_closed_folder(&self.0).ok();
     }
 }
 
 /// The process of an agent, and what it needs for as long as it runs.
 pub struct Process {
     thread: JoinHandle<()>,
-    _empty: Option<EmptyFolder>,
+    _folder: Option<PrivateFolder>,
 }
 
 impl Process {
@@ -81,7 +83,7 @@ impl Setup {
             Some(drive) => engine.driven(drive),
             None => engine,
         };
-        (engine, Process { thread, _empty: self.empty })
+        (engine, Process { thread, _folder: self.folder })
     }
 }
 

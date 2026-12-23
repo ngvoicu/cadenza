@@ -88,7 +88,7 @@ fn run_in(terminal: &mut DefaultTerminal, session: Session) -> io::Result<Ended>
             let Some(chosen) = agents.pop() else { return Ok(Ended::default()) };
             let chosen = launch.insert(chosen);
             let session = chosen.resume.as_deref().map(SessionId::from);
-            Setup { agent: chosen.agent.clone(), servers, session, drive: None, empty: None }
+            Setup { agent: chosen.agent.clone(), servers, session, drive: None, folder: None }
         }
         Session::Hosted(hosted) => {
             let hears = sender.clone();

@@ -11,8 +11,9 @@ Alți cinci agenți, Antigravity, Claude Code, Codex, Kimi și Qwen, au trecut
 același flux [cu furnizori simulați](#cinci-agenți-noi-cu-furnizor-simulat-22-decembrie).
 Dintre ei, Antigravity, Claude Code și Codex au dus și
 [câte o tură pe un cont real](#trei-dintre-ei-cu-conturi-reale-23-decembrie).
-Un alt program poate conduce aceleași sesiuni, iar la OpenCode poate
-[hotărî promptul și uneltele](#conduși-din-alt-program-23-decembrie).
+Un alt program poate conduce aceleași sesiuni, iar la Claude, OpenCode și Qwen poate
+[hotărî promptul și uneltele](#conduși-din-alt-program-23-decembrie), fără nimic din
+setările omului.
 Măsurătorile din 20 decembrie, făcute înaintea alegerii, rămân ca reper.
 
 ## 1. Ce putem refolosi
@@ -395,6 +396,7 @@ agenții au avut profil izolat și furnizor local simulat.
 | OpenCode 2.6.7 | da | da, cu regula `ask` din politică | neîncercată prin canal |
 | Devin 3000.18.2, SWE-2.1, cont real | da | da, pentru un instrument MCP al gazdei | da |
 | Muse 1.5.4, cont real | da | nu, Muse [aprobă singur](#muse-și-grok-cu-conturi-reale-23-decembrie) | da |
+| Grok 2.0.25, furnizor simulat | da | da, pentru un instrument MCP al gazdei | neîncercată |
 | Grok 2.0.25, cont real | nu, limita contului era atinsă | nu | nu |
 
 Fiecăruia i-am cerut și ceva ce nu poate îndeplini. Pornirea s-a oprit cu motivul exact,
@@ -420,12 +422,37 @@ singură unealtă și nimic moștenit:
 Skill-urile din `~/.agents/skills` au trecut de folderul de configurație gol, așa că
 profilul oprește unealta `skill` cu totul.
 
-**Promptul gazdei la Claude și Codex**, prin ACP: prezent în fiecare cerere cu unelte și la
-compactare. Lipsește din cererile scurte pe care le fac singuri. Codex nu acceptă
-înlocuirea instrucțiunilor proprii.
+**Politica strictă la ceilalți agenți.** Gazda a cerut promptul ei, o unealtă fără întrebare
+(`draw`), una cu întrebare (`erase`) și nimic moștenit. Serverul ei mai avea una nenumită
+(`hidden`). În profil și în proiect am pus reguli, skill-uri, servere MCP și, unde se poate,
+permisiunea ca `erase` să ruleze mereu.
 
-**Neverificate:** o politică pe un cont real, un server al gazdei prin adresă, formularele
-unui agent real prin canal, Linux.
+| Agent | Promptul gazdei | `draw` · `erase` · `hidden` | Setările omului și ale proiectului |
+|---|---|---|---|
+| Claude, adaptor 0.119.2 | înlocuit | rulează · întreabă · refuzată | niciuna în cereri |
+| Qwen 0.21.10 și 0.31.0 | înlocuit | rulează · întreabă · refuzată | niciuna în cereri |
+| Vibe 3.2.7 | adăugat | rulează · întreabă · nu există | rămân regulile omului |
+| Codex, adaptor 2.17.0 | înlocuit | nu se pot limita | rămân |
+| Grok 2.0.25 | înlocuit | nu se pot limita | rămân |
+| Antigravity 1.6.3 | adăugat | nu se pot limita | rămân |
+
+Rezultatele au fost aceleași după `/compact` și după reluarea într-un proces nou. La Claude,
+Qwen și Vibe am cerut și uneltele proprii ale agentului, iar la primii doi și serverele
+omului: niciuna nu a rulat. Tot la ei, o unealtă nenumită care se declară „doar citește” nu a
+rulat nici ea, iar numele cu cratimă au dat aceleași rezultate.
+
+- **Claude** a adus regulile omului când am păstrat proiectul: a găsit `.claude/CLAUDE.md` în
+  folderul de deasupra. Cu proiectul în altă parte nu au apărut. De aceea combinația
+  este `none`.
+- **Antigravity** poate porni fără uneltele proprii și fără serverele omului, dar ce a permis
+  omul în `settings.json` rulează și atunci fără întrebare. De aceea raportul spune `none`.
+- **Codex** trimite modelului regulile omului și ale proiectului chiar și când îi cere un
+  titlu, și nu are o opțiune care să oprească toate serverele omului.
+- **Kimi** ignoră fișierul de agent când pornește prin ACP. **Muse** nu a putut fi legat la
+  furnizorul simulat, iar **Devin** este un serviciu închis. La ei nu am găsit o cale.
+
+**Neverificate:** o politică pe un cont real, inclusiv promptul lui Grok, un server al gazdei
+prin adresă, formularele unui agent real prin canal, Linux.
 
 ### Fișiere și imagini, 22 decembrie
 

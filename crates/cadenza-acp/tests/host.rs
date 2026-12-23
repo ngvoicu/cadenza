@@ -8,8 +8,9 @@ mod support;
 
 use std::io::{BufRead as _, BufReader, Read, Write};
 use std::net::Shutdown;
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -551,6 +552,77 @@ fn what_the_person_has_set_up_is_there_only_as_the_policy_has_it() {
         assert_eq!(host.ended().0, 0);
         assert!(empty.is_none_or(|empty| !empty.exists()), "it stays behind");
     }
+    std::fs::remove_dir_all(config).unwrap();
+}
+
+/// A program that drives the agent known as `name`, which is the fake one with `args`, and its folder.
+fn known_as(name: &str, args: &[&str]) -> (Host, PathBuf) {
+    // Two tests at the same time are not to share it.
+    let test = std::thread::current().name().unwrap_or(name).to_owned();
+    let config = std::env::temp_dir().join(format!("cadenza-config-{test}-{}", std::process::id()));
+    std::fs::create_dir_all(config.join("cadenza")).unwrap();
+    let agents = json!({"agents": {name: {"command": fake_agent(), "args": args}}});
+    std::fs::write(config.join("cadenza/agents.json"), agents.to_string()).unwrap();
+    (Host::begin_with(Way::Headless, config.to_str().unwrap()), config)
+}
+
+#[test]
+fn what_an_agent_reads_is_there_for_it_alone_and_only_for_as_long_as_it_runs() {
+    let (mut host, config) = known_as("qwen", &[]);
+    let policy = json!({"system_prompt": {"mode": "override", "text": "Be brief", "need": "preferred"}});
+    host.call("start", json!({"protocol": 1, "agent": {"name": "qwen"}, "cwd": folder(), "policy": policy}));
+    host.call("release", json!({}));
+    host.turn("environment");
+    let environment: Value = serde_json::from_str(&words(&host.told)).unwrap();
+    let file = PathBuf::from(environment["QWEN_SYSTEM_MD"].as_str().unwrap());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Be brief");
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let private = file.parent().unwrap();
+    assert_eq!((mode(private), mode(&file)), (0o500, 0o600));
+    host.call("close", json!({}));
+    assert_eq!(host.ended().0, 0);
+    assert!(!private.exists(), "it stays behind");
+    std::fs::remove_dir_all(config).unwrap();
+}
+
+#[test]
+fn an_agent_that_says_only_its_version_is_known_by_it_and_told_in_its_own_place() {
+    let policy = json!({"system_prompt": {"mode": "override", "text": "Be brief"}});
+    let earlier = json!({"id": "calm-otter", "need": "preferred"});
+    for (session, opens) in [(json!(null), "session/new"), (earlier, "session/load")] {
+        let log = std::env::temp_dir().join(format!("cadenza-log-version-{}", std::process::id()));
+        let (mut host, config) = known_as("grok", &["--only-version", "2.0.25", "--log", log.to_str().unwrap()]);
+        let begun = host.call(
+            "start",
+            json!({"protocol": 1, "agent": {"name": "grok"}, "cwd": folder(), "policy": policy, "session": session}),
+        );
+        let told = (&begun["agent"], &begun["applied"][0]["source"]);
+        assert_eq!(told, (&json!({"version": "2.0.25"}), &json!("profile")), "{begun}");
+        host.call("close", json!({}));
+        assert_eq!(host.ended().0, 0);
+        let written = std::fs::read_to_string(&log).unwrap();
+        let mut told = written.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+        let opened = told.find(|told| told["method"] == opens).unwrap();
+        assert_eq!(opened["params"]["_meta"], json!({"systemPromptOverride": "Be brief"}), "{opens}");
+        std::fs::remove_file(log).unwrap();
+        std::fs::remove_dir_all(config).unwrap();
+    }
+}
+
+#[test]
+fn an_agent_is_started_and_kept_as_it_has_to_be_for_a_list_of_tools() {
+    let (mut host, config) = known_as("qwen", &["--modes"]);
+    let policy = json!({"tools": {"need": "preferred"}, "inherit": {"need": "preferred"}});
+    let begun =
+        host.call("start", json!({"protocol": 1, "agent": {"name": "qwen"}, "cwd": folder(), "policy": policy}));
+    let mode = begun["applied"].as_array().unwrap().iter().find(|applied| applied["requirement"] == "mode");
+    assert_eq!(mode.map(|mode| &mode["source"]), Some(&json!("agent")), "{begun}");
+    host.call("release", json!({}));
+    host.turn("arguments");
+    let arguments = words(&host.told);
+    assert!(arguments.starts_with(r#"["--modes","--bare","--exclude-tools""#), "{arguments}");
+    host.call("close", json!({}));
+    assert_eq!(host.ended().0, 0);
     std::fs::remove_dir_all(config).unwrap();
 }
 

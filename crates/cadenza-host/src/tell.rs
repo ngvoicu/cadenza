@@ -1,6 +1,6 @@
 //! What the host is told, in JSON.
 
-use cadenza_core::agent::{Doing, Effect, Ending, Level, Speaker, StepStatus, Update};
+use cadenza_core::agent::{Build, Doing, Effect, Ending, Level, Speaker, StepStatus, Update};
 use cadenza_core::engine::{By, Drive, Engine, Happening, Reason, Request, Requested};
 use cadenza_core::form::{self, Field, Form, Holds, Input};
 use cadenza_core::policy::{Applied, Need, To};
@@ -23,8 +23,9 @@ pub fn said(mut all: Json) -> Json {
 pub fn begun(engine: &Engine) -> Json {
     let drive = engine.drive();
     // Not every agent says what it is.
-    let build = drive.map(Drive::build).filter(|build| !build.name.is_empty());
-    let agent = build.map(|build| json!({"name": build.name, "version": build.version}));
+    let known = |text: &str| (!text.is_empty()).then(|| text.to_owned());
+    let agent = drive.map(Drive::build).filter(|build| *build != &Build::default());
+    let agent = agent.map(|build| said(json!({"name": known(&build.name), "version": known(&build.version)})));
     said(json!({
         "protocol": crate::PROTOCOL,
         "session": engine.session().id().map(ToString::to_string),
@@ -145,7 +146,7 @@ fn update(update: Update) -> Option<(&'static str, Json)> {
         }
         Update::Tool(call) => ("tool", tool(&call)),
         Update::ToolChanged(id, change) => {
-            let ToolChange { title, status, is_read, content, places, input } = change;
+            let ToolChange { title, status, is_read, content, places, input, .. } = change;
             let content = content.map(|content| content.iter().map(tool_content).collect::<Vec<_>>());
             let change = json!({
                 "id": id.to_string(), "title": title, "status": status.map(tool_status), "only_reads": is_read,

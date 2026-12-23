@@ -1,9 +1,10 @@
 //! macOS and Linux.
 
 use std::ffi::OsStr;
+use std::fs::Permissions;
 use std::io::{self, Write as _};
 use std::os::fd::AsFd as _;
-use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -26,9 +27,21 @@ pub fn program(command: &str, path: &OsStr, cwd: &Path) -> Option<PathBuf> {
     std::env::split_paths(path).map(|folder| cwd.join(folder).join(command)).find(is_program)
 }
 
-/// Makes a folder that nothing can be put in but by the person.
-pub fn make_closed_folder(path: &Path) -> io::Result<()> {
-    std::fs::DirBuilder::new().mode(0o500).create(path)
+/// Makes a folder that only this user can read and nobody can write to, with `files` in it by their
+/// names.
+pub fn make_closed_folder(path: &Path, files: &[(&str, String)]) -> io::Result<()> {
+    std::fs::DirBuilder::new().mode(0o700).create(path)?;
+    for (name, text) in files {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path.join(name))?;
+        file.write_all(text.as_bytes())?;
+    }
+    std::fs::set_permissions(path, Permissions::from_mode(0o500))
+}
+
+/// Removes what that made.
+pub fn remove_closed_folder(path: &Path) -> io::Result<()> {
+    std::fs::set_permissions(path, Permissions::from_mode(0o700))?;
+    std::fs::remove_dir_all(path)
 }
 
 /// Connects to the socket at `path`: gives what comes in by it and what goes out.

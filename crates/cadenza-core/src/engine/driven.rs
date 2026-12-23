@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 
 use cadenza_osc7501::Kind;
+use serde_json::{Map, Value as Json};
 
 use crate::agent::{Build, Ending, Permission, SessionId, SignIn, Update};
 use crate::config::{McpServer, ServerAt};
@@ -158,6 +159,16 @@ impl Drive {
         self.applied.iter().find(is_met).and(self.wants.policy.system_prompt.clone())
     }
 
+    /// What goes along when a session is opened.
+    pub(super) fn meta(&self) -> Map<String, Json> {
+        self.wants.native.meta.clone()
+    }
+
+    /// Whether the tool of `call` is not one of those there are to be, which the agent offers even so.
+    pub(super) fn refuses(&self, call: &ToolCall) -> bool {
+        self.wants.native.is_unlisted(call)
+    }
+
     pub(super) fn allows(&self, command: &str) -> bool {
         self.wants
             .policy
@@ -187,11 +198,15 @@ impl Drive {
     /// How far the agent's own way is known to do `part`, when it is what sees to it.
     fn by_native(&self, part: Part) -> Option<(Source, String)> {
         let remark = self.wants.native.remark(part)?;
-        let (name, version) = self.wants.native.tested;
+        let (name, versions) = self.wants.native.tested;
         let Build { name: told, version: runs } = &self.build;
-        Some(match told == name && runs == version {
+        Some(match told == name && versions.contains(&&**runs) {
             true => (Source::Profile, remark.to_owned()),
-            false => (Source::None, format!("known to work in {name} {version}, and this is {told} {runs}")),
+            false => {
+                let known = format!("{name} {}", versions.join(" and "));
+                let why = format!("known to work in {}, and this is {}", known.trim(), format!("{told} {runs}").trim());
+                (Source::None, why)
+            }
         })
     }
 
@@ -238,7 +253,7 @@ impl Engine {
             };
             let mode = if prompt.mode == PromptMode::Append { "beside its own" } else { "in place of its own" };
             let (source, why) = drive.by_native(Part::SystemPrompt).unwrap_or_else(|| match is_taken {
-                true => (Source::Agent, String::new()),
+                true => (Source::Agent, drive.wants.native.aside.to_owned()),
                 false => (Source::None, format!("{name} takes no system prompt {mode}")),
             });
             drive.came_to(Part::SystemPrompt, prompt.need, source, why);
@@ -259,7 +274,11 @@ impl Engine {
             ),
         ] {
             let Some(need) = need else { continue };
-            let unknown = || (Source::None, format!("{name} cannot {what} by any way that is known here"));
+            let unknown = || {
+                let hindrance = drive.wants.native.hindrance(part).map(str::to_owned);
+                let why = hindrance.unwrap_or_else(|| format!("{name} cannot {what} by any way that is known here"));
+                (Source::None, why)
+            };
             let (source, why) = drive.by_native(part).unwrap_or_else(unknown);
             drive.came_to(part, need, source, why);
         }
@@ -298,10 +317,9 @@ impl Engine {
 
     /// Goes on with what is to be set, now that the session is open, and then says that it begins.
     pub(super) fn set_up(&mut self) {
-        let modes = settings::of(&self.settings, About::Mode).map(|setting| &*setting.choices).unwrap_or_default();
         let Some(drive) = &mut self.drive else { return };
-        if let Some(only) = drive.wants.native.only_mode
-            && !matches!(modes, [mode] if mode.value.to_string() == only)
+        if let Some(own) = drive.wants.native.own
+            && !self.settings.iter().any(|setting| setting.is_at(own))
         {
             for applied in &mut drive.applied {
                 if drive.wants.native.remark(applied.part).is_some() {
@@ -464,9 +482,11 @@ impl Engine {
     }
 
     pub(super) fn is_locked(&self, setting: &SettingId) -> bool {
-        let about = self.about(setting);
-        let mut fixed = self.drive.as_ref().map(|drive| drive.wants.policy.fixed()).into_iter().flatten();
-        fixed.any(|(fixed, _, to)| Some(fixed) == about && to.is_some_and(|to| to.locked))
+        let known = self.settings.iter().find(|known| known.id == *setting);
+        let (Some(drive), Some(setting)) = (&self.drive, known) else { return false };
+        let is_own = drive.wants.native.own.is_some_and(|own| setting.is_at(own));
+        let mut fixed = drive.wants.policy.fixed().into_iter();
+        is_own || fixed.any(|(about, _, to)| about == setting.about && to.is_some_and(|to| to.locked))
     }
 
     /// Lets what is asked go to the agent. What is only given has to be among `accepted`: whoever
@@ -628,7 +648,7 @@ mod tests {
         let (mut met, told) = engine(of("append", "required"), Vec::new());
         met.hear(connected(appends));
         let given = SystemPrompt { mode: PromptMode::Append, text: "Be brief".to_owned(), need: Need::Required };
-        assert_eq!(told.take(), [Command::Open(None, Terms { servers: Vec::new(), system_prompt: Some(given) })]);
+        assert_eq!(told.take(), [Command::Open(None, Terms { system_prompt: Some(given), ..Terms::default() })]);
         assert_eq!(sources(&met), [(Part::SystemPrompt, Source::Agent)]);
 
         let (mut unmet, told) = engine(of("override", "required"), Vec::new());
@@ -793,6 +813,26 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_that_is_offered_and_not_to_be_is_refused_by_its_name() {
+        let policy = json!({"tools": {"ask": {"host": ["rm"]}, "need": "preferred"}});
+        for (listed, to) in [("mcp__host__rm", To::Host), ("mcp__host__mv", To::Refuse)] {
+            let native = Native { listed: Some(vec![listed.to_owned()]), ..Native::default() };
+            let (mut engine, _) = engine(Wants { native, ..wants(policy.clone()) }, Vec::new());
+            engine.hear(connected(ALL));
+            engine.hear(Event::Opened("s".into(), Vec::new()));
+            engine.release(&[]).unwrap();
+            engine.say(By::Host, "Go", Vec::new()).unwrap();
+            let named = ToolCall { name: Some("mcp__host__rm".to_owned()), ..ToolCall::unknown("t".into()) };
+            engine.hear(Event::Update("s".into(), Update::Tool(named)));
+            engine.take_happened();
+            let (ask, answered) = permission(1, "s");
+            engine.hear(ask);
+            assert!(matches!(&engine.take_happened()[0], Happening::Asked(request) if request.to == to), "{listed}");
+            assert_eq!(answered.try_recv().is_ok_and(|answer| answer == "no".into()), to == To::Refuse, "{listed}");
+        }
+    }
+
+    #[test]
     fn a_tool_that_is_asked_for_each_time_cannot_be_allowed_for_good() {
         use crate::agent::Effect;
         for (tools, count) in [(json!(null), 3), (json!({"ask": {"host": ["rm"]}, "need": "preferred"}), 2)] {
@@ -877,7 +917,7 @@ mod tests {
 
         let (mut met, told) = engine(given(&["host"]), vec![server("host", false), server("own", true)]);
         met.hear(connected(near));
-        let terms = Terms { servers: vec![server("host", false)], system_prompt: None };
+        let terms = Terms { servers: vec![server("host", false)], ..Terms::default() };
         assert_eq!((told.take(), met.notice()), (vec![Command::Open(None, terms)], Some("fake cannot use own.")));
         met.hear(Event::Opened("s".into(), Vec::new()));
         let open = met.release(&[]).unwrap_err();
@@ -913,28 +953,46 @@ mod tests {
 
     #[test]
     fn what_an_agent_is_told_in_its_own_way_is_known_to_work_only_as_it_was_tried() {
-        let native = |version, only_mode| Native {
+        let native = |versions, own| Native {
             parts: vec![(Part::Tools, "")],
-            tested: ("Fake", version),
-            only_mode,
+            tested: ("Fake", versions),
+            own,
             ..Native::default()
         };
         let policy = json!({"tools": {}});
-        let (mut met, _) = engine(Wants { native: native("1", None), ..wants(policy.clone()) }, Vec::new());
+        let (mut met, _) = engine(Wants { native: native(&["0", "1"], None), ..wants(policy.clone()) }, Vec::new());
         met.hear(connected(ALL));
         met.hear(Event::Opened("s".into(), settings("a", "low")));
         assert_eq!(met.release(&[]), Ok(()));
 
-        let (mut untried, told) = engine(Wants { native: native("2", None), ..wants(policy.clone()) }, Vec::new());
+        let (mut untried, told) =
+            engine(Wants { native: native(&["2", "3"], None), ..wants(policy.clone()) }, Vec::new());
         untried.hear(connected(ALL));
-        assert_eq!(not_begun(&mut untried), "tools: known to work in Fake 2, and this is Fake 1");
+        assert_eq!(not_begun(&mut untried), "tools: known to work in Fake 2 and 3, and this is Fake 1");
         assert_eq!(told.take(), [], "no session was opened");
 
-        let (mut unread, told) = engine(Wants { native: native("1", Some("host")), ..wants(policy) }, Vec::new());
+        let another = Native { tested: ("Another", &["1"]), ..native(&[], None) };
+        let (mut mistaken, _) = engine(Wants { native: another, ..wants(policy.clone()) }, Vec::new());
+        mistaken.hear(connected(ALL));
+        assert_eq!(not_begun(&mut mistaken), "tools: known to work in Another 1, and this is Fake 1");
+
+        let (mut unread, told) = engine(Wants { native: native(&["1"], Some("host")), ..wants(policy) }, Vec::new());
         unread.hear(connected(ALL));
         unread.hear(Event::Opened("s".into(), settings("a", "low")));
         assert_eq!(not_begun(&mut unread), "tools: the agent did not take in what it was started with");
         assert_eq!(told.take().len(), 1, "nothing was set or asked");
+
+        let (mut kept, _) =
+            engine(Wants { native: native(&["1"], Some("ask")), ..wants(json!({"tools": {}})) }, Vec::new());
+        kept.hear(connected(ALL));
+        kept.hear(Event::Opened("s".into(), settings("a", "low")));
+        let to = Value::Named("code".to_owned());
+        assert_eq!(kept.set(By::Person, "m".into(), to).unwrap_err().reason, Reason::Locked);
+
+        let native = Native { amiss: vec![(Part::Tools, "leave it out")], ..Native::default() };
+        let (mut hindered, _) = engine(Wants { native, ..wants(json!({"tools": {}})) }, Vec::new());
+        hindered.hear(connected(ALL));
+        assert_eq!(not_begun(&mut hindered), "tools: leave it out");
 
         let (mut plain, _) = engine(wants(json!({"tools": {}, "inherit": {"settings": true}})), Vec::new());
         plain.hear(connected(ALL));

@@ -9,6 +9,8 @@ ids!(CallId);
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolCall {
     pub id: CallId,
+    /// The agent's own name for the tool, if it says it.
+    pub name: Option<String>,
     pub title: String,
     pub status: ToolStatus,
     /// All it does is read, which is for the agent.
@@ -48,6 +50,7 @@ pub struct ToolInput {
 /// What is said anew of a tool call. The rest of it stays as it was.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ToolChange {
+    pub name: Option<String>,
     pub title: Option<String>,
     pub status: Option<ToolStatus>,
     pub is_read: Option<bool>,
@@ -61,6 +64,7 @@ impl ToolCall {
     pub fn unknown(id: CallId) -> Self {
         Self {
             id,
+            name: None,
             title: "tool call".to_owned(),
             status: ToolStatus::UnderWay,
             is_read: false,
@@ -71,7 +75,8 @@ impl ToolCall {
     }
 
     pub fn update(&mut self, change: ToolChange) {
-        let ToolChange { title, status, is_read, content, places, input } = change;
+        let ToolChange { name, title, status, is_read, content, places, input } = change;
+        self.name = name.or(self.name.take());
         replace(&mut self.title, title);
         replace(&mut self.status, status);
         replace(&mut self.is_read, is_read);
