@@ -38,10 +38,8 @@ nu am găsit puncte de extensie, iar proiectul are circa 61.000 de linii și un
 singur autor. O copie divergentă ar fi costat mai mult decât un client mic. OSC
 7501 nu a fost motivul, fiindcă se putea adăuga și acolo.
 
-**acpx rămâne de evaluat** pentru o integrare fără interfață, separat de
-clientul interactiv. Nu am testat în această probă modul partajat al acpx.
-Înainte de a-l folosi verificăm și cine pornește procesele MCP, cum se închid
-și cine le poate controla.
+**acpx și Hydra** sunt comparate cu Cadenza, pe aceleași scenarii și pe versiuni
+mai noi, în [Compatibilitate](COMPATIBILITATE.md#cadenza-hydra-și-acpx).
 
 ## 2. Măsurători ale clienților
 
@@ -78,7 +76,7 @@ cu alt simulator, deci cifrele ei de mai jos nu se compară direct cu acestea.
    Fișierul acpx declară un singur server fictiv numit `sample-board`.
    Simulatorul îi înregistrează numele fără a-l executa.
 4. Răspunde la interogarea OSC 7501 cu aceleași stări și tipuri de blocaj
-   ca terminalul CF4. Trimite `CADENZA_REQUEST` în interfețele interactive.
+   ca un terminal care știe protocolul. Trimite `CADENZA_REQUEST` în interfețele interactive.
    Simulatorul așteaptă 1,05 s, transmite un fragment text `CADENZA_RESPONSE`
    prin `session/update`, apoi `end_turn`. Observă și intervalul de după răspuns.
 5. Alternează ordinea clienților. Înregistrează separat timpul, RSS, serverele

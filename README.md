@@ -6,7 +6,8 @@
 [ACP v1](https://agentclientprotocol.com/protocol/v1/initialization). Îi spune
 terminalului ce face agentul prin
 [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status), revizia
-0.4. [Ce am verificat, cu ce agenți și de ce un client propriu](EVALUARE.md)
+0.4. [Ce am verificat, cu ce agenți și de ce un client propriu](EVALUARE.md) ·
+[Ce se poate cere fiecărui agent, și cum stă lângă Hydra și acpx](COMPATIBILITATE.md)
 
 ```sh
 cargo run                          # alegi dintre agenții instalați
@@ -354,6 +355,9 @@ specificația. Testele rulează și exemplele de gazdă, deci cer `python3`, `no
 cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
+
+Folderul `probe/` încearcă agenții adevărați și pe ceilalți clienți, izolați și fără conturi. Nu face
+parte din teste: [cum se reface](COMPATIBILITATE.md#cum-se-reface).
 
 ## Încă neimplementat
 

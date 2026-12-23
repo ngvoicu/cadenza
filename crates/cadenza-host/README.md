@@ -136,22 +136,13 @@ pleacă fără uneltele lor.
 
 ### Ce se poate cere fiecărui agent
 
-| Cerință | Agenți |
-|---|---|
-| `commands`, `inherit.servers`, `requests` | toți |
-| `model`, `effort`, `mode` | cei care anunță setarea |
-| `system_prompt` cu `append` | Antigravity, Claude, Codex, Vibe |
-| `system_prompt` cu `override` | Claude, Codex, Grok, OpenCode, Qwen |
-| `tools` | Claude, OpenCode, Qwen, Vibe |
-| `inherit.settings`, `inherit.project` | Claude, OpenCode, Qwen |
+`commands`, `inherit.servers` și `requests` merg la toți, iar `model`, `effort` și `mode` la cei care
+anunță setarea. Restul depinde de agent și de versiunea lui:
+[tabelul, cu dovada fiecărui rând](../../COMPATIBILITATE.md#ce-se-poate-cere-fiecărui-agent).
 
-Devin, Kimi și Muse îndeplinesc numai primele două rânduri. Restul cerințelor sunt `none`:
-nu am găsit o cale sigură.
-
-Ce nu are cuvânt în ACP se cere în felul propriu al fiecărui agent, încercat pe Antigravity
-1.6.3, Claude cu adaptorul 0.119.2, Codex cu adaptorul 2.17.0, Grok 2.0.25, OpenCode 2.6.7,
-Qwen 0.21.10 și 0.31.0, Vibe 3.2.7. Pe altă versiune aceste cerințe sunt `none`, deci pornirea
-se oprește. Cu `"need": "preferred"` profilul se aplică, dar fără confirmare.
+Ce nu are cuvânt în ACP se cere în felul propriu al fiecărui agent, încercat pe versiunile din tabel.
+Pe altă versiune aceste cerințe sunt `none`, deci pornirea se oprește. Cu `"need": "preferred"`
+profilul se aplică, dar fără confirmare.
 
 - **`tools` la Claude și Qwen** cere și `inherit` fără `settings` și fără `project`. Altfel ar
   rula și ce au permis omul sau proiectul.
