@@ -18,6 +18,8 @@ pub struct Policy {
     pub commands: Option<Commands>,
     pub tools: Option<Tools>,
     pub inherit: Option<Inherit>,
+    /// What the agent can do by itself that it is to go without. A server that does the same stays.
+    pub turn_off: BTreeMap<Function, Need>,
     pub requests: Routes,
     pub on_disconnect: OnDisconnect,
 }
@@ -78,6 +80,20 @@ pub struct Tools {
     pub need: Need,
 }
 
+/// Something that an agent may be able to do with tools of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Function {
+    WebSearch,
+    /// Reading a page by its address.
+    WebFetch,
+    Browser,
+    /// Seeing the screen, and the mouse and the keys.
+    Screen,
+    /// Starting other agents.
+    Subagents,
+}
+
 /// What the session has of the person's besides what they sign in with. What is not named is left
 /// out.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +143,8 @@ pub enum OnDisconnect {
 pub enum Part {
     SystemPrompt,
     Tools,
+    /// That the agent goes without this.
+    Off(Function),
     Commands,
     /// That nothing is inherited of the agent's own configuration, of the project's, or of the
     /// servers the person gives every agent.
@@ -142,9 +160,14 @@ pub enum Part {
     Mode,
 }
 
-const PARTS: [(Part, &str); 11] = [
+const PARTS: [(Part, &str); 16] = [
     (Part::SystemPrompt, "system_prompt"),
     (Part::Tools, "tools"),
+    (Part::Off(Function::WebSearch), "turn_off.web_search"),
+    (Part::Off(Function::WebFetch), "turn_off.web_fetch"),
+    (Part::Off(Function::Browser), "turn_off.browser"),
+    (Part::Off(Function::Screen), "turn_off.screen"),
+    (Part::Off(Function::Subagents), "turn_off.subagents"),
     (Part::Commands, "commands"),
     (Part::Settings, "inherit.settings"),
     (Part::Project, "inherit.project"),
@@ -219,7 +242,7 @@ impl Policy {
 
     /// Whether a session made under another policy could still have in it what this one leaves out.
     pub fn shapes_a_session(&self) -> bool {
-        self.system_prompt.is_some() || self.tools.is_some() || self.inherit.is_some()
+        self.system_prompt.is_some() || self.tools.is_some() || self.inherit.is_some() || !self.turn_off.is_empty()
     }
 
     /// What is wrong with it by itself, for a session that has `servers`. Some agents know a tool by
@@ -264,7 +287,15 @@ impl Policy {
     /// The same for every policy that makes a session of `agent` the same. What was made under one
     /// may still have in it what another leaves out.
     pub fn fingerprint(&self, agent: &str) -> String {
-        fingerprint(&serde_json::json!([agent, self.system_prompt, self.tools, self.inherit]).to_string())
+        let mut shaping = vec![
+            serde_json::json!(agent),
+            serde_json::json!(self.system_prompt),
+            serde_json::json!(self.tools),
+            serde_json::json!(self.inherit),
+        ];
+        // One that has none of it is as it was before there was such a thing.
+        shaping.extend((!self.turn_off.is_empty()).then(|| serde_json::json!(self.turn_off)));
+        fingerprint(&serde_json::json!(shaping).to_string())
     }
 }
 
@@ -301,6 +332,7 @@ mod tests {
         {
             assert!(policy(wrong).unwrap_err().contains("unknown field"), "{wrong}");
         }
+        assert!(policy(r#"{"turn_off": {"web": "required"}}"#).unwrap_err().contains("unknown variant"));
     }
 
     #[test]
@@ -338,6 +370,8 @@ mod tests {
         assert_ne!(first, of(r#"{"system_prompt": {"mode": "append", "text": "b"}}"#));
         assert_ne!(first, of(r#"{"system_prompt": {"mode": "append", "text": "a"}, "inherit": {}}"#));
         assert_eq!(of("{}"), "03372386ff6e1759", "the same in every build");
+        let without = |need: &str| of(&format!(r#"{{"turn_off": {{"web_search": "{need}"}}}}"#));
+        assert_ne!(of("{}"), without("required"));
     }
 
     #[test]

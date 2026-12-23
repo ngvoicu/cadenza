@@ -236,13 +236,19 @@ impl Drive {
     /// but that it was tried with this very version: what may be missing is only passed on.
     fn by_native(&self, part: Part, need: Need) -> Option<(Source, String)> {
         let remark = self.wants.native.remark(part)?;
-        if self.is_tested() || self.wants.checked.iter().any(|it| it.is_of(&self.build, part)) {
+        let is_known = self.is_tested() || self.wants.checked.iter().any(|it| it.is_of(&self.build, part));
+        let may_be_undone = self.wants.native.unsure.contains(&part);
+        if is_known && !may_be_undone {
             return Some((Source::Profile, remark.to_owned()));
         }
-        let (name, versions) = self.wants.native.tested;
-        let Build { name: told, version: runs } = &self.build;
-        let known = format!("{name} {}", versions.join(" and "));
-        let why = format!("known to work in {}, and this is {}", known.trim(), format!("{told} {runs}").trim());
+        let why = if is_known {
+            remark.to_owned()
+        } else {
+            let (name, versions) = self.wants.native.tested;
+            let Build { name: told, version: runs } = &self.build;
+            let known = format!("{name} {}", versions.join(" and "));
+            format!("known to work in {}, and this is {}", known.trim(), format!("{told} {runs}").trim())
+        };
         Some((if need == Need::Required { Source::None } else { Source::Given }, why))
     }
 
@@ -333,6 +339,9 @@ impl Engine {
         }
         let inherit = policy.inherit;
         let left_out = |is_kept: bool, need: Need| (!is_kept).then_some(need);
+        let functions = policy.turn_off.iter();
+        let functions =
+            functions.map(|(function, need)| (Part::Off(*function), Some(*need), "be made to go without it"));
         for (part, need, what) in [
             (Part::Tools, policy.tools.as_ref().map(|tools| tools.need), "be kept to a list of tools"),
             (
@@ -345,7 +354,10 @@ impl Engine {
                 inherit.and_then(|it| left_out(it.project, it.need)),
                 "be started without the settings and rules in the project",
             ),
-        ] {
+        ]
+        .into_iter()
+        .chain(functions)
+        {
             let Some(need) = need else { continue };
             let unknown = || {
                 let hindrance = drive.wants.native.hindrance(part).map(str::to_owned);
@@ -621,6 +633,8 @@ mod tests {
 
     use super::super::tests::{ALL, Told, permission, permission_or, root, why};
     use super::super::{HostAnswer, Reason, Unanswered};
+    use crate::policy::Function;
+
     use super::*;
     use crate::agent::{Answer, Ask, Asked, Can, Command, Event, Terms};
     use crate::form::{Content, Field, Holds, Input, Value as Filled};
@@ -1148,6 +1162,36 @@ mod tests {
             why.contains("tools: fake cannot be kept to a list of tools") && why.contains("inherit.project: "),
             "{why}"
         );
+    }
+
+    #[test]
+    fn what_is_to_be_turned_off_is_off_for_sure_or_said_not_to_be() {
+        let native = Native {
+            parts: vec![
+                (Part::Off(Function::WebSearch), ""),
+                (Part::Off(Function::Subagents), "one of its own has it"),
+            ],
+            unsure: vec![Part::Off(Function::Subagents)],
+            amiss: vec![(Part::Off(Function::WebFetch), "only with the search")],
+            tested: ("Fake", &["1"]),
+            ..Native::default()
+        };
+        let begun = |need: &str| {
+            let turn_off =
+                ["web_search", "web_fetch", "browser", "subagents"].map(|name| (name.to_owned(), json!(need)));
+            let policy = json!({"turn_off": Json::from_iter(turn_off)});
+            let (mut engine, _) = engine(Wants { native: native.clone(), ..wants(policy) }, Vec::new());
+            engine.hear(connected(ALL));
+            engine.hear(Event::Opened("s".into(), settings("a", "low")));
+            engine
+        };
+        let expected = "turn_off.web_fetch: only with the search; \
+                        turn_off.browser: fake cannot be made to go without it by any way that is known here; \
+                        turn_off.subagents: one of its own has it";
+        assert_eq!(not_begun(&mut begun("required")), expected);
+        let preferred = begun("preferred");
+        let sources: Vec<_> = preferred.drive().unwrap().applied().iter().map(|it| it.source).collect();
+        assert_eq!(sources, [Source::Profile, Source::None, Source::None, Source::Given]);
     }
 
     #[test]

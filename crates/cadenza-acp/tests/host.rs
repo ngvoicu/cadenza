@@ -939,6 +939,29 @@ fn a_new_version_is_known_to_work_once_it_was_checked_on_this_computer() {
 }
 
 #[test]
+fn each_function_that_is_turned_off_is_reported_by_itself() {
+    let tried = |version: &str, need: &str, checked: &[Value]| {
+        let policy = json!({"turn_off": {"web_search": need, "subagents": need, "screen": "preferred"}});
+        let tried = Tried::of("codex", [CODEX, version], &json!({}), &[], &policy, checked);
+        let sources =
+            ["web_search", "subagents", "screen"].map(|name| tried.source(&format!("turn_off.{name}")).to_owned());
+        (sources, tried)
+    };
+    let (sources, known) = tried("2.17.0", "required", &[]);
+    assert_eq!(sources, ["profile", "profile", "none"]);
+    assert!(known.starts[0].contains(r#""web_search":"disabled""#), "{:?}", known.starts);
+    assert!(known.starts[0].contains(r#""multi_agent":false"#), "{:?}", known.starts);
+    let (sources, new) = tried("2.17.1", "required", &[]);
+    assert_eq!((sources[..2].concat(), new.sent.len()), ("unmetunmet".to_owned(), 1), "it is only greeted");
+    assert_eq!(tried("2.17.1", "preferred", &[]).0, ["given", "given", "none"]);
+
+    let way = known.begun["agent"]["way"].as_str().unwrap();
+    let checked =
+        json!({"agent": "codex", "name": CODEX, "version": "2.17.1", "way": way, "met": ["turn_off.subagents"]});
+    assert_eq!(tried("2.17.1", "preferred", &[checked]).0, ["given", "profile", "none"], "each is checked by itself");
+}
+
+#[test]
 fn an_agent_is_started_and_kept_as_it_has_to_be_for_a_list_of_tools() {
     let (mut host, config) = known_as("qwen", &["--modes"]);
     let policy = json!({"tools": {"need": "preferred"}, "inherit": {"need": "preferred"}});
@@ -1003,6 +1026,7 @@ fn what_the_person_and_the_project_have_is_never_written_to() {
                 "system_prompt": {"mode": by, "text": "Be brief", "need": need},
                 "tools": {"allow": {"host": ["read"]}, "need": need},
                 "inherit": {"need": need},
+                "turn_off": {"web_search": need, "web_fetch": need, "subagents": need},
                 "model": {"value": "fake-2-mini", "locked": true},
             });
             let start = json!({

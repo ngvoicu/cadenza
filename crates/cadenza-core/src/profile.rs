@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::{Map, Value as Json, json};
 
 use crate::config::AgentProfile;
-use crate::policy::{Fixed, Inherit, Need, Part, Policy, PromptMode, SystemPrompt, Tools, fingerprint};
+use crate::policy::{Fixed, Function, Inherit, Need, Part, Policy, PromptMode, SystemPrompt, Tools, fingerprint};
 use crate::tool::ToolCall;
 
 /// How an agent is told of a policy, besides the protocol.
@@ -16,12 +16,16 @@ pub struct Native {
     pub env: BTreeMap<String, String>,
     /// What it is started with after its own arguments.
     pub args: Vec<String>,
+    /// What it is started with before the first of them that is its command `agent`.
+    pub before: Vec<String>,
     /// What goes along when a session is opened, in the place the protocol leaves for it.
     pub meta: Map<String, Json>,
     /// What it reads, by the name of each file in the folder made for it.
     pub files: Vec<(&'static str, String)>,
     /// The parts of the policy that this sees to, each with what is to be known of how.
     pub parts: Vec<(Part, &'static str)>,
+    /// Those of them that something of the person's or of the project's may undo.
+    pub unsure: Vec<Part>,
     /// The parts that it would see to under another policy, each with what stands in the way.
     pub amiss: Vec<(Part, &'static str)>,
     /// What is to be known of a system prompt it is given by the protocol.
@@ -41,11 +45,13 @@ pub struct Native {
 const HOST: &str = "cadenza-host";
 const ASIDE: &str = "what it asks a model besides, such as a title for the session, goes without it";
 const OFFERED: &str = "the other tools of the servers are offered to the model, and refused";
+const FUNCTIONS: [Function; 5] =
+    [Function::WebSearch, Function::WebFetch, Function::Browser, Function::Screen, Function::Subagents];
 
 /// How the agent known here as `agent` is told of `policy`. What this does not see to is for the
 /// protocol, or cannot be had. `folder` is where its files will be, and nothing else.
 pub fn native(agent: &str, policy: &Policy, folder: &Path) -> Native {
-    match agent {
+    let mut native = match agent {
         "agy" => antigravity(policy),
         "claude" => claude(policy),
         "codex" => codex(policy, folder),
@@ -54,7 +60,15 @@ pub fn native(agent: &str, policy: &Policy, folder: &Path) -> Native {
         "qwen" => qwen(policy, folder),
         "vibe" => vibe(policy, folder),
         _ => Native::default(),
+    };
+    if native.remark(Part::Tools).is_some() {
+        native.parts.retain(|(part, _)| !matches!(part, Part::Off(_)));
+        native.unsure.clear();
+        for function in policy.turn_off.keys() {
+            native.sees_to(Part::Off(*function), "with all that it has of its own, by \"tools\"");
+        }
     }
+    native
 }
 
 /// Tells one way of telling `agent` of policies from another. What was tried with one says nothing of
@@ -65,13 +79,16 @@ pub fn way(agent: &str) -> Option<String> {
         ask: BTreeMap::from([("a".to_owned(), vec!["c".to_owned()])]),
         ..Tools::default()
     };
-    let of = |mode: PromptMode, tools: Option<Tools>, inherit: Option<Inherit>| {
+    let of = |mode: PromptMode, others: Policy| {
         let system_prompt = Some(SystemPrompt { mode, text: "d".to_owned(), need: Need::Required });
-        let native = native(agent, &Policy { system_prompt, tools, inherit, ..Policy::default() }, Path::new("/"));
-        json!([native.env, native.args, native.meta, native.files])
+        let native = native(agent, &Policy { system_prompt, ..others }, Path::new("/"));
+        json!([native.env, native.args, native.before, native.meta, native.files])
     };
+    let kept = Policy { tools: Some(tools), inherit: Some(Inherit::default()), ..Policy::default() };
+    let turn_off = FUNCTIONS.map(|function| (function, Need::Required)).into();
+    let without = Policy { turn_off, ..Policy::default() };
     let modes = [PromptMode::Append, PromptMode::Override];
-    let ways = modes.map(|mode| [of(mode, None, None), of(mode, Some(tools.clone()), Some(Inherit::default()))]);
+    let ways = modes.map(|mode| [of(mode, kept.clone()), of(mode, without.clone())]);
     (native(agent, &Policy::default(), Path::new("/")).tested != Native::default().tested)
         .then(|| fingerprint(&json!(ways).to_string()))
 }
@@ -120,6 +137,19 @@ fn claude(policy: &Policy) -> Native {
         options["allowedTools"] = json!(names(&tools.allow).collect::<Vec<_>>());
         native.keeps_to(tools, "default");
     }
+    let off = native.goes_without(
+        policy,
+        &[
+            (Function::WebSearch, &["WebSearch"]),
+            (Function::WebFetch, &["WebFetch"]),
+            // A workflow is made of them.
+            (Function::Subagents, &["Agent", "Workflow"]),
+        ],
+        "",
+    );
+    if !off.is_empty() {
+        options["disallowedTools"] = json!(off);
+    }
     if options != json!({}) {
         native.say("claudeCode", json!({"options": options}));
         // The one that comes with the adapter runs, and not another the person has named.
@@ -135,12 +165,25 @@ fn codex(policy: &Policy, folder: &Path) -> Native {
     let aside = "its notes on skills and permissions stay beside it; what it asks a model besides, such as a title or \
                  whether a tool may run, goes without it";
     let mut native = Native { aside, tested, ..Native::default() };
+    let mut config = json!({});
     if let Some(text) = prompt(policy, PromptMode::Override) {
-        let file = native.write(folder, "system.md", text.to_owned());
-        native.set("CODEX_CONFIG", json!({"model_instructions_file": file}).to_string());
+        config["model_instructions_file"] = json!(native.write(folder, "system.md", text.to_owned()));
+        native.sees_to(Part::SystemPrompt, aside);
+    }
+    if native.goes_without_web(policy, "its web search is what reads pages too") {
+        config["web_search"] = json!("disabled");
+    }
+    if policy.turn_off.contains_key(&Function::Subagents) {
+        native.sees_to(
+            Part::Off(Function::Subagents),
+            "a title for the session is asked for by the person's own settings",
+        );
+        config["features"] = json!({"multi_agent": false, "multi_agent_v2": false});
+    }
+    if config != json!({}) {
+        native.set("CODEX_CONFIG", config.to_string());
         // The one that comes with the adapter runs, and not another the person has named.
         native.set("CODEX_PATH", "");
-        native.sees_to(Part::SystemPrompt, aside);
     }
     native
 }
@@ -154,6 +197,15 @@ fn grok(policy: &Policy) -> Native {
         let seen = "a title for the session is asked for without it; tried with a key, and not with an account";
         native.sees_to(Part::SystemPrompt, seen);
     }
+    if native.goes_without_web(policy, "it has one switch for its web search and for reading pages") {
+        native.before.push("--disable-web-search".to_owned());
+    }
+    if policy.turn_off.contains_key(&Function::Subagents) {
+        native.before.push("--no-subagents".to_owned());
+        native.set("GROK_WORKFLOWS", "0");
+        let gone = "its tool that runs code goes with them, since that starts agents too";
+        native.sees_to(Part::Off(Function::Subagents), gone);
+    }
     native
 }
 
@@ -165,6 +217,26 @@ fn opencode(policy: &Policy, folder: &Path) -> Native {
     let mut native = Native { tested: ("OpenCode", &["2.6.7"]), ..Native::default() };
     let rule = |action: &str, effect: &str| json!({"action": action, "resource": "*", "effect": effect});
     let mut config = json!({});
+    let off = native.goes_without(
+        policy,
+        &[
+            (Function::WebSearch, &["websearch"]),
+            (Function::WebFetch, &["webfetch"]),
+            // It starts a session of its own by code too, or at a time that it sets.
+            (
+                Function::Subagents,
+                &[
+                    "subagent",
+                    "opencode_session_create",
+                    "opencode_session_prompt",
+                    "automation_create",
+                    "automation_update",
+                ],
+            ),
+        ],
+        "an agent of its own that the person or the project has set up, and lets it by name, still has it",
+    );
+    let mut denied: Vec<Json> = off.iter().map(|action| rule(action, "deny")).collect();
     if prompt.is_some() || policy.tools.is_some() {
         let mut agent = json!({"mode": "primary"});
         if let Some(text) = prompt {
@@ -191,7 +263,7 @@ fn opencode(policy: &Policy, folder: &Path) -> Native {
         // A file of it that the person has named besides.
         native.set("OPENCODE_CONFIG", "");
         // It looks for skills in the person's folder whatever it is told.
-        config["permissions"] = json!([rule("skill", "deny")]);
+        denied.push(rule("skill", "deny"));
         native.sees_to(Part::Settings, "it has no skills at all: the person's own could not be left out by themselves");
     }
     if inherit.is_some_and(|inherit| !inherit.project) {
@@ -202,11 +274,62 @@ fn opencode(policy: &Policy, folder: &Path) -> Native {
         // It reads the rules written for Claude Code too, both the person's and the project's.
         native.set("OPENCODE_DISABLE_CLAUDE_CODE", "1");
     }
+    if !off.is_empty() && policy.tools.is_none() {
+        // What an agent of its own is let do counts for more than what all of them are.
+        let own: &[&str] = if prompt.is_some() { &[HOST] } else { &["build", "plan"] };
+        for agent in own.iter().chain(&["general", "explore"]) {
+            config["agents"][*agent]["permissions"] = json!(denied);
+        }
+    }
+    if !off.is_empty() && !is_bare(policy) {
+        native.unsure.extend(native.parts.iter().map(|(part, _)| *part).filter(|part| matches!(part, Part::Off(_))));
+    }
+    if !denied.is_empty() {
+        config["permissions"] = json!(denied);
+    }
     if config != json!({}) {
         native.set("OPENCODE_CONFIG_CONTENT", config.to_string());
     }
     native
 }
+
+/// What Qwen sees the screen with, and moves the mouse and the keys. It takes no pattern for them.
+const SCREEN: [&str; 34] = [
+    "computer_use__bring_to_front",
+    "computer_use__check_for_update",
+    "computer_use__check_permissions",
+    "computer_use__click",
+    "computer_use__double_click",
+    "computer_use__drag",
+    "computer_use__end_session",
+    "computer_use__get_accessibility_tree",
+    "computer_use__get_agent_cursor_state",
+    "computer_use__get_config",
+    "computer_use__get_cursor_position",
+    "computer_use__get_recording_state",
+    "computer_use__get_screen_size",
+    "computer_use__get_window_state",
+    "computer_use__hotkey",
+    "computer_use__kill_app",
+    "computer_use__launch_app",
+    "computer_use__list_apps",
+    "computer_use__list_windows",
+    "computer_use__move_cursor",
+    "computer_use__press_key",
+    "computer_use__replay_trajectory",
+    "computer_use__right_click",
+    "computer_use__scroll",
+    "computer_use__set_agent_cursor_enabled",
+    "computer_use__set_agent_cursor_motion",
+    "computer_use__set_agent_cursor_style",
+    "computer_use__set_config",
+    "computer_use__set_value",
+    "computer_use__start_recording",
+    "computer_use__start_session",
+    "computer_use__stop_recording",
+    "computer_use__type_text",
+    "computer_use__zoom",
+];
 
 /// What it reads of the person's and of the project's is left out together or not at all.
 fn qwen(policy: &Policy, folder: &Path) -> Native {
@@ -226,9 +349,26 @@ fn qwen(policy: &Policy, folder: &Path) -> Native {
         let together = "the person's settings and the project's are left out together or not at all";
         native.amiss.extend([(Part::Settings, together), (Part::Project, together)]);
     }
-    if let Some(tools) = native.tools_alone(policy) {
+    let mut excluded = native.goes_without(
+        policy,
+        &[
+            (Function::WebSearch, &["web_search"]),
+            (Function::WebFetch, &["web_fetch"]),
+            (Function::Browser, &["computer_use__page"]),
+            (Function::Screen, &SCREEN),
+            (Function::Subagents, &["agent", "create_sub_session", "team_create", "workflow"]),
+        ],
+        "",
+    );
+    let tools = native.tools_alone(policy);
+    if tools.is_some() {
+        excluded.extend(BUILT_IN);
+    }
+    if !excluded.is_empty() {
         native.args.push("--exclude-tools".to_owned());
-        native.args.extend(BUILT_IN.map(str::to_owned));
+        native.args.extend(excluded.into_iter().map(str::to_owned));
+    }
+    if let Some(tools) = tools {
         if each(&tools.allow).next().is_some() {
             native.args.push("--allowed-tools".to_owned());
             native.args.extend(names(&tools.allow));
@@ -242,6 +382,21 @@ fn qwen(policy: &Policy, folder: &Path) -> Native {
 /// person's rules could be left out, and the commands they have it run at each step could not.
 fn vibe(policy: &Policy, folder: &Path) -> Native {
     let mut native = Native { tested: ("@mistralai/mistral-vibe", &["3.2.7"]), ..Native::default() };
+    let off = native.goes_without(
+        policy,
+        &[(Function::WebSearch, &["web_search"]), (Function::WebFetch, &["web_fetch"])],
+        "",
+    );
+    if !off.is_empty() {
+        native.set("VIBE_DISABLED_TOOLS", json!(off).to_string());
+    }
+    if policy.turn_off.contains_key(&Function::Subagents) {
+        native.sees_to(Part::Off(Function::Subagents), "");
+    }
+    if policy.turn_off.contains_key(&Function::Subagents) || policy.tools.is_some() {
+        // It starts them by code, and a list of tools has no word for that.
+        native.set("VIBE_ENABLE_SUBAGENTS", "false");
+    }
     let prompt = prompt(policy, PromptMode::Append);
     if prompt.is_none() && policy.tools.is_none() {
         return native;
@@ -299,21 +454,79 @@ fn names(tools: &BTreeMap<String, Vec<String>>) -> impl Iterator<Item = String> 
     each(tools).map(|(server, name)| format!("mcp__{server}__{name}"))
 }
 
+/// `more` beside what is in `all`. It is the last to be said, and so counts where both say something.
+fn beside(mut all: Map<String, Json>, more: Map<String, Json>) -> Map<String, Json> {
+    for (name, value) in more {
+        let both = match (all.remove(&name), value) {
+            (Some(Json::Object(before)), Json::Object(value)) => Json::Object(beside(before, value)),
+            (Some(Json::Array(before)), Json::Array(value)) => Json::Array(before.into_iter().chain(value).collect()),
+            (_, value) => value,
+        };
+        all.insert(name, both);
+    }
+    all
+}
+
 fn of(part: Part, said: &[(Part, &'static str)]) -> Option<&'static str> {
     said.iter().find(|(about, _)| *about == part).map(|(_, what)| *what)
 }
 
 impl Native {
-    /// `agent`, started so that it is told.
-    pub fn start(&self, agent: &AgentProfile) -> AgentProfile {
+    /// `agent`, started so that it is told. What is there already of a configuration in `env`ironment
+    /// stays beside it, unless the person's settings are to be left out.
+    pub fn start(&self, agent: &AgentProfile, env: impl Fn(&str) -> Option<String>) -> AgentProfile {
         let mut agent = agent.clone();
-        agent.env.extend(self.env.clone());
+        let is_kept = self.remark(Part::Settings).is_none();
+        for (name, value) in &self.env {
+            let before = agent.env.get(name).cloned().or_else(|| env(name)).filter(|_| is_kept);
+            let both = before.and_then(|before| {
+                let [before, value] = [&*before, value].map(serde_json::from_str::<Map<String, Json>>);
+                Some(Json::Object(beside(before.ok()?, value.ok()?)).to_string())
+            });
+            agent.env.insert(name.clone(), both.unwrap_or_else(|| value.clone()));
+        }
+        let at = agent.args.iter().position(|arg| arg == "agent").unwrap_or_default();
+        agent.args.splice(at..at, self.before.iter().cloned());
         agent.args.extend(self.args.iter().cloned());
         agent
     }
 
     fn sees_to(&mut self, part: Part, remark: &'static str) {
         self.parts.push((part, remark));
+    }
+
+    /// Sees to it that the agent goes without what is to be turned off, of what it has: gives the
+    /// names of its tools for that.
+    fn goes_without(
+        &mut self,
+        policy: &Policy,
+        known: &[(Function, &[&'static str])],
+        remark: &'static str,
+    ) -> Vec<&'static str> {
+        let off = known.iter().filter(|(function, _)| policy.turn_off.contains_key(function));
+        let mut names = Vec::new();
+        for (function, tools) in off {
+            self.sees_to(Part::Off(*function), remark);
+            names.extend(*tools);
+        }
+        names
+    }
+
+    /// The same, where the agent searches the web and reads its pages by one switch. It is not thrown
+    /// for the pages alone.
+    fn goes_without_web(&mut self, policy: &Policy, why: &'static str) -> bool {
+        let [search, fetch] = [Function::WebSearch, Function::WebFetch].map(|it| policy.turn_off.contains_key(&it));
+        match (search, fetch) {
+            (true, _) => {
+                self.sees_to(Part::Off(Function::WebSearch), why);
+                if fetch {
+                    self.sees_to(Part::Off(Function::WebFetch), why);
+                }
+            }
+            (false, true) => self.amiss.push((Part::Off(Function::WebFetch), why)),
+            (false, false) => {}
+        }
+        search
     }
 
     /// The tools there are to be, where nothing that the person or the project has allowed counts too.
@@ -496,6 +709,114 @@ mod tests {
         for (agent, mode) in [("codex", "append"), ("grok", "append"), ("agy", "override")] {
             assert_eq!(parts(&told(agent, &strict(mode))), [], "{agent}");
         }
+    }
+
+    fn without(functions: &[&str]) -> Policy {
+        policy(
+            json!({"turn_off": functions.iter().map(|&name| (name.to_owned(), json!("required"))).collect::<Json>()}),
+        )
+    }
+
+    fn off(native: &Native) -> Vec<Function> {
+        native.parts.iter().filter_map(|(part, _)| if let Part::Off(it) = part { Some(*it) } else { None }).collect()
+    }
+
+    #[test]
+    fn each_function_is_turned_off_alone_in_the_agents_own_words() {
+        use Function::{Browser, Screen, Subagents, WebFetch, WebSearch};
+        let every = without(&["web_search", "web_fetch", "browser", "screen", "subagents"]);
+        for (agent, functions) in [
+            ("claude", &[WebSearch, WebFetch, Subagents][..]),
+            ("codex", &[WebSearch, WebFetch, Subagents]),
+            ("grok", &[WebSearch, WebFetch, Subagents]),
+            ("opencode", &[WebSearch, WebFetch, Subagents]),
+            ("qwen", &[WebSearch, WebFetch, Browser, Screen, Subagents]),
+            ("vibe", &[WebSearch, WebFetch, Subagents]),
+            ("agy", &[]),
+            ("kimi", &[]),
+            ("devin", &[]),
+            ("muse", &[]),
+        ] {
+            assert_eq!(off(&told(agent, &every)), functions, "{agent}");
+        }
+
+        let claude = told("claude", &without(&["web_fetch"]));
+        assert_eq!(claude.meta["claudeCode"]["options"], json!({"disallowedTools": ["WebFetch"]}));
+        let codex = told("codex", &without(&["web_search"]));
+        assert_eq!(json_in(&codex, "CODEX_CONFIG"), json!({"web_search": "disabled"}));
+        let codex = told("codex", &without(&["subagents"]));
+        let features = json!({"features": {"multi_agent": false, "multi_agent_v2": false}});
+        assert_eq!(json_in(&codex, "CODEX_CONFIG"), features);
+        let grok = told("grok", &without(&["web_search"]));
+        assert_eq!((grok.before, grok.env.len()), (vec!["--disable-web-search".to_owned()], 0));
+        let grok = told("grok", &without(&["subagents"]));
+        assert_eq!((&*grok.before, &*grok.env["GROK_WORKFLOWS"]), (&["--no-subagents".to_owned()][..], "0"));
+        let qwen = told("qwen", &without(&["web_search", "browser"]));
+        assert_eq!(qwen.args.join(" "), "--exclude-tools web_search computer_use__page");
+        let vibe = told("vibe", &without(&["web_search"]));
+        assert_eq!((json_in(&vibe, "VIBE_DISABLED_TOOLS"), vibe.env.len()), (json!(["web_search"]), 1));
+        let vibe = told("vibe", &without(&["subagents"]));
+        assert_eq!((&*vibe.env["VIBE_ENABLE_SUBAGENTS"], vibe.env.len()), ("false", 1));
+        assert_eq!(told("vibe", &strict("append")).env["VIBE_ENABLE_SUBAGENTS"], "false", "no list has them");
+    }
+
+    #[test]
+    fn one_switch_for_two_functions_is_thrown_only_for_both() {
+        for agent in ["codex", "grok"] {
+            let native = told(agent, &without(&["web_fetch"]));
+            assert_eq!((off(&native), native.env.len(), native.before.len()), (vec![], 0, 0), "{agent}");
+            assert!(native.hindrance(Part::Off(Function::WebFetch)).is_some(), "{agent}");
+            assert_eq!(off(&told(agent, &without(&["web_search", "web_fetch"]))).len(), 2, "{agent}");
+        }
+    }
+
+    #[test]
+    fn opencode_denies_in_each_of_its_agents_and_not_for_sure_in_those_of_the_person() {
+        let deny = |action: &str| json!([{"action": action, "resource": "*", "effect": "deny"}]);
+        let native = told("opencode", &without(&["web_fetch"]));
+        let config = json_in(&native, "OPENCODE_CONFIG_CONTENT");
+        assert_eq!(config["permissions"], deny("webfetch"));
+        for agent in ["build", "plan", "general", "explore"] {
+            assert_eq!(config["agents"][agent]["permissions"], deny("webfetch"), "{agent}");
+        }
+        assert_eq!(native.unsure, [Part::Off(Function::WebFetch)]);
+        let alone = Policy { inherit: Some(Inherit::default()), ..without(&["web_fetch"]) };
+        assert_eq!(told("opencode", &alone).unsure, []);
+    }
+
+    #[test]
+    fn an_agent_with_a_list_of_tools_has_none_of_its_own_to_turn_off() {
+        let policy = Policy { turn_off: without(&["web_search", "screen"]).turn_off, ..strict("append") };
+        for agent in ["claude", "opencode", "qwen", "vibe"] {
+            let native = told(agent, &policy);
+            assert_eq!((off(&native).len(), native.unsure.len()), (2, 0), "{agent}");
+        }
+    }
+
+    #[test]
+    fn what_the_person_has_set_in_the_same_place_stays_beside_it() {
+        let agent = AgentProfile {
+            name: "codex".to_owned(),
+            command: "codex-acp".to_owned(),
+            args: vec!["own".to_owned(), "agent".to_owned(), "stdio".to_owned()],
+            env: BTreeMap::new(),
+            adapter: None,
+        };
+        let env =
+            |name: &str| (name == "CODEX_CONFIG").then(|| r#"{"model": "o", "features": {"a": true}}"#.to_owned());
+        let started = told("codex", &without(&["subagents"])).start(&agent, env);
+        let expected = json!({"model": "o", "features": {"a": true, "multi_agent": false, "multi_agent_v2": false}});
+        assert_eq!(serde_json::from_str::<Json>(&started.env["CODEX_CONFIG"]).unwrap(), expected);
+        assert_eq!(started.args, agent.args);
+        let started = told("grok", &without(&["subagents"])).start(&agent, env);
+        assert_eq!(started.args, ["own", "--no-subagents", "agent", "stdio"]);
+        let alone = Policy { inherit: Some(Inherit::default()), ..without(&["web_fetch"]) };
+        let env = |_: &str| Some(r#"{"model": "o"}"#.to_owned());
+        let started = told("opencode", &alone).start(&agent, env);
+        assert_eq!(
+            serde_json::from_str::<Json>(&started.env["OPENCODE_CONFIG_CONTENT"]).unwrap()["model"],
+            json!(null)
+        );
     }
 
     #[test]

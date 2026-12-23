@@ -188,16 +188,17 @@ fn tell(
     };
     let path = PrivateFolder::free_path();
     let again = path.with_extension("again");
+    let env = |name: &str| std::env::var(name).ok();
     let native = profile::native(&agent.name, policy, &path);
     native.hold_mode(policy)?;
     make(path, &native)?;
-    let started = native.start(agent);
+    let started = native.start(agent, env);
 
     let mut by_protocol = None;
     if native.remark(Part::SystemPrompt).is_some() {
         let policy = Policy { system_prompt: None, ..policy.clone() };
         let native = profile::native(&agent.name, &policy, &again);
-        let agent = Some(native.start(agent)).filter(|agent| *agent != started);
+        let agent = Some(native.start(agent, env)).filter(|agent| *agent != started);
         if agent.is_some() {
             make(again, &native)?;
         }

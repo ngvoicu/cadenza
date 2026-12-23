@@ -59,7 +59,7 @@ def wanted(asked):
         return None
     if call:
         call = json.loads(call)
-        return call["name"], call["input"], None
+        return call["name"], call["input"], names.get(call["name"])
     if not name:
         return None
     if direct := next((tool for tool in names if tool.endswith(name)), None):
