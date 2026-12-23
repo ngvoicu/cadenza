@@ -1,192 +1,177 @@
 # Cadenza
 
-**Un singur terminal pentru orice agent ACP, cu aceleași taste și aceleași instrumente.**
+**One terminal for any ACP agent.**
 
-`cadenza-acp` este un client de terminal pentru agenți
-[ACP v1](https://agentclientprotocol.com/protocol/v1/initialization). Îi spune
-terminalului ce face agentul prin
-[OSC 7501](https://www.superlogical.com/rex/docs/build/program-status), revizia
-0.4. [Ce am verificat, cu ce agenți și de ce un client propriu](EVALUARE.md) ·
-[Ce se poate cere fiecărui agent, și cum stă lângă Hydra și acpx](COMPATIBILITATE.md)
+Cadenza is a terminal client for coding agents that speak the
+[Agent Client Protocol](https://agentclientprotocol.com/protocol/v1/initialization) (ACP v1): Claude
+Code, Codex, Antigravity, Devin, Grok, Kimi, Muse, OpenCode, Qwen, Vibe, or any other ACP command. The
+keys, the MCP servers and the permission prompts are the same with all of them.
+
+- **It leaves your setup alone.** Cadenza never edits an agent's or a project's configuration.
+- **Sessions come back as you left them,** including the mode, which some agents silently change.
+- **Another program can drive it,** with or without a terminal, and learns what the agent accepted before
+  the first prompt is sent.
+- **The terminal knows what is going on:** working, blocked, done or failed, over
+  [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status).
+
+More: [Host API](crates/cadenza-host/README.md) ·
+[Compatibility, and comparison with Hydra and acpx](COMPATIBILITY.md) · [Evaluation](EVALUATION.md)
+
+## Install
+
+You need Rust 1.95 or later, and at least one [agent](#agents).
 
 ```sh
-cargo run                          # alegi dintre agenții instalați
-cargo run -- devin                 # sau alt agent cunoscut, vezi mai jos
-cargo run -- -- my-agent acp       # orice altă comandă ACP
-cargo run -- devin --resume ID     # continuă o sesiune; la ieșire clientul scrie comanda întreagă
+cargo install --git https://github.com/ngvoicu/cadenza cadenza-acp --locked
 ```
 
-| Tastă | Efect |
+Cadenza is developed and tested on macOS. On Linux it is only checked to compile. Windows is not
+supported.
+
+## Use
+
+```sh
+cadenza-acp                       # choose from the agents you have installed
+cadenza-acp claude                # start one by name
+cadenza-acp -- my-agent acp       # any other ACP command
+cadenza-acp claude --resume ID    # go on with a session; the full command is printed when you quit
+```
+
+| Key | Effect |
 |---|---|
-| Enter · Ctrl+J | trimite · linie nouă |
-| / | deschide meniul de comenzi. Tab completează, Esc îl închide. |
-| @ · Ctrl+V | [atașează](#fișiere-și-imagini) un fișier din proiect · imaginea sau fișierele din clipboard |
-| Ctrl+F | [caută](#căutare-și-copiere) în conversație |
-| Shift+Tab · Ctrl+T | trece la următorul nivel de effort · la următorul mod |
-| Ctrl+L | deschide lista de modele |
-| Tab | mută tastele între ciornă și cererea agentului |
-| Ctrl+O | arată tot ce au scris și au schimbat instrumentele, sau doar esențialul |
-| ↑ ↓ · Enter | alege · confirmă. La permisiuni nimic nu este ales dinainte. |
-| Esc | oprește tura sau renunță la întrebare |
-| ↑ ↓ · rotiță · PgUp PgDn | derulează conversația. Într-o ciornă cu mai multe linii, ↑ ↓ mută întâi cursorul. |
-| Ctrl+P · Ctrl+N | aduce o cerere anterioară · următoare |
-| Ctrl+C | oprește tura, golește ciorna, apoi iese |
+| Enter · Ctrl+J | send · new line |
+| `/` | open the command menu; Tab completes, Esc closes |
+| `@` · Ctrl+V | [attach](#files-and-images) a file from the project · the image or files on the clipboard |
+| Ctrl+F | [search](#search-and-copy) the conversation |
+| Shift+Tab · Ctrl+T | next effort level · next mode |
+| Ctrl+L | list the models |
+| Tab | move the keys between your draft and the agent's request |
+| Ctrl+O | show everything the tools wrote and changed, or only the essentials |
+| ↑ ↓ · Enter | choose · confirm. In permission prompts nothing is preselected. |
+| ↑ ↓ · wheel · PgUp PgDn | scroll. In a draft of several lines, ↑ ↓ move the cursor first. |
+| Ctrl+P · Ctrl+N | previous · next prompt |
+| Esc | stop the turn, or dismiss the question |
+| Ctrl+C | stop the turn, then clear the draft, then quit |
+| Ctrl+D | quit, if the draft is empty |
 
-O cerere a agentului preia tastele numai dacă ciorna este goală și nu ai un meniu sau
-o căutare deschisă.
+A request from the agent takes the keys only when your draft is empty and no menu or search is open. A
+permission prompt shows the whole command, or every change under the full path of the file.
 
-## Comenzi
+### Commands
 
-| Comandă | Efect |
+| Command | Effect |
 |---|---|
-| `/model` · `/effort` · `/mode` | alege modelul, nivelul de gândire, modul de lucru |
-| `/copy` | copiază un răspuns sau codul din el |
-| `/new` · `/resume` · `/quit` | sesiune nouă · o sesiune anterioară · ieșire |
+| `/model` · `/effort` · `/mode` | choose the model, the effort level, the working mode |
+| `/copy` | copy an answer, or the code in it |
+| `/new` · `/resume` · `/quit` | new session · an earlier one from this folder · leave |
 
-`/model swe 2.1` deschide lista filtrată, iar `/effort high` schimbă direct.
-Modul se schimbă cu `/mode` sau cu Ctrl+T, și la agenții care își anunță
-modurile în forma mai veche a protocolului, cum face Grok.
+`/model swe 2.1` opens the list filtered, and `/effort high` applies the value directly. Every other
+setting that the agent announces has a command of its own. The menu lists only what the agent can do,
+and shows only values that it has confirmed.
 
-Celelalte setări ale agentului au câte o comandă cu numele lor. În listă apar
-numai comenzile pe care agentul le poate îndeplini, iar valorile afișate sunt
-cele confirmate de el.
+The agent's own commands are in the same menu. If one has the name of a Cadenza command, type two
+slashes: `//model` reaches the agent as `/model`.
 
-În același meniu sunt comenzile agentului. Dacă una are numele unei comenzi a
-clientului, se scrie cu două bare: `//model` ajunge la agent ca `/model`.
+### Resuming a session
 
-`/resume` cere agentului celelalte sesiuni din folderul curent și refolosește
-`session/load`. Istoricul primit se afișează, dar nu schimbă starea. Dacă
-sesiunea nu se deschide, clientul arată motivul și nu creează alta în loc. Un
-agent care nu poate încărca sesiuni nu primește cererea deloc.
+`/resume` and `--resume` use the agent's own history. If the session cannot be opened, Cadenza says why
+and does not create another in its place. Once you leave a session, nothing it still sends is shown in the
+new one, and its late requests are cancelled.
 
-Unii agenți redeschid o sesiune în alt mod decât cel în care ai lăsat-o, uneori
-unul care le permite mai mult, fără să spună. De aceea comanda scrisă la ieșire
-poartă și modul: `cadenza-acp codex --resume ID --mode agent`. Clientul îl pune la
-loc și verifică răspunsul agentului înainte să plece prima cerere. La fel face când te întorci cu
-`/resume` la o sesiune părăsită în același proces. Dacă modul de dinainte nu este
-cunoscut sau nu poate fi pus la loc, clientul arată modul de acum și nu trimite
-nimic până nu îl accepți sau alegi altul.
+Some agents reopen a session in a different mode, sometimes a more permissive one, without saying so. The
+command printed when you quit therefore includes the mode: `cadenza-acp codex --resume ID --mode agent`.
+Cadenza restores it and checks the agent's answer before the first prompt goes out. If it does not know the
+earlier mode, or cannot restore it, it shows the current one and sends nothing until you accept it or
+choose another.
 
-O sesiune părăsită nu mai apare în cea nouă. Ce mai spune agentul în ea, sau
-subagenții ei, nu se afișează, iar cererile întârziate se anulează.
+### Files and images
 
-## Căutare și copiere
+`@` at the start of a word lists the files of the current folder, without those ignored by git. Any part
+of the path matches. Ctrl+V attaches the image on the clipboard, or files copied in Finder.
 
-Ctrl+F caută în conversația deschisă, și în istoricul unei sesiuni reluate, și
-în cod, fără să țină cont de majuscule. Pornește de la ce vezi pe ecran în sus.
-Enter sau ↑ merge la potrivirea dinainte, ↓ la următoarea, iar titlul arată a
-câta este. Esc sau Ctrl+C închide căutarea și lasă ciorna și cursorul cum erau. Căutarea
-vede ce este afișat: Ctrl+O arată tot ce au scris instrumentele, ca să poată fi
-căutat.
-
-`/copy` listează răspunsurile agentului, de la ultimul, și fiecare bloc de cod
-din ele. `/copy rust` arată numai codul Rust. Se copiază textul original, cu
-taburile și liniile lui, fără culori și fără rupturile de la marginea
-ecranului. Dacă nu se poate scrie în clipboard, clientul spune de ce. Pe Linux
-cu X11, textul copiat dispare odată cu clientul dacă nu rulează un manager de
-clipboard.
-
-## Fișiere și imagini
-
-`@` la început de cuvânt deschide lista fișierelor din folderul curent, fără
-cele ignorate de git. Orice parte din cale le găsește, cu spații și diacritice.
-Enter sau Tab atașează fișierul ales. O adresă de e-mail sau un text lipit nu
-atașează nimic.
-
-Ctrl+V atașează imaginea din clipboard, ca `[image 1]`, sau fișierele copiate
-în Finder. Pe macOS, Cmd+V lipește numai text, fiindcă atât trimite terminalul.
-
-Sub ciornă scrie ce se trimite. Un atașament ține de numele lui din text:
-Backspace după nume îl șterge întreg, iar atașamentul pleacă odată cu el.
-Ctrl+P aduce cererea anterioară cu tot cu atașamente.
-
-| Ce atașezi | Ce primește agentul |
+| Attachment | What the agent gets |
 |---|---|
-| Un fișier | un link (`resource_link`). Îl citește singur, cu instrumentele și permisiunile lui. |
-| O imagine PNG, JPEG, GIF sau WebP | imaginea însăși, dacă anunță că primește imagini |
+| A file | a link (`resource_link`). The agent reads it with its own tools and permissions. |
+| A PNG, JPEG, GIF or WebP image | the image itself, if the agent accepts images |
 
-Dacă un fișier a dispărut sau agentul nu primește imagini, clientul spune care
-este problema, nu trimite nimic și păstrează ciorna. Imaginile pleacă la
-mărimea lor. Clientul nu le micșorează și nu cunoaște limitele modelelor.
-[Ce au făcut agenții reali cu ele](EVALUARE.md#fișiere-și-imagini-22-decembrie).
+The line below the draft says what will be sent. An attachment lasts as long as its name in the text:
+Backspace right after the name removes both. Ctrl+P brings back a prompt with its attachments. If a file is
+gone, or the agent takes no images, nothing is sent and the draft is kept. Images are sent at full size.
 
-## Agenți
+On macOS use Ctrl+V: Cmd+V pastes only text, because that is all the terminal passes on.
 
-| Nume | Ce pornește |
+### Search and copy
+
+Ctrl+F searches what is shown, upwards from where you are and ignoring case, including the history of a
+resumed session. Enter or ↑ goes to the previous match and ↓ to the next. To search the full output of
+the tools, show it first with Ctrl+O.
+
+`/copy` lists the agent's answers and each block of code in them; `/copy rust` lists only the Rust code.
+You get the original text, without colours or line breaks added by the screen. On Linux with X11, copied
+text is lost when Cadenza exits unless a clipboard manager is running.
+
+## Agents
+
+| Name | What it runs |
 |---|---|
-| `agy` | Google Antigravity, `agy acp --process-per-session` |
-| `claude` | Claude Code, prin adaptorul `claude-agent-acp` |
-| `codex` | Codex, prin adaptorul `codex-acp` |
+| `agy` | Google Antigravity: `agy acp --process-per-session` |
+| `claude` | Claude Code, through the `claude-agent-acp` adapter |
+| `codex` | Codex, through the `codex-acp` adapter |
 | `devin` | `devin acp --process-model in-process` |
 | `grok` | `grok --no-auto-update agent stdio` |
-| `kimi` | Kimi Code, `kimi acp` |
+| `kimi` | Kimi Code: `kimi acp` |
 | `muse` | `muse acp` |
 | `opencode` | `opencode acp` |
-| `qwen` | Qwen Code, `qwen --acp` |
+| `qwen` | Qwen Code: `qwen --acp` |
 | `vibe` | `vibe-acp` |
 
-Claude Code și Codex nu vorbesc singure ACP. Adaptoarele cer Node.js și le
-instalezi tu:
+Cadenza installs nothing. If an agent's program is missing, it says which one. Claude Code and Codex need
+an adapter, which requires Node.js:
 
 ```sh
 npm install -g @agentclientprotocol/claude-agent-acp
 npm install -g @agentclientprotocol/codex-acp
 ```
 
-Dacă programul unui agent lipsește, `cadenza-acp` spune care și se oprește. Nu
-instalează nimic singur. Fiecare adaptor vine cu propria copie a agentului.
-Ca să folosească programul instalat de tine, setează `CLAUDE_CODE_EXECUTABLE`
-sau `CODEX_PATH`. Adaptoarele de azi cer cel puțin Claude Code 2.1.327 și Codex
-0.166.0. Dacă adaptorul și programul nu se potrivesc, clientul arată eroarea
-adaptorului, cu motivul.
+Each adapter comes with its own copy of the agent. To use the one you installed, set
+`CLAUDE_CODE_EXECUTABLE` or `CODEX_PATH`. Adapters 0.119.2 and 2.17.0 ask for at least Claude Code 2.1.327
+and Codex 0.166.0.
 
-**Autentificarea** rămâne a agentului. Când o cere, alegi tu metoda; nimic nu
-este ales dinainte. Dacă metoda este o comandă a agentului, clientul îi lasă
-terminalul până se termină, apoi revine la conversație și la ciornă.
+**Signing in** stays with the agent. When it asks, you choose the method. If that is a command of the
+agent, it gets the terminal until it finishes, and then your conversation and draft come back.
 
-[Ce am verificat cu fiecare și pe ce versiuni](EVALUARE.md#cinci-agenți-noi-cu-furnizor-simulat-22-decembrie)
+### Adding your own
 
-### Configurațiile rămân ale tale
-
-Cadenza nu modifică agenții instalați și nici configurațiile lor, personale sau ale proiectului:
-`AGENTS.md`, `CLAUDE.md`, `QWEN.md`, `settings.json`, `config.toml` și cele asemenea. Nu le creează,
-nu le editează, nu le înlocuiește și nu le șterge, nici măcar temporar. Nu instalează acolo hooks,
-skill-uri sau extensii. Regula este valabilă pentru orice agent, și pentru cei adăugați de acum
-înainte.
-
-Lucrează numai prin ACP, prin argumente și variabile de mediu date procesului pornit, prin servere
-MCP date sesiunii și, la nevoie, printr-un folder temporar al ei. Ce ar cere modificarea
-configurației originale este raportat ca indisponibil, cu motivul.
-
-Agentul își scrie singur istoricul, autentificarea și fișierele de stare, ca atunci când îl pornești
-direct. Dacă alegi în terminal un răspuns permanent, de tipul „permite mereu”, unii agenți îl scriu
-în setările proiectului. O aplicație care conduce sesiunea nu primește asemenea răspunsuri.
-
-[Ce am comparat, pe fiecare agent](EVALUARE.md#configurațiile-originale-23-decembrie)
-
-### Agenții tăi
-
-Pe ai tăi îi adaugi în `~/.config/cadenza/agents.json`. Dacă `XDG_CONFIG_HOME` este setat,
-fișierul stă acolo, în `cadenza/agents.json`:
+List them in `~/.config/cadenza/agents.json`, or in `cadenza/agents.json` under `XDG_CONFIG_HOME` if that is
+set:
 
 ```json
 {
   "agents": {
-    "lucru": { "command": "my-agent", "args": ["acp"], "env": { "MY_AGENT_PROFILE": "lucru" } }
+    "work": { "command": "my-agent", "args": ["acp"], "env": { "MY_AGENT_PROFILE": "work" } }
   }
 }
 ```
 
-Apoi `cadenza-acp lucru` îl pornește, iar lista de la pornire îl arată dacă
-este instalat. Un nume deja cunoscut, de exemplu `devin`, pornește ce scrii tu.
-`args` și `env` pot lipsi. Fișierul se citește la pornire, iar o greșeală în
-el oprește pornirea, cu motivul exact.
+`cadenza-acp work` now starts it. An entry with a known name, such as `devin`, replaces the built-in one.
+`args` and `env` are optional. A mistake in the file stops the start, with the exact reason.
 
-## Servere MCP
+### Your configuration stays yours
 
-Serverele din `~/.config/cadenza/mcp.json` ajung la orice agent pornești, pe
-lângă ale lui. Dacă `XDG_CONFIG_HOME` este setat, fișierul stă acolo, în
-`cadenza/mcp.json`. Exemplu cu un browser și cu un server la distanță:
+Cadenza does not create, edit, replace or delete the configuration of an agent or a project: `AGENTS.md`,
+`CLAUDE.md`, `settings.json`, `config.toml` and the like, not even temporarily. It installs no hooks, skills
+or extensions there. It works only through ACP, through the arguments and environment of the process it
+starts, through MCP servers given to the session and, where needed, a temporary folder of its own.
+Anything that would need more is reported as unavailable.
+
+The agent still writes its own history, sign-in and state, as it does when you start it directly. If you
+choose a permanent answer in the terminal, such as “always allow”, some agents save it in the project's
+settings. [What was compared, for each agent](EVALUATION.md#configuration-files-are-left-alone)
+
+## MCP servers
+
+The servers in `~/.config/cadenza/mcp.json` (or `cadenza/mcp.json` under `XDG_CONFIG_HOME`) are given to
+every agent you start, in addition to its own:
 
 ```json
 {
@@ -197,114 +182,82 @@ lângă ale lui. Dacă `XDG_CONFIG_HOME` este setat, fișierul stă acolo, în
 }
 ```
 
-Fără `--headless` browserul are fereastră. Un program primește opțional `env`.
-O cale relativă, ca `./bin/server`, pornește de la folderul curent. Valorile se
-trimit exact cum sunt scrise, fără înlocuirea variabilelor. Lista se citește la pornire, iar agentul o
-primește la fiecare sesiune nouă sau reluată. Conversația începe cu numele
-serverelor date agentului.
+Without `--headless`, that browser has a window. A program can also have `env`. A relative path, such as `./bin/server`, starts from the current folder.
+Values are passed on exactly as written; variables are not expanded. The file is read at startup, and the
+conversation begins with the names of the servers given to the agent.
 
-Browserul a mers cu Devin, Vibe și OpenCode, iar un instrument de test și cu Grok și Muse.
+The agent decides when to ask for permission, and some rarely do:
 
-Muse Code pornește serverele primite numai într-un folder pe care îl consideră de
-încredere. Altfel, numele lor apar în conversație, dar instrumentele lipsesc. Ca să
-accepți orice folder, adaugă în [`agents.json`](#agenții-tăi) un agent cu
-`"command": "muse", "args": ["acp", "--trust-workspace"]`. Muse citește atunci și
-regulile, și skill-urile din proiect.
+- **OpenCode** does not ask before MCP tools by default. Add a
+  [rule to its configuration](EVALUATION.md#opencode) to make it ask.
+- **Grok** takes over the automatic mode of Claude Code if `defaultMode` is `auto` in
+  `~/.claude/settings.json`.
+- **Muse** has a model that approves commands by itself. It also starts the servers it is given only in
+  folders it trusts. To trust every folder, [add an agent](#adding-your-own) with
+  `"command": "muse", "args": ["acp", "--trust-workspace"]`; Muse then also reads the project's rules and
+  skills.
 
-Agentul hotărăște când cere permisiune. Grok preia modul automat din
-`~/.claude/settings.json`, dacă acolo `defaultMode` este `auto`, și atunci
-poate folosi un instrument fără să întrebe. Muse are un model care aprobă singur
-comenzile, și în modul „Ask before unmatched actions”. OpenCode nu întreabă implicit
-pentru instrumentele MCP: [regula care îl face să întrebe](EVALUARE.md#opencode-267-22-decembrie).
+## Driving it from another program
 
-## Din alt program
+An application can start `cadenza-acp`, send prompts, follow what happens and answer the agent's
+requests. It can also set the system prompt, the tools and what is inherited from the user, as far as the
+agent allows. A report says what was applied before any prompt is sent.
 
-O altă aplicație poate porni `cadenza-acp` și poate conduce sesiunea: trimite prompturi,
-primește ce se întâmplă și răspunde la cererile agentului. Ea hotărăște ce are voie
-sesiunea și află ce s-a aplicat înainte ca vreun prompt să ajungă la agent.
-
-| Comandă | Cum lucrează |
+| Command | How it works |
 |---|---|
-| `cadenza-acp --headless` | fără terminal, prin stdin și stdout |
-| `cadenza-acp --host SOCKET` | lângă terminal: omul vede conversația și poate scrie și el, iar aplicația ascultă pe socket |
+| `cadenza-acp --headless` | without a terminal, over stdin and stdout |
+| `cadenza-acp --host SOCKET` | next to a terminal: the user sees the conversation and can type too, while the application listens on the socket |
 
-În conversație, prompturile aplicației sunt marcate cu `[host]`. O cerere la care răspunde
-aplicația se vede în terminal, dar nu se poate aproba de acolo.
+In the conversation, the application's prompts are marked `[host]`. A request that the application answers is
+shown in the terminal, but cannot be approved there.
 
-[Contractul întreg](crates/cadenza-host/README.md). Aceeași sesiune, scrisă numai cu ce vine cu
-limbajul: [TypeScript](crates/cadenza-acp/examples/host.ts) ·
-[Go](crates/cadenza-acp/examples/host.go) · [Rust](crates/cadenza-acp/examples/host.rs) ·
-[Python](crates/cadenza-acp/examples/host.py), care merge și lângă un terminal.
+[The contract](crates/cadenza-host/README.md), and the same session in
+[TypeScript](crates/cadenza-acp/examples/host.ts), [Go](crates/cadenza-acp/examples/host.go),
+[Rust](crates/cadenza-acp/examples/host.rs) and [Python](crates/cadenza-acp/examples/host.py).
 
-## Aspect
+## What the terminal is told
 
-Așezarea în pagină și culorile sunt cele din tema `dark` a lui Pi. Mesajele
-omului și instrumentele stau pe fundal colorat, iar starea agentului este pe
-linia de deasupra ciornei. Subsolul arată folderul, branch-ul, costul,
-contextul, modelul, nivelul de gândire și modul, dacă agentul le trimite.
+### Status: OSC 7501
 
-Răspunsurile agentului sunt Markdown, cu tabele și cod colorat. Linkurile
-`http` și `https` se deschid din terminal, prin OSC 8. Dacă textul unui link
-arată altă adresă decât cea reală, adresa reală apare lângă el. Linkurile spre
-fișiere rămân text.
+Cadenza implements revision 0.4 of the
+[Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status). It asks the terminal
+once at startup. If there is no answer, it reports nothing.
 
-| Terminal | Cum se deschide un link |
+| What happens | Status of the session |
 |---|---|
-| Cu linkuri OSC 8 | cum cere terminalul, de obicei Cmd+click |
-| Terminal-ul Apple | [Cmd+dublu-clic](https://support.apple.com/guide/terminal/trmlshtcts/mac) pe adresa scrisă după fiecare link. Încă neverificat cu clientul. |
+| The session is not open yet | none |
+| The agent is waiting for you | `idle` |
+| A turn is running | `working`, with the current step or tool, and `progress` if there is a plan |
+| It needs a permission, an answer or a sign-in | `blocked`, with `permission`, `question` or `auth` |
+| The turn ended normally | `done`, with the first line of the agent's last message |
+| A limit, a refusal, an error, or the agent stopped | `error`, with the reason |
+| The turn was cancelled | `idle` |
+| You press a key after `done` or `error` | `idle`; it stays `error` if the agent has stopped |
+| Cadenza exits | `clear` |
 
-O cerere de permisiune arată comanda întreagă sau fiecare modificare, sub calea
-completă a fișierului.
+Each subagent announced through
+[`subagent_update`](https://agentclientprotocol.com/protocol/v1/subagents) has a record of its own, such as
+`agent-1` or `agent-1/agent-2`. If one waits for a permission, that one is `blocked` and the session stays
+`working`. Esc stops the turn, but a subagent's request stays until you answer it or the agent says that the
+subagent has stopped.
 
-## OSC 7501
+If the agent goes on by itself after the turn has ended, the status stays `done`: ACP v1 does not say when
+such work finishes.
 
-Clientul întreabă terminalul o singură dată, înainte de a citi tastele. Dacă
-nu primește răspuns, nu trimite nicio stare.
+### Bringing the session back: OSC 7577
 
-| Ce se întâmplă | Înregistrarea sesiunii |
-|---|---|
-| Sesiunea nu este încă deschisă | niciuna |
-| Agentul așteaptă o instrucțiune | `idle` |
-| O tură este în curs | `working`, cu pasul din plan sau ultimul instrument în `msg` și cu `progress` din plan |
-| Cere o permisiune, pune o întrebare, cere autentificare | `blocked` cu `permission`, `question` sau `auth` |
-| Tura s-a încheiat cu `end_turn` | `done`, cu prima linie a ultimului mesaj al agentului |
-| Limită atinsă, refuz, eroare, proces oprit | `error`, cu motivul |
-| Tura a fost anulată | `idle` |
-| Omul apasă o tastă după `done` sau `error` | `idle`. Dacă procesul agentului s-a oprit, rămâne `error`. |
-| Clientul se închide | `clear` |
+A terminal that knows the
+[Program Resume Protocol](https://www.superlogical.com/rex/docs/build/program-resume), revision 0.6, can
+start Cadenza again after it was closed or crashed. Cadenza reports the full command, with the agent, the
+session and the mode, and updates it when they change. The session returns with its history, without
+sending a prompt. When you quit, the command is withdrawn.
 
-Fiecare subagent anunțat prin [`subagent_update`](https://agentclientprotocol.com/protocol/v1/subagents)
-are înregistrarea lui, `agent-1`, iar cei porniți de el stau dedesubt,
-`agent-1/agent-2`. Când un subagent așteaptă o permisiune, el este `blocked`,
-iar sesiunea rămâne `working`. Esc oprește tura, dar cererea unui subagent
-rămâne până îi răspunzi sau până când agentul anunță că l-a oprit și pe el.
+A session in which nothing has been said yet is not reported, and neither is one started by another
+program. The command includes any agent arguments you wrote after `--`, and the terminal may save it, so
+keep secrets out of them. Environment variables are not part of it. The token that signs the reports stays
+with Cadenza; the agent never gets it.
 
-Mesajele se deosebesc după `messageId`, iar un
-[`notice`](https://agentclientprotocol.com/rfds/session-notices) se vede în
-conversație fără să ajungă în `done`. Un agent care nu trimite niciunul din ele,
-cum face Kimi când își compactează contextul, poate pune un text de serviciu
-înaintea răspunsului.
-
-Între două cereri una după alta clientul trimite `working`. Altfel, două
-cereri cu același text ar părea terminalului una singură.
-
-Dacă agentul continuă de la sine după sfârșitul turei, sesiunea rămâne
-`done`: ACP v1 nu anunță când se termină o astfel de lucrare.
-
-## Terminalul readuce sesiunea
-
-Un terminal care cunoaște
-[OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume), revizia 0.6, poate
-porni din nou Cadenza după ce a fost închis sau a căzut. Clientul îi spune comanda întreagă,
-cu agentul, sesiunea și modul, și o schimbă când se schimbă ele. Sesiunea revine cu istoricul ei,
-fără să trimită vreo cerere. Când ieși tu, comanda este retrasă.
-
-Nu se raportează o sesiune în care nu s-a spus încă nimic și nici una pornită de altă
-aplicație: pe aceea o reia aplicația. Comanda conține și argumentele agentului scrise după `--`, iar
-terminalul o poate salva, deci nu pune chei în ele. Variabilele de mediu nu se pot transmite. Codul
-cu care se semnează rapoartele rămâne numai la Cadenza, agentul nu îl primește.
-
-Rex rulează singur numai comenzile pentru care are o regulă. În `~/.config/rex/init.lua`:
+Rex runs only commands it has a rule for. In `~/.config/rex/init.lua`:
 
 ```lua
 local word = rex.match.name
@@ -314,51 +267,56 @@ rex.set("resume.trust.cadenza-mode", {
 })
 ```
 
-Regulile sunt pentru `cadenza-acp <agent>`, găsit prin `PATH`. Pornit prin cale, ca la `cargo run`,
-clientul raportează calea întreagă și regula trebuie să o conțină. O comandă proprie, scrisă după
-`--`, are nevoie de o regulă a ei. Modul se scrie în `command`, ca mai sus: trecut la `flags`,
-Rex 1.0.1 l-a luat din comanda cu care fusese pornit clientul, nu din cea raportată.
+These rules match `cadenza-acp <agent>` found through `PATH`. If you start Cadenza by its path, the rule must
+have that path. A command after `--` needs a rule of its own. Keep the mode in `command`: with it in `flags`,
+Rex 1.0.1 took the mode from the command Cadenza was first started with, not from the one it reported.
 
-## Cum este construit
+### Links
+
+Links in answers open from the terminal through OSC 8, usually with Cmd+click. If the text of a link shows a
+different address from the real one, the real one is written next to it. Links to files stay plain text. In
+Apple's Terminal the address is written after each link, to be opened with
+[Cmd+double-click](https://support.apple.com/guide/terminal/trmlshtcts/mac); this has not been tried there yet.
+
+## How it is built
 
 ```text
-Om ── terminal ── Cadenza ── ACP v1 / stdio ── agent ── model și instrumente
-         ▲         │   ▲                         └── servere MCP din lista ta
-         └ OSC 7501┘   └── JSON-RPC ── altă aplicație, dacă ea a pornit sesiunea
+you ── terminal ── Cadenza ── ACP v1 / stdio ── agent ── model and tools
+         ▲          │   ▲                         └── MCP servers from your list
+         └ OSC 7501 ┘   └── JSON-RPC ── another program, if it started the session
 ```
 
-Agentul păstrează autentificarea, execuția instrumentelor și istoricul. Clientul
-nu execută instrumente și nu salvează nimic: ID-ul sesiunii apare la ieșire, iar
-lista sesiunilor vine de la agent. Fiecare client pornește un singur proces de
-agent și la ieșire oprește numai ce a pornit. Comanda agentului și lista de
-servere vin numai de la tine sau de la aplicația care a pornit sesiunea, niciodată din
-proiectul deschis.
+The agent keeps the sign-in, runs the tools and stores the history. Cadenza runs no tools and saves
+nothing. It starts one agent process and, on exit, stops only what it started. The agent's command and the
+MCP servers come only from you, or from the program that started the session, never from the open project.
 
-Șase pachete, fiecare construit numai pe cele de deasupra lui:
-
-| Pachet | Rol | Depinde de |
+| Crate | Role | Uses |
 |---|---|---|
-| [`cadenza-osc7501`](crates/cadenza-osc7501/src/lib.rs) | protocolul 7501: raportul, interogarea, ce s-a schimbat | `base64` |
-| [`cadenza-osc7577`](crates/cadenza-osc7577/src/lib.rs) | protocolul 7577: comanda de reluare, semnată | `base64`, `sha2` |
-| [`cadenza-core`](crates/cadenza-core/src/lib.rs) | sesiunea, conversația, întrebările, setările și listele tale, fără ecran și fără ACP | `cadenza-osc7501` |
-| [`cadenza-acp-v1`](crates/cadenza-acp-v1/src/lib.rs) | procesul agentului și traducerea din ACP v1 | `cadenza-core` |
-| [`cadenza-host`](crates/cadenza-host/README.md) | traducerea dintre JSON-RPC și sesiune, pentru altă aplicație | `cadenza-core` |
-| [`cadenza-acp`](crates/cadenza-acp/src/main.rs) | programul: linia de comandă, tastele, ecranul, canalul spre altă aplicație | toate cinci |
+| [`cadenza-osc7501`](crates/cadenza-osc7501/src/lib.rs) | status protocol: report, query, what changed | |
+| [`cadenza-osc7577`](crates/cadenza-osc7577/src/lib.rs) | resume protocol: the signed command | |
+| [`cadenza-core`](crates/cadenza-core/src/lib.rs) | session, conversation, requests, settings and policy, without a screen and without ACP | `cadenza-osc7501` |
+| [`cadenza-acp-v1`](crates/cadenza-acp-v1/src/lib.rs) | the agent process, and translation from ACP v1 | `cadenza-core` |
+| [`cadenza-host`](crates/cadenza-host/README.md) | translation between JSON-RPC and the session | `cadenza-core` |
+| [`cadenza-acp`](crates/cadenza-acp/src/main.rs) | the program: command line, keys, screen, channel to another program | all five |
 
-În program, `src/platform` conține ce ține de sistemul de operare, iar
-`src/tui` ce se vede. `examples/fake_agent.rs` este un agent simulat, iar
-`tests/` pornește clientul real într-un terminal care aplică strict
-specificația. Testele rulează și exemplele de gazdă, deci cer `python3`, `node` (cel puțin 22.18)
-și `go`.
+The layout and colours are those of Pi's `dark` theme. The footer shows the folder, branch, cost, context,
+model, effort and mode, as far as the agent reports them.
+
+### Development
 
 ```sh
+cargo run -- claude
 cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-Folderul `probe/` încearcă agenții adevărați și pe ceilalți clienți, izolați și fără conturi. Nu face
-parte din teste: [cum se reface](COMPATIBILITATE.md#cum-se-reface).
+The tests start the real client in a terminal that follows the specification strictly, with a
+[simulated agent](crates/cadenza-acp/examples/fake_agent.rs). They also run the host examples, so they need
+`python3`, `node` 22.18 or later, and `go`.
 
-## Încă neimplementat
+The scripts in `probe/` try real agents and other clients, isolated and without accounts. They are not part
+of the tests: [how to run them](COMPATIBILITY.md#reproducing-this).
 
-Windows.
+## License
+
+[MIT](LICENSE)
