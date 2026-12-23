@@ -4,9 +4,10 @@
 mod convert;
 mod setup;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use agent_client_protocol::schema::ProtocolVersion;
@@ -24,7 +25,7 @@ use agent_client_protocol::{
     AcpAgent, AcpAgentConfig, Agent, Client, Error, ErrorCode, RequestCancellation, Result, is_connection_terminated,
     is_incoming_transport_closed,
 };
-use cadenza_core::agent::{AgentHandle, Answer, Ask, Askable, Asked, Build, Can, Command, Ending, Event};
+use cadenza_core::agent::{self, AgentHandle, Answer, Ask, Askable, Asked, Build, Can, Command, Ending, Event, Update};
 use cadenza_core::config::AgentProfile;
 use cadenza_core::settings::Setting;
 use futures::channel::{mpsc, oneshot};
@@ -50,6 +51,8 @@ struct Shared {
     setups: Setups,
     /// How many times the agent has asked the person something.
     asked: AtomicU64,
+    /// The subagents known only by the marks on what they say.
+    marked: Mutex<HashSet<agent::SessionId>>,
 }
 
 /// Starts `agent` in `cwd`, where it may ask for what is `askable`, and tells what it says, in order.
@@ -61,7 +64,12 @@ pub fn start(
     tell: impl Fn(Event) + Send + Sync + 'static,
 ) -> (Handle, JoinHandle<()>) {
     let (sender, commands) = mpsc::unbounded();
-    let shared = Arc::new(Shared { tell: Box::new(tell), setups: Setups::default(), asked: AtomicU64::new(0) });
+    let shared = Arc::new(Shared {
+        tell: Box::new(tell),
+        setups: Setups::default(),
+        asked: AtomicU64::new(0),
+        marked: Mutex::default(),
+    });
     let thread = std::thread::spawn(move || {
         let config = AcpAgentConfig::new(agent.command).args(agent.args).envs(agent.env);
         let ended = futures::executor::block_on(connect(AcpAgent::new(config), cwd, askable, commands, &shared));
@@ -85,8 +93,11 @@ async fn connect(
             async move |notification: SessionNotification, _| {
                 let SessionNotification { session_id, update, .. } = notification;
                 let settings = on_update.setups.follow(&session_id, &update);
+                let subagent = convert::marked(&update);
                 if let Some(update) = settings.or_else(|| convert::update(update)) {
-                    on_update.tell(Event::Update(convert::session(&session_id), update));
+                    let session = convert::session(&session_id);
+                    let speaks = subagent.map(|(subagent, title)| on_update.introduce(&session, subagent, title));
+                    on_update.tell(Event::Update(speaks.unwrap_or(session), update));
                 }
                 Ok(())
             },
@@ -159,6 +170,20 @@ impl Shared {
         (self.tell)(event);
     }
 
+    /// Tells of a `subagent` of `session` before it is first heard, as the agent does not. Gives it.
+    fn introduce(
+        &self,
+        session: &agent::SessionId,
+        subagent: agent::SessionId,
+        title: Option<String>,
+    ) -> agent::SessionId {
+        if self.marked.lock().unwrap_or_else(PoisonError::into_inner).insert(subagent.clone()) {
+            let update = Update::Subagent { session: subagent.clone(), title, doing: None };
+            self.tell(Event::Update(session.clone(), update));
+        }
+        subagent
+    }
+
     /// Asks the person `what`, given the way back. Gives its number, and where the answer comes in.
     fn ask<T: Send + 'static>(&self, what: impl FnOnce(Answer<T>) -> Asked) -> (u64, oneshot::Receiver<T>) {
         let id = self.asked.fetch_add(1, Ordering::Relaxed);
@@ -170,7 +195,7 @@ impl Shared {
     }
 
     /// A setting was to be another, unless the agent went away.
-    fn set(&self, number: u64, session: cadenza_core::agent::SessionId, outcome: Result<Vec<Setting>>) {
+    fn set(&self, number: u64, session: agent::SessionId, outcome: Result<Vec<Setting>>) {
         match outcome {
             Err(error) if is_gone(&error) => {}
             outcome => {

@@ -442,6 +442,25 @@ fn ways_to_sign_in(way: Way, args: &[&str], requests: Value) -> (Host, Value) {
 }
 
 #[test]
+fn what_a_subagent_says_is_not_taken_for_the_agents_own_words() {
+    let mut host = Host::started(Way::Beside, &[], json!({}));
+    assert_eq!(host.turn("marked subagent"), "finished");
+    let of = |method: &str| -> Vec<Value> {
+        let told = host.told.iter().filter(|told| told["method"] == method);
+        told.map(|told| told["params"].clone()).collect()
+    };
+    assert_eq!(
+        of("subagent"),
+        [json!({"session": "sess/root:1", "subagent": "child:1", "title": "Reviewer", "turn": 1})]
+    );
+    let said = of("message").into_iter().map(|it| (it["session"].clone(), it["text"].clone()));
+    let expected = [("child:1", "All"), ("child:1", " good"), ("sess/root:1", "Reviewed")];
+    assert_eq!(said.collect::<Vec<_>>(), expected.map(|(session, text)| (json!(session), json!(text))));
+    host.terminal().wait_screen("[Reviewer] All good");
+    host.terminal().wait_root("done Reviewed");
+}
+
+#[test]
 fn a_command_to_sign_in_is_there_only_for_the_person_at_the_terminal() {
     let by_command = json!({"id": "code", "name": "Sign in with a code", "needs_terminal": true});
     let by_browser = json!({"id": "browser", "name": "Sign in with a browser", "needs_terminal": false});

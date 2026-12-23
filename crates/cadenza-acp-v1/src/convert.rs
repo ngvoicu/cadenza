@@ -91,6 +91,20 @@ pub fn value(value: Value) -> SessionConfigOptionValue {
     }
 }
 
+/// The subagent that says `update`, and its title, where the agent tells it as said by the session
+/// itself and only marks it: OpenCode with the subagent's session, Qwen with the tool call it is for.
+pub fn marked(update: &SessionUpdate) -> Option<(SessionId, Option<String>)> {
+    let (SessionUpdate::AgentMessageChunk(chunk) | SessionUpdate::AgentThoughtChunk(chunk)) = update else {
+        return None;
+    };
+    let meta = chunk.meta.as_ref()?;
+    let (id, title) = match meta.get("opencode/child-session") {
+        Some(child) => (child.get("id"), child.get("title")),
+        None => (meta.get("parentToolCallId"), meta.get("subagentType")),
+    };
+    Some((id?.as_str()?.into(), title.and_then(|title| title.as_str()).map(str::to_owned)))
+}
+
 /// None when there is nothing in it for the core.
 pub fn update(update: SessionUpdate) -> Option<Update> {
     let said = |by: Speaker, chunk: acp::ContentChunk| Update::Said {
@@ -103,7 +117,7 @@ pub fn update(update: SessionUpdate) -> Option<Update> {
             said => content(said),
         },
     };
-    Some(match update {
+    let update = match update {
         SessionUpdate::UserMessageChunk(chunk) => said(Speaker::Person, chunk),
         SessionUpdate::AgentMessageChunk(chunk) => said(Speaker::Agent, chunk),
         SessionUpdate::AgentThoughtChunk(chunk) => said(Speaker::Thought, chunk),
@@ -158,7 +172,9 @@ pub fn update(update: SessionUpdate) -> Option<Update> {
             cost: usage.cost.map(|cost| Cost { amount: cost.amount, currency: cost.currency }),
         }),
         _ => return None,
-    })
+    };
+    let is_empty = matches!(&update, Update::Said { text, .. } if text.is_empty());
+    (!is_empty).then_some(update)
 }
 
 /// A text that may be left as it was, which is none, or taken back, which leaves it empty.
@@ -211,16 +227,19 @@ fn tool_name(said: Option<String>, meta: Option<&acp::Meta>) -> Option<String> {
 
 pub fn change(update: acp::ToolCallUpdate) -> (CallId, ToolChange) {
     let fields = update.fields;
-    // Qwen asks with only what the tool is given for a title, which does not tell the tool.
+    // Qwen asks with only what the tool is given for a title. The name tells which tool that is: the
+    // title it had before may be of the tool that calls it.
     let is_input = |title: &String| {
         fields
             .raw_input
             .as_ref()
             .is_some_and(|raw| serde_json::from_str(title).is_ok_and(|told: serde_json::Value| told == *raw))
     };
+    let name = tool_name(fields.name, update.meta.as_ref());
+    let title = fields.title.and_then(|title| if is_input(&title) { name.clone() } else { Some(title) });
     let change = ToolChange {
-        name: tool_name(fields.name, update.meta.as_ref()),
-        title: fields.title.filter(|title| !is_input(title)),
+        name,
+        title,
         status: fields.status.map(status),
         is_read: fields.kind.map(|kind| kind == ToolKind::Read),
         content: fields.content.map(contents),
@@ -415,6 +434,21 @@ mod tests {
     }
 
     #[test]
+    fn what_a_subagent_says_is_told_by_the_mark_on_it() {
+        let marked = |kind: &str, meta: Json| {
+            let update = json!({"sessionUpdate": kind, "content": text("a"), "_meta": meta});
+            super::marked(&serde_json::from_value(update).expect("an update"))
+        };
+        let of = |id: &str, title: &str| Some((id.into(), Some(title.to_owned())));
+        let opencode = json!({"opencode/child-session": {"id": "ses_2", "parentID": "ses_1", "title": "Helper"}});
+        assert_eq!(marked("agent_message_chunk", opencode), of("ses_2", "Helper"));
+        let qwen = json!({"parentToolCallId": "call_1", "subagentType": "general-purpose"});
+        assert_eq!(marked("agent_thought_chunk", qwen.clone()), of("call_1", "general-purpose"));
+        assert_eq!(marked("user_message_chunk", qwen), None);
+        assert_eq!(marked("agent_message_chunk", json!({"usage": {"inputTokens": 1}})), None);
+    }
+
+    #[test]
     fn what_is_said_is_told_by_whom_and_what_is_no_text_is_named() {
         let said = |by, message: Option<&str>, text: &str| {
             Some(Update::Said { by, message: message.map(Into::into), text: text.to_owned() })
@@ -433,6 +467,7 @@ mod tests {
         ] {
             assert_eq!(sent(chunk("agent_message_chunk", content)), said(Speaker::Agent, Some("m"), named));
         }
+        assert_eq!(sent(chunk("agent_message_chunk", text(""))), None);
     }
 
     #[test]
@@ -473,6 +508,10 @@ mod tests {
             let Some(Update::ToolChanged(_, change)) = sent(titled) else { panic!("no change") };
             assert_eq!(change.title.as_deref(), told, "a title is more than what the tool is given");
         }
+        let asked = json!({"sessionUpdate": "tool_call_update", "toolCallId": "1", "title": "{}", "rawInput": {},
+            "_meta": {"toolName": "mcp__a__b"}});
+        let Some(Update::ToolChanged(_, change)) = sent(asked) else { panic!("no change") };
+        assert_eq!(change.title.as_deref(), Some("mcp__a__b"), "or it would be asked for under another's title");
         let named = json!({"sessionUpdate": "tool_call_update", "toolCallId": "1", "_meta": {"toolName": "mcp__a__b"}});
         assert!(
             matches!(sent(named), Some(Update::ToolChanged(_, change)) if change.name.as_deref() == Some("mcp__a__b"))

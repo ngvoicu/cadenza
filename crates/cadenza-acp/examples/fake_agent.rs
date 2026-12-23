@@ -462,6 +462,18 @@ impl Agent {
                 );
                 say("Reviewed");
             }
+            // As OpenCode and Qwen do: what the subagent says is told as said here, with a mark.
+            "marked subagent" => {
+                let marked = json!({"opencode/child-session": {"id": "child:1", "title": "Reviewer"}});
+                for text in ["All", " good"] {
+                    let content = json!({"type": "text", "text": text});
+                    update(
+                        &current(),
+                        json!({"sessionUpdate": "agent_message_chunk", "content": content, "_meta": marked}),
+                    );
+                }
+                say("Reviewed");
+            }
             // It does not take its question back, as it need not.
             "stop a subagent" => {
                 subagent(&current(), "child:1", "Reviewer", json!({"state": "running"}));
