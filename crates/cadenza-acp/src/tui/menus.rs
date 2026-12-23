@@ -12,12 +12,15 @@ use cadenza_core::transcript::Kind;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use super::app::App;
+use super::attached::Attached;
+use super::draft::Written;
 use super::{keys, markdown};
+use crate::files::File;
 
 /// A menu that is open.
 pub struct Open {
-    /// What is chosen in it. One without is of the commands, and is looked through by writing in
-    /// the draft.
+    /// What is chosen in it. One without is of the commands or the files, and is looked through by
+    /// writing in the draft.
     pub title: Option<String>,
     pub menu: Menu<Action>,
 }
@@ -35,7 +38,11 @@ pub enum Action {
     Set(SettingId, Value),
     Resume(SessionId),
     Copy(String),
+    Attach(File),
 }
+
+/// How many files are listed at most. Writing more of a name finds the others.
+const MOST_FILES: usize = 100;
 
 const NEW: &str = "new";
 const RESUME: &str = "resume";
@@ -46,19 +53,35 @@ const EFFORT: &str = "effort";
 const MODE: &str = "mode";
 
 impl App {
-    /// Opens the menu of commands while the draft is the start of one.
-    pub(super) fn look_up_commands(&mut self) {
-        let written = match self.draft.lines() {
-            [line] => line.strip_prefix('/').filter(|name| !name.contains(char::is_whitespace)),
-            _ => None,
-        };
-        self.menu = written.and_then(|written| {
-            // Only a command of the agent's that the client has too is written with two.
-            let (query, start) = written.strip_prefix('/').map_or((written, "/"), |name| (name, "//"));
-            let commands = self.commands().into_iter().filter(|command| command.name.starts_with(start));
-            let menu = Menu::new(commands.collect(), query);
-            (!menu.found().is_empty()).then_some(Open { title: None, menu })
+    /// Opens the menu of what is being named in the draft: a command, or a file to go along.
+    pub(super) fn look_up(&mut self) {
+        let menu = self.commands_named().or_else(|| self.files_named());
+        self.menu = menu.filter(|menu| !menu.found().is_empty()).map(|menu| Open { title: None, menu });
+    }
+
+    /// The commands, while the draft is the start of one.
+    fn commands_named(&self) -> Option<Menu<Action>> {
+        let [line] = self.draft.area.lines() else { return None };
+        let written = line.strip_prefix('/').filter(|name| !name.contains(char::is_whitespace))?;
+        // Only a command of the agent's that the client has too is written with two.
+        let (query, start) = written.strip_prefix('/').map_or((written, "/"), |name| (name, "//"));
+        let commands = self.commands().into_iter().filter(|command| command.name.starts_with(start));
+        Some(Menu::new(commands.collect(), query))
+    }
+
+    fn files_named(&self) -> Option<Menu<Action>> {
+        let named = self.draft.named()?;
+        let items = self.files.like(&named, MOST_FILES).into_iter().map(|file| {
+            let (folder, name) = file.split();
+            Item {
+                name: name.to_owned(),
+                id: String::new(),
+                detail: folder.to_owned(),
+                is_current: false,
+                does: Action::Attach(file.clone()),
+            }
         });
+        Some(Menu::new(items.collect(), ""))
     }
 
     /// Whether the key was one for the menu that is open.
@@ -69,9 +92,11 @@ impl App {
             KeyCode::PageUp | KeyCode::PageDown => return false,
             KeyCode::Tab if is_choice => return false,
             KeyCode::Tab => {
-                if let Some(item) = menu.chosen() {
-                    let name = format!("{} ", item.name);
-                    self.write(&name);
+                let chosen = menu.chosen().map(|item| (format!("{} ", item.name), item.does.clone()));
+                match chosen {
+                    Some((_, file @ Action::Attach(_))) => self.act(file),
+                    Some((command, _)) => self.write(&command),
+                    None => {}
                 }
                 return true;
             }
@@ -86,16 +111,18 @@ impl App {
                 self.menu = None;
                 self.act(action);
             }
-            Some(Pressed::Left) => self.menu = None,
+            Some(Pressed::Left) => {
+                self.menu = None;
+                self.draft.leave_name();
+            }
             Some(Pressed::Nothing) | None => {}
         }
         true
     }
 
     fn write(&mut self, text: &str) {
-        self.draft.clear();
-        self.draft.insert_str(text);
-        self.look_up_commands();
+        self.draft.put(Written { text: text.to_owned(), attached: Vec::new() });
+        self.look_up();
     }
 
     fn act(&mut self, action: Action) {
@@ -106,7 +133,7 @@ impl App {
             }
             Action::Write { command, takes_more } => {
                 // One that is written out already may well be meant without anything more.
-                let is_written = self.draft.lines().concat() == command;
+                let is_written = self.draft.area.lines().concat() == command;
                 self.write(&if takes_more && !is_written { format!("{command} ") } else { command });
                 self.menu = None;
                 if !takes_more || is_written {
@@ -116,6 +143,10 @@ impl App {
             Action::Set(setting, value) => self.engine.set(setting, value),
             Action::Resume(session) => self.open(Some(session)),
             Action::Copy(text) => self.copy(&text),
+            Action::Attach(file) => {
+                self.menu = None;
+                self.draft.attach(Attached::file(file));
+            }
         }
     }
 

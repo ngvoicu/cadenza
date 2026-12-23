@@ -19,6 +19,8 @@ cargo run -- devin --resume ID     # continuă o sesiune; la ieșire clientul sc
 |---|---|
 | Enter · Ctrl+J | trimite · linie nouă |
 | / | deschide meniul de comenzi. Tab completează, Esc îl închide. |
+| @ · Ctrl+V | [atașează](#fișiere-și-imagini) un fișier din proiect · imaginea sau fișierele din clipboard |
+| Ctrl+F | [caută](#căutare-și-copiere) în conversație |
 | Shift+Tab · Ctrl+T | trece la următorul nivel de effort · la următorul mod |
 | Ctrl+L | deschide lista de modele |
 | Tab | mută tastele între ciornă și cererea agentului |
@@ -29,13 +31,15 @@ cargo run -- devin --resume ID     # continuă o sesiune; la ieșire clientul sc
 | Ctrl+P · Ctrl+N | aduce o cerere anterioară · următoare |
 | Ctrl+C | oprește tura, golește ciorna, apoi iese |
 
-O cerere a agentului preia tastele numai dacă ciorna este goală.
+O cerere a agentului preia tastele numai dacă ciorna este goală și nu ai un meniu sau
+o căutare deschisă.
 
 ## Comenzi
 
 | Comandă | Efect |
 |---|---|
 | `/model` · `/effort` · `/mode` | alege modelul, nivelul de gândire, modul de lucru |
+| `/copy` | copiază un răspuns sau codul din el |
 | `/new` · `/resume` · `/quit` | sesiune nouă · o sesiune anterioară · ieșire |
 
 `/model swe 2.1` deschide lista filtrată, iar `/effort high` schimbă direct.
@@ -56,6 +60,46 @@ agent care nu poate încărca sesiuni nu primește cererea deloc.
 
 O sesiune părăsită nu mai apare în cea nouă. Ce mai spune agentul în ea, sau
 subagenții ei, nu se afișează, iar cererile întârziate se anulează.
+
+## Căutare și copiere
+
+Ctrl+F caută în conversația deschisă, și în istoricul unei sesiuni reluate, și
+în cod, fără să țină cont de majuscule. Pornește de la ce vezi pe ecran în sus.
+Enter sau ↑ merge la potrivirea dinainte, ↓ la următoarea, iar titlul arată a
+câta este. Esc sau Ctrl+C închide căutarea și lasă ciorna și cursorul cum erau. Căutarea
+vede ce este afișat: Ctrl+O arată tot ce au scris instrumentele, ca să poată fi
+căutat.
+
+`/copy` listează răspunsurile agentului, de la ultimul, și fiecare bloc de cod
+din ele. `/copy rust` arată numai codul Rust. Se copiază textul original, cu
+taburile și liniile lui, fără culori și fără rupturile de la marginea
+ecranului. Dacă nu se poate scrie în clipboard, clientul spune de ce. Pe Linux
+cu X11, textul copiat dispare odată cu clientul dacă nu rulează un manager de
+clipboard.
+
+## Fișiere și imagini
+
+`@` la început de cuvânt deschide lista fișierelor din folderul curent, fără
+cele ignorate de git. Orice parte din cale le găsește, cu spații și diacritice.
+Enter sau Tab atașează fișierul ales. O adresă de e-mail sau un text lipit nu
+atașează nimic.
+
+Ctrl+V atașează imaginea din clipboard, ca `[image 1]`, sau fișierele copiate
+în Finder. Pe macOS, Cmd+V lipește numai text, fiindcă atât trimite terminalul.
+
+Sub ciornă scrie ce se trimite. Un atașament ține de numele lui din text:
+Backspace după nume îl șterge întreg, iar atașamentul pleacă odată cu el.
+Ctrl+P aduce cererea anterioară cu tot cu atașamente.
+
+| Ce atașezi | Ce primește agentul |
+|---|---|
+| Un fișier | un link (`resource_link`). Îl citește singur, cu instrumentele și permisiunile lui. |
+| O imagine PNG, JPEG, GIF sau WebP | imaginea însăși, dacă anunță că primește imagini |
+
+Dacă un fișier a dispărut sau agentul nu primește imagini, clientul spune care
+este problema, nu trimite nimic și păstrează ciorna. Imaginile pleacă la
+mărimea lor. Clientul nu le micșorează și nu cunoaște limitele modelelor.
+[Ce au făcut agenții reali cu ele](EVALUARE.md#fișiere-și-imagini-22-decembrie).
 
 ## Agenții tăi
 

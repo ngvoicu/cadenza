@@ -6,11 +6,14 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use cadenza_core::agent;
 use ratatui::crossterm::event;
 
+use crate::files::File;
 use crate::platform;
 
 pub enum Event {
     Terminal(event::Event),
     Agent(Box<agent::Event>),
+    /// The files there are, once they were looked for.
+    Files(Vec<File>),
     /// The terminal is gone, or the program is asked to end. It then ends in good order: the agent's
     /// process is ended too, and not left behind.
     End,

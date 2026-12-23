@@ -3,6 +3,7 @@
 //! Text in here is as the agent wrote it: whoever shows it makes it safe first, with [`crate::text`].
 
 use std::fmt;
+use std::path::PathBuf;
 use std::time::SystemTime;
 
 use crate::config::McpServer;
@@ -80,6 +81,17 @@ pub struct Can {
     pub close: bool,
     /// Use MCP servers that have a web address.
     pub reach: bool,
+    /// Take images in what the person says.
+    pub see: bool,
+}
+
+/// What goes to the agent along with what the person says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Attachment {
+    /// A file, for the agent to read where it is.
+    File(PathBuf),
+    /// An image, and what the person calls it.
+    Image { name: String, media_type: &'static str, data: Vec<u8> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,7 +275,8 @@ pub enum Command {
     /// Tell which sessions there are.
     List,
     Set(SessionId, SettingId, Value),
-    Prompt(SessionId, String),
+    /// What the person says, and what goes along with it.
+    Prompt(SessionId, String, Vec<Attachment>),
     Cancel(SessionId),
 }
 

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -17,6 +17,7 @@ use serde_json::Value;
 pub const FULL_REPLY: &str = "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
 
 const CLIENT: &str = env!("CARGO_BIN_EXE_cadenza-acp");
+const HERE: &str = env!("CARGO_MANIFEST_DIR");
 const SIZE: PtySize = PtySize { rows: 30, cols: 100, pixel_width: 0, pixel_height: 0 };
 const PATIENCE: Duration = Duration::from_secs(8);
 
@@ -79,9 +80,20 @@ impl Wire {
     /// The arguments of the client before `--`, and then of the fake agent, that is to say it can do
     /// `capabilities`.
     pub fn start(&self, args: &[&str], capabilities: &str) -> Terminal {
+        self.start_in(Path::new(HERE), args, capabilities)
+    }
+
+    /// The same, with the work in `folder`.
+    pub fn start_in(&self, folder: &Path, args: &[&str], capabilities: &str) -> Terminal {
         let (agent, log) = (fake_agent(), self.0.to_str().expect("a path in UTF-8"));
         let agent = ["--", &agent, "--log", log, "--capabilities", capabilities];
-        Terminal::run_client(&[args, &agent].concat(), &[], Some(FULL_REPLY), "")
+        Terminal::run_client_in(folder, &[args, &agent].concat(), &[], Some(FULL_REPLY), "")
+    }
+
+    /// What was in every prompt, in order.
+    pub fn prompts(&self) -> Vec<Value> {
+        let sent = self.sent().into_iter().filter(|message| message["method"] == "session/prompt");
+        sent.map(|mut message| message["params"]["prompt"].take()).collect()
     }
 
     fn sent(&self) -> Vec<Value> {
@@ -132,9 +144,19 @@ impl Terminal {
 
     /// Runs the client as `args` say, with `env` besides what is around.
     pub fn run_client(args: &[&str], env: &[(&str, &str)], reply: Option<&'static str>, typed: &str) -> Self {
+        Self::run_client_in(Path::new(HERE), args, env, reply, typed)
+    }
+
+    fn run_client_in(
+        folder: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+        reply: Option<&'static str>,
+        typed: &str,
+    ) -> Self {
         let mut command = CommandBuilder::new(CLIENT);
         command.args(args);
-        command.cwd(env!("CARGO_MANIFEST_DIR"));
+        command.cwd(folder);
         command.env("TERM", "xterm-256color");
         command.env_remove("TERM_PROGRAM");
         // What the person has set up is not for tests.

@@ -9,8 +9,10 @@ publish.workspace = true
 
 [dependencies]
 agent-client-protocol.workspace = true
+base64.workspace = true
 cadenza-core.workspace = true
 futures.workspace = true
+percent-encoding.workspace = true
 serde_json.workspace = true
 time.workspace = true
 

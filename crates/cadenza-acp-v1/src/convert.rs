@@ -1,21 +1,25 @@
 //! The protocol's types in the core's words. What the core has no word for is left out.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use agent_client_protocol::schema::MaybeUndefined;
 use agent_client_protocol::v1::schema::{
     self as acp, AvailableCommandInput, ContentBlock, ElicitationContentValue, ElicitationPropertySchema,
-    ElicitationSchema, EmbeddedResource, EmbeddedResourceResource, IdleStopReason, MultiSelectItems, PlanEntryStatus,
-    SessionConfigOptionValue, SessionUpdate, StateUpdate, StopReason, ToolCallContent, ToolCallStatus, ToolKind,
+    ElicitationSchema, EmbeddedResource, EmbeddedResourceResource, IdleStopReason, ImageContent, MultiSelectItems,
+    PlanEntryStatus, ResourceLink, SessionConfigOptionValue, SessionUpdate, StateUpdate, StopReason, ToolCallContent,
+    ToolCallStatus, ToolKind,
 };
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use cadenza_core::agent::{
-    AgentCommand, Cost, Doing, Earlier, Ending, MessageId, Permission, SessionId, SignIn, Speaker, Step, StepStatus,
-    Update, Usage,
+    AgentCommand, Attachment, Cost, Doing, Earlier, Ending, MessageId, Permission, SessionId, SignIn, Speaker, Step,
+    StepStatus, Update, Usage,
 };
 use cadenza_core::config::{McpServer, ServerAt};
 use cadenza_core::form::{self, Field, Form, Holds, Input};
 use cadenza_core::settings::Value;
 use cadenza_core::tool::{CallId, ToolCall, ToolChange, ToolContent, ToolInput, ToolStatus};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_encode};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -70,7 +74,12 @@ pub fn update(update: SessionUpdate) -> Option<Update> {
     let said = |by: Speaker, chunk: acp::ContentChunk| Update::Said {
         by,
         message: chunk.message_id.as_ref().map(message),
-        text: content(&chunk.content),
+        text: match &chunk.content {
+            // What went along with what the person said comes after it, and is not a part of it.
+            ContentBlock::ResourceLink(link) if by == Speaker::Person => format!(" [{}]", link.name),
+            image @ ContentBlock::Image(_) if by == Speaker::Person => format!(" {}", content(image)),
+            said => content(said),
+        },
     };
     Some(match update {
         SessionUpdate::UserMessageChunk(chunk) => said(Speaker::Person, chunk),
@@ -127,6 +136,25 @@ fn said_of(text: MaybeUndefined<String>) -> Option<String> {
         MaybeUndefined::Null => Some(String::new()),
         MaybeUndefined::Value(text) => Some(text),
     }
+}
+
+/// A file as a link, which every agent has to take, and an image as what is in it.
+pub fn attachment(attachment: Attachment) -> ContentBlock {
+    match attachment {
+        Attachment::File(path) => {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            ContentBlock::ResourceLink(ResourceLink::new(name, uri(&path)))
+        }
+        Attachment::Image { media_type, data, .. } => {
+            ContentBlock::Image(ImageContent::new(BASE64_STANDARD.encode(data), media_type))
+        }
+    }
+}
+
+fn uri(path: &Path) -> String {
+    /// What stands for itself in the path of an address.
+    const KEPT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'/').remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+    format!("file://{}", percent_encode(path.as_os_str().as_encoded_bytes(), KEPT))
 }
 
 /// What a piece of content says. What is no text is named.
@@ -318,6 +346,17 @@ mod tests {
     }
 
     #[test]
+    fn a_file_goes_as_a_link_and_an_image_as_what_is_in_it() {
+        let file = attachment(Attachment::File("/a b/notă #1 100%.txt".into()));
+        let expected = json!({"type": "resource_link", "name": "notă #1 100%.txt",
+            "uri": "file:///a%20b/not%C4%83%20%231%20100%25.txt"});
+        assert_eq!(serde_json::to_value(file).unwrap(), expected);
+        let image = Attachment::Image { name: "[image 1]".to_owned(), media_type: "image/png", data: vec![1, 2, 3, 4] };
+        let expected = json!({"type": "image", "mimeType": "image/png", "data": "AQIDBA=="});
+        assert_eq!(serde_json::to_value(attachment(image)).unwrap(), expected);
+    }
+
+    #[test]
     fn a_turn_ends_as_its_stop_reason_says() {
         for (reason, expected) in [
             ("end_turn", Ending::Finished),
@@ -337,6 +376,8 @@ mod tests {
         };
         let chunk = |kind: &str, content: Json| json!({"sessionUpdate": kind, "messageId": "m", "content": content});
         assert_eq!(sent(chunk("user_message_chunk", text("a"))), said(Speaker::Person, Some("m"), "a"));
+        let link = json!({"type": "resource_link", "name": "a b.txt", "uri": "file:///a%20b.txt"});
+        assert_eq!(sent(chunk("user_message_chunk", link)), said(Speaker::Person, Some("m"), " [a b.txt]"));
         assert_eq!(sent(chunk("agent_message_chunk", text("a\u{1b}"))), said(Speaker::Agent, Some("m"), "a\u{1b}"));
         let thought = json!({"sessionUpdate": "agent_thought_chunk", "content": text("b")});
         assert_eq!(sent(thought), said(Speaker::Thought, None, "b"));

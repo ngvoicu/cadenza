@@ -1,6 +1,7 @@
 //! A terminal client for one agent of the Agent Client Protocol.
 
 mod clipboard;
+mod files;
 mod git;
 mod launch;
 mod platform;

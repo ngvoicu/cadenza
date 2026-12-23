@@ -5,6 +5,9 @@
 
 mod support;
 
+use std::path::PathBuf;
+
+use serde_json::json;
 use support::{FULL_REPLY, Terminal, Wire, fake_agent};
 
 const DOWN: &str = "\x1b[B";
@@ -13,10 +16,12 @@ const LEFT: &str = "\x1b[D";
 const TAB: &str = "\t";
 const SHIFT_TAB: &str = "\x1b[Z";
 const CTRL_C: &str = "\x03";
+const CTRL_D: &str = "\x04";
 const CTRL_F: &str = "\x06";
 const CTRL_L: &str = "\x0c";
 const CTRL_N: &str = "\x0e";
 const CTRL_P: &str = "\x10";
+const CTRL_V: &str = "\x16";
 const CTRL_T: &str = "\x14";
 const CTRL_O: &str = "\x0f";
 const PAGE_UP: &str = "\x1b[5~";
@@ -104,6 +109,109 @@ fn a_prompt_takes_no_key_from_a_search() {
     terminal.press(&format!("{TAB}{DOWN}{ENTER}"));
     terminal.wait_root(r#"done Chose "yes""#);
     assert_eq!(wire.answers(), [(101, "yes".to_owned())]);
+}
+
+#[test]
+fn a_draft_is_as_it_was_after_a_search_in_which_a_prompt_came() {
+    let wire = Wire::of("search-draft");
+    let mut terminal = wire.start(&[], "{}");
+    terminal.wait_root("idle");
+    terminal.press(&format!("permit late{ENTER}half a thought{}", LEFT.repeat(7)));
+    // No key with Ctrl writes a letter in it, and Ctrl+C only leaves it, as it does a menu.
+    terminal.press(&format!("{CTRL_F}la{CTRL_F}{CTRL_D}{CTRL_V}te"));
+    terminal.wait_screen("Search · 1/1");
+    terminal.wait_root("blocked permission cargo publish");
+    terminal.press(&format!("{DOWN}{ENTER}{CTRL_C}"));
+    terminal.wait("the draft", |held| held.shows("half a thought") && !held.shows("Search"));
+    terminal.press("fine ");
+    terminal.wait_screen("half a fine thought");
+    assert_eq!(wire.answers(), []);
+    terminal.wait_root("blocked permission cargo publish");
+}
+
+/// A folder with a text and an image in it, whose names have spaces and letters beyond ASCII.
+fn folder(test: &str) -> PathBuf {
+    let folder = std::env::temp_dir().join(format!("cadenza-{test}-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("două foi")).unwrap();
+    let folder = folder.canonicalize().unwrap();
+    std::fs::write(folder.join("două foi/notă de probă.txt"), "a\n").unwrap();
+    std::fs::write(folder.join("semn verde.png"), PNG).unwrap();
+    folder
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nand so on";
+/// The same in Base64.
+const PNG_DATA: &str = "iVBORw0KGgphbmQgc28gb24=";
+const SEES: &str = r#"{"promptCapabilities": {"image": true}}"#;
+
+#[test]
+fn files_and_images_go_along_as_the_protocol_has_them() {
+    let (folder, wire) = (folder("along"), Wire::of("along"));
+    let mut terminal = wire.start_in(&folder, &[], SEES);
+    terminal.wait_root("idle");
+    terminal.press("mail ana@example.com @prob");
+    terminal.wait_screen("→ notă de probă.txt  două foi/");
+    terminal.press(&format!("{ENTER}and @semn"));
+    terminal.wait_screen("→ semn verde.png");
+    terminal.press(TAB);
+    terminal.wait_screen("goes along: @două foi/notă de probă.txt (file), @semn verde.png (image)");
+    assert!(wire.prompts().is_empty());
+    terminal.press(ENTER);
+    terminal.wait_root("done You said: mail ana@example.com @două foi/notă de probă.txt and @semn verde.png");
+    // What was asked before comes back with what went along, and one of them is left out.
+    terminal.press(CTRL_P);
+    terminal.wait_screen("(file), @semn verde.png (image)");
+    terminal.press(&format!("{ERASE}{ERASE}"));
+    terminal.wait("one of them", |held| held.shows("probă.txt (file) ·") && !held.shows("(image)"));
+    terminal.press(ENTER);
+    terminal.wait_root("done You said: mail ana@example.com @două foi/notă de probă.txt and");
+
+    let uri = |path: &str| format!("file://{}/{path}", folder.to_str().unwrap());
+    let link = json!({"type": "resource_link", "name": "notă de probă.txt",
+        "uri": uri("dou%C4%83%20foi/not%C4%83%20de%20prob%C4%83.txt")});
+    let image = json!({"type": "image", "mimeType": "image/png", "data": PNG_DATA});
+    let text = "mail ana@example.com @două foi/notă de probă.txt and";
+    let first = json!([{"type": "text", "text": format!("{text} @semn verde.png")}, link, image]);
+    assert_eq!(wire.prompts(), [first, json!([{"type": "text", "text": text}, link])]);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn nothing_is_sent_when_something_cannot_go_along() {
+    let (folder, wire) = (folder("not-along"), Wire::of("not-along"));
+    let mut terminal = wire.start_in(&folder, &[], "{}");
+    terminal.wait_root("idle");
+    terminal.press("see @semn");
+    terminal.wait_screen("→ semn verde.png");
+    terminal.press(&format!("{ENTER}and @not"));
+    terminal.wait_screen("→ notă de probă.txt");
+    terminal.press(&format!("{ENTER}{ENTER}"));
+    terminal.wait_screen("Not sent: fake_agent takes no images. Erase @semn verde.png to send the rest.");
+    let draft = "see @semn verde.png and @două foi/notă de probă.txt";
+    terminal.wait_screen(draft);
+    std::fs::remove_file(folder.join("două foi/notă de probă.txt")).unwrap();
+    terminal.press(ENTER);
+    terminal.wait_screen("Not sent: @două foi/notă de probă.txt is not there any more");
+    terminal.wait_screen(draft);
+    assert!(wire.prompts().is_empty());
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_prompt_takes_no_key_from_a_file_being_chosen() {
+    let (folder, wire) = (folder("chosen"), Wire::of("chosen"));
+    let mut terminal = wire.start_in(&folder, &[], SEES);
+    terminal.wait_root("idle");
+    terminal.press(&format!("permit late{ENTER}@"));
+    terminal.wait_screen("→ semn verde.png");
+    terminal.wait_root("blocked permission cargo publish");
+    terminal.press(&format!("{DOWN}{ENTER}"));
+    terminal.wait_screen("goes along: @două foi/notă de probă.txt (file)");
+    assert_eq!(wire.answers(), []);
+    terminal.press(&format!("{TAB}{DOWN}{ENTER}"));
+    terminal.wait_root(r#"done Chose "yes""#);
+    terminal.wait_screen("goes along: @două foi/notă de probă.txt (file)");
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]

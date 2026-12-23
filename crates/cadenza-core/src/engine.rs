@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use cadenza_osc7501::{Kind, Records};
 
 use crate::agent::{
-    AgentCommand, AgentHandle, Answer, Ask, Asked, Can, Command, Doing, Earlier, Ending, Event, Permission,
+    AgentCommand, AgentHandle, Answer, Ask, Asked, Attachment, Can, Command, Doing, Earlier, Ending, Event, Permission,
     PermissionId, SessionId, SignIn, Update, Usage,
 };
 use crate::config::{McpServer, ServerAt};
@@ -378,8 +378,9 @@ impl Engine {
         self.notice = Some(notice);
     }
 
-    /// Tells the agent what the person wants of it. False when it cannot be now.
-    pub fn say(&mut self, text: &str) -> bool {
+    /// Tells the agent what the person wants of it, all of it or nothing. False when it cannot be
+    /// now.
+    pub fn say(&mut self, text: &str, attached: Vec<Attachment>) -> bool {
         let session = match self.refusal().map_or_else(|| self.open_session(), Err) {
             Ok(session) => session.clone(),
             Err(why) => {
@@ -387,7 +388,15 @@ impl Engine {
                 return false;
             }
         };
-        self.send(Command::Prompt(session, text.to_owned()));
+        let image = attached.iter().find_map(|attached| match attached {
+            Attachment::Image { name, .. } => Some(name),
+            Attachment::File(_) => None,
+        });
+        if let Some(name) = image.filter(|_| !self.can.see) {
+            self.notice = Some(format!("Not sent: {} takes no images. Erase {name} to send the rest.", self.name));
+            return false;
+        }
+        self.send(Command::Prompt(session, text.to_owned(), attached));
         self.transcript.person(text);
         self.session.turn_began();
         true
@@ -609,7 +618,7 @@ mod tests {
         }
     }
 
-    const ALL: Can = Can { load: true, list: true, close: true, reach: true };
+    const ALL: Can = Can { load: true, list: true, close: true, reach: true, see: true };
 
     /// With the session "s" open.
     fn opened() -> (Engine, Told) {
@@ -620,6 +629,23 @@ mod tests {
         engine.hear(Event::Opened("s".into(), Vec::new()));
         assert_eq!(told.take(), [Command::Open(None, Vec::new())]);
         (engine, told)
+    }
+
+    #[test]
+    fn an_image_goes_only_to_an_agent_that_takes_them() {
+        let attached = || {
+            let image = Attachment::Image { name: "[image 1]".to_owned(), media_type: "image/png", data: vec![1] };
+            vec![Attachment::File("/a.txt".into()), image]
+        };
+        let (mut engine, told) = opened();
+        assert!(engine.say("Look", attached()));
+        assert_eq!(told.take(), [Command::Prompt("s".into(), "Look".to_owned(), attached())]);
+        engine.hear(Event::TurnEnded(Ending::Finished));
+        engine.can.see = false;
+        assert!(!engine.say("Look", attached()));
+        assert_eq!(engine.notice(), Some("Not sent: fake takes no images. Erase [image 1] to send the rest."));
+        assert_eq!(told.take(), []);
+        assert!(engine.say("Look", vec![Attachment::File("/a.txt".into())]));
     }
 
     fn permission(id: u64, session: &str) -> (Event, Receiver<PermissionId>) {
@@ -657,9 +683,9 @@ mod tests {
     fn a_turn_goes_from_what_the_person_says_to_its_end() {
         let (mut engine, told) = opened();
         assert_eq!(root(&engine), "idle");
-        assert!(engine.say("Mend it"));
-        assert_eq!(told.take(), [Command::Prompt("s".into(), "Mend it".to_owned())]);
-        assert!(!engine.say("And that"), "one thing at a time");
+        assert!(engine.say("Mend it", Vec::new()));
+        assert_eq!(told.take(), [Command::Prompt("s".into(), "Mend it".to_owned(), Vec::new())]);
+        assert!(!engine.say("And that", Vec::new()), "one thing at a time");
         assert_eq!(engine.notice(), Some("fake is working. Esc stops it."));
 
         let (ask, answered) = permission(1, "s");
@@ -683,7 +709,7 @@ mod tests {
     #[test]
     fn what_is_asked_is_cancelled_with_the_turn_and_told_of_once() {
         let (mut engine, told) = opened();
-        engine.say("Go");
+        engine.say("Go", Vec::new());
         let ((first, first_answer), (second, second_answer)) = (permission(1, "s"), permission(2, "s"));
         engine.hear(first);
         engine.hear(second);
@@ -704,7 +730,7 @@ mod tests {
     #[test]
     fn what_a_subagent_asks_goes_with_the_subagent_and_not_with_the_turn() {
         let (mut engine, told) = opened();
-        engine.say("Go");
+        engine.say("Go", Vec::new());
         engine.hear(subagent("s", "a", Doing::Working));
         engine.hear(subagent("a", "b", Doing::Working));
         let [own, a, b] = [(1, "s"), (2, "a"), (3, "b")].map(|(id, session)| {
@@ -828,10 +854,10 @@ mod tests {
     #[test]
     fn a_turn_that_needs_a_sign_in_was_not_taken() {
         let (mut engine, told) = opened();
-        engine.say("Go");
+        engine.say("Go", Vec::new());
         assert_eq!(engine.hear(Event::SignInNeeded("Expired".to_owned())), Some(News::NotTaken));
         assert_eq!(root(&engine), "blocked Sign in to fake");
-        assert!(!engine.say("Go"), "not before that");
+        assert!(!engine.say("Go", Vec::new()), "not before that");
         engine.answer(Key::Confirm);
         assert_eq!(told.take()[1..], [Command::SignIn("browser".into())]);
         assert_eq!(engine.hear(Event::SignInNeeded("Wrong".to_owned())), None, "nothing was asked meanwhile");
@@ -848,7 +874,7 @@ mod tests {
         engine.hear(Event::Update("s".into(), said(Speaker::Person, "Mend it")));
         engine.hear(Event::Update("s".into(), said(Speaker::Agent, "Done")));
         assert_eq!(root(&engine), "none");
-        assert!(!engine.say("Go"), "it is not open yet");
+        assert!(!engine.say("Go", Vec::new()), "it is not open yet");
         engine.hear(Event::Opened("s".into(), Vec::new()));
         assert_eq!((root(&engine), engine.transcript().entries().len()), ("idle".to_owned(), 3));
 
@@ -892,7 +918,7 @@ mod tests {
         engine.hear(Event::Exited(Some("out of luck".to_owned())));
         assert_eq!(root(&engine), "error fake has stopped: out of luck");
         assert_eq!(engine.failure(), Some("out of luck"));
-        assert!(!engine.say("Go"));
+        assert!(!engine.say("Go", Vec::new()));
         assert_eq!(engine.notice(), Some("fake is gone. Ctrl+C twice to leave."));
     }
 }

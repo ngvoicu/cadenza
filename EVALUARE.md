@@ -96,8 +96,9 @@ altele (încărcare medie 6–18).
 | Memoria agentului în lucru, maxim | 2,4 MiB | 2,4 MiB |
 | Memoria celor două procese în lucru, suma maximelor | 22,4 MiB | 22,8 MiB |
 
-Sunt două procese: clientul și agentul. Binarul are 10,7 MiB. Un agent real
-adaugă timpul, memoria și procesele lui, pe care nu le-am măsurat.
+Sunt două procese: clientul și agentul. Binarul are 10,7 MiB, iar de la căutare,
+copiere și atașamente încoace 12,3 MiB. Un agent real adaugă timpul, memoria și
+procesele lui, pe care nu le-am măsurat.
 
 Aceleași porniri au alternat cu versiunea dinaintea împărțirii în pachete.
 Medianele ei au fost 6,6 ms, 6,4 MiB în repaus și 19,9 MiB în lucru, iar
@@ -262,3 +263,31 @@ numai cu agentul simulat. Comportamentele de mai jos sunt ale lui OpenCode:
   deci arată textul amestecat cu al agentului și nu anunță subagentul
   terminalului. Din cod, Esc și sfârșitul turei anulează și o cerere deschisă a
   subagentului. Nu am reprodus acest caz cu OpenCode.
+
+### Fișiere și imagini, 22 decembrie
+
+Am atașat din client un fișier text și o imagine PNG, amândouă sintetice, cu
+marcaje diferite. Numele lor au spații și diacritice. Marcajul imaginii este
+numai în pixelii ei. Primit înseamnă scris de client la intrarea agentului, iar
+interpretat, că modelul a răspuns cu marcajul corect.
+
+| Agent și model | Fișier: primit | Fișier: interpretat | Imagine: primită | Imagine: interpretată |
+|---|---|---|---|---|
+| Devin 3000.18.2, SWE-2.1 Medium | `resource_link` | Da, după ce l-a citit cu un instrument | `image`, PNG întreg | Da |
+| OpenCode 2.6.7, DeepSeek V4.1 Flash 1214 Free | `resource_link` | Da. Spunea marcajul și înainte să citească fișierul. | `image`, PNG întreg | Da |
+
+Amândoi anunță `image` și `embeddedContext`. Clientul nu trimite conținut
+încorporat, fiindcă linkul a fost de ajuns. La reluare, amândoi au retrimis și
+atașamentele, iar conversația le arată după text, ca `[notă de probă.txt]` și
+`[image]`.
+
+- **Un agent fără `image`** este verificat numai cu cel simulat: nu pleacă nimic,
+  iar ciorna rămâne întreagă.
+- **Vibe, Grok și Muse** anunță și ei `image`, dar nu au primit atașamente în
+  aceste probe.
+- **Clipboardul** este verificat pe macOS: o imagine lipită a ajuns la agentul
+  simulat la aceleași dimensiuni, iar un bloc de cod copiat a fost identic cu
+  originalul. Un fișier pus acolo cu pictogramă, cum face Finder, a plecat ca
+  fișier, nu ca pictogramă. Pe Linux am verificat numai compilarea.
+- **Lista de fișiere** a durat 0,2 s într-un proiect cu 41.127 de fișiere. Se
+  oprește la 100.000.

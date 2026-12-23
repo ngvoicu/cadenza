@@ -1,9 +1,11 @@
 //! The client in a terminal: what is on the screen, and what the keys do.
 
 mod app;
+mod attached;
 mod choose;
 mod code;
 mod conversation;
+mod draft;
 mod events;
 mod footer;
 mod keys;
@@ -30,6 +32,7 @@ use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::SetTitle;
 
 use crate::clipboard::System;
+use crate::files::Files;
 use crate::launch::Launch;
 use crate::platform;
 use app::{App, SPIN};
@@ -77,11 +80,13 @@ fn run_in(terminal: &mut DefaultTerminal, mut agents: Vec<Launch>, servers: Vec<
     execute!(terminal.backend_mut(), EnableBracketedPaste, SetTitle(text::line(&format!("{name} · {title}"))))?;
 
     // Once nothing listens the program is on its way out, and there is no one to tell.
+    let files = sender.clone();
+    let files = Files::new(cwd.clone(), move |found| drop(files.send(Event::Files(found))));
     let tell = move |event| drop(sender.send(Event::Agent(Box::new(event))));
     let (agent, thread) = cadenza_acp_v1::start(launch.agent.clone(), cwd, tell);
     let session = launch.resume.as_deref().map(SessionId::from);
-    let mut app =
-        App::new(Engine::new(name.clone(), servers, session, agent), footer, System::default(), &answer.typed);
+    let engine = Engine::new(name.clone(), servers, session, agent);
+    let mut app = App::new(engine, footer, files, System::default(), &answer.typed);
     let ended = follow(terminal, &events, &mut app, &mut reporter);
 
     // A terminal that is gone takes neither, and there is nothing more to do about it.
@@ -124,6 +129,7 @@ fn follow(
                 Event::Terminal(Input::Paste(pasted)) => app.paste(&pasted),
                 Event::Terminal(_) => {}
                 Event::Agent(event) => app.agent(*event),
+                Event::Files(files) => app.files(files),
                 Event::End => app.leaving = true,
             }
             if app.leaving {

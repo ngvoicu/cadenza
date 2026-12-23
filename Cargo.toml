@@ -19,6 +19,9 @@ agent-client-protocol = { version = "5.10", features = ["process"] }
 arboard = { version = "3.7", features = ["wayland-data-control"] }
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 futures = "0.3"
+ignore = "0.4"
+percent-encoding = "2"
+png = "0.18"
 portable-pty = "0.9"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 ratatui = "0.30"
@@ -31,6 +34,7 @@ similar = "3.3.0"
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
 textwrap = { version = "0.16", default-features = false, features = ["unicode-width"] }
 time = { version = "0.3.55", default-features = false, features = ["std", "parsing"] }
+unicode-normalization = "0.1"
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 vt100 = "0.18"
 

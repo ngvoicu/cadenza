@@ -11,6 +11,7 @@ use ratatui::widgets::{Block, Borders, Padding};
 
 use super::app::App;
 use super::conversation;
+use super::draft::Draft;
 use super::layout::{self, Row};
 use super::theme;
 
@@ -27,6 +28,7 @@ pub struct Screen {
     asked: Rect,
     /// The draft, or what is looked for in a menu.
     input: Rect,
+    /// What there is to choose from, or what goes along with the draft.
     menu: Vec<Row>,
     choices: Rect,
     footer: Vec<Line<'static>>,
@@ -46,11 +48,11 @@ impl Screen {
     pub fn of(app: &mut App, area: Rect) -> Self {
         let width = area.width;
         let has_query = query(app).is_some();
-        let draft = if has_query { 1 } else { app.draft.lines().len().min(MAX_DRAFT_LINES) };
+        let draft = if has_query { 1 } else { app.draft.area.lines().len().min(MAX_DRAFT_LINES) };
         let menu = match (&app.menu, &app.conversation.search) {
             (Some(open), _) => menu(&open.menu, width),
             (None, Some(_)) => layout::inset(&[SEARCH_KEYS.fg(theme::MUTED).into()], width),
-            (None, None) => Vec::new(),
+            (None, None) => attached(&app.draft, width),
         };
         let (prompt, left_out) = lay_prompt(app, width, usize::from(area.height) / 2);
         let to_read = if prompt.as_ref().is_some_and(|prompt| prompt.is_in_short) { area.height / 5 } else { 0 };
@@ -96,7 +98,7 @@ impl Screen {
         } else {
             let within = border.inner(self.input);
             frame.render_widget(border, self.input);
-            frame.render_widget(&app.draft, within);
+            frame.render_widget(&app.draft.area, within);
         }
         layout::draw(frame, &self.menu, self.choices);
         frame.render_widget(Text::from(self.footer), self.foot);
@@ -150,6 +152,22 @@ fn draw_query(frame: &mut Frame, query: &str, border: Block, has_keys: bool, are
     let cursor = if has_keys { Style::new().reversed() } else { Style::new() };
     frame.render_widget(border, area);
     frame.render_widget(Line::from(vec![query.into(), Span::styled(" ", cursor)]), within);
+}
+
+/// What goes along with the draft, if anything does.
+fn attached(draft: &Draft, width: u16) -> Vec<Row> {
+    let attached = draft.attached();
+    if attached.is_empty() {
+        return Vec::new();
+    }
+    let mut line = Line::from("goes along: ".fg(theme::MUTED));
+    for (at, attached) in attached.iter().enumerate() {
+        line.push_span(if at == 0 { "" } else { ", " }.fg(theme::MUTED));
+        line.push_span(attached.name.clone());
+        line.push_span(format!(" ({})", attached.kind()).fg(theme::MUTED));
+    }
+    line.push_span(" · erase its name to leave it out".fg(theme::MUTED));
+    layout::inset(&[line.into()], width)
 }
 
 /// What a menu lists, around what is chosen in it.

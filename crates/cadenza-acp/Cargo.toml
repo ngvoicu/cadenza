@@ -12,6 +12,8 @@ cadenza-acp-v1.workspace = true
 cadenza-core.workspace = true
 cadenza-osc7501.workspace = true
 arboard.workspace = true
+ignore.workspace = true
+png.workspace = true
 pulldown-cmark.workspace = true
 ratatui.workspace = true
 ratatui-textarea.workspace = true
@@ -19,6 +21,7 @@ similar.workspace = true
 syntect.workspace = true
 textwrap.workspace = true
 two-face.workspace = true
+unicode-normalization.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true

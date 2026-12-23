@@ -252,9 +252,11 @@ fn run(command: Command, cx: &ConnectionTo<Agent>, cwd: &Path, shared: &Arc<Shar
                 shared.tell(signed_in.map_or_else(|error| Event::SignInNeeded(describe(&error)), |_| Event::SignedIn));
                 Ok(())
             }),
-        Command::Prompt(session, text) => {
+        Command::Prompt(session, text, attached) => {
             // In order with the updates: the turn's last ones are told before its end.
-            let request = PromptRequest::new(session.to_string(), vec![ContentBlock::from(text)]);
+            let said = std::iter::once(ContentBlock::from(text));
+            let content = said.chain(attached.into_iter().map(convert::attachment)).collect();
+            let request = PromptRequest::new(session.to_string(), content);
             cx.prepare_request(request).on_receiving_result(async move |ended| {
                 match ended {
                     Ok(ended) => shared.tell(Event::TurnEnded(convert::ending(ended.stop_reason))),
@@ -317,6 +319,7 @@ async fn greet(cx: ConnectionTo<Agent>, shared: Arc<Shared>) -> Result<()> {
         list: sessions.list.is_some(),
         close: sessions.close.is_some(),
         reach: agent.agent_capabilities.mcp_capabilities.http,
+        see: agent.agent_capabilities.prompt_capabilities.image,
     };
     let sign_ins = agent.auth_methods.iter().map(convert::sign_in).collect();
     shared.tell(Event::Connected { sign_ins, can });
