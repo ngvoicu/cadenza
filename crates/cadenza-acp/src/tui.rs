@@ -63,7 +63,10 @@ pub enum Session {
 pub fn run(session: Session) -> io::Result<Ended> {
     let mut terminal = ratatui::init();
     let ended = run_in(&mut terminal, session);
-    ratatui::restore();
+    if ratatui::try_restore().is_err() {
+        // It is gone, and at its end `terminal` would panic for want of a place to say so.
+        std::mem::forget(terminal);
+    }
     ended
 }
 

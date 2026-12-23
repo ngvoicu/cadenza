@@ -10,7 +10,7 @@ mod platform;
 mod tui;
 
 use std::ffi::OsString;
-use std::io::{self, IsTerminal as _};
+use std::io::{self, IsTerminal as _, Write as _};
 use std::process::ExitCode;
 
 use cadenza_core::{config, text};
@@ -26,24 +26,29 @@ fn main() -> ExitCode {
     let ended = match run(&args) {
         Ok(Ok(ended)) => ended,
         Ok(Err(error)) => {
-            eprintln!("cadenza-acp: {error}");
+            say(&format!("cadenza-acp: {error}"));
             return ExitCode::FAILURE;
         }
         Err(why) => {
-            eprintln!("{}", text::block(&why));
+            say(&text::block(&why));
             return ExitCode::from(2);
         }
     };
     if let Some(command) = ended.resume {
-        eprintln!("To go on with this session: {}", text::line(&command));
+        say(&format!("To go on with this session: {}", text::line(&command)));
     }
     match ended.failure {
         None => ExitCode::SUCCESS,
         Some(failure) => {
-            eprintln!("{}", text::block(&failure));
+            say(&text::block(&failure));
             ExitCode::FAILURE
         }
     }
+}
+
+/// The last thing said, for whoever still reads it: the terminal may be what ended.
+fn say(what: &str) {
+    writeln!(io::stderr(), "{what}").ok();
 }
 
 /// Runs what the arguments ask for. When it cannot be begun, why.

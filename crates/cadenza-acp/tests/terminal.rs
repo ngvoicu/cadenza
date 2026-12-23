@@ -824,7 +824,8 @@ fn the_terminal_is_told_how_to_go_on_until_the_person_leaves() {
 
 #[test]
 fn a_session_the_person_did_not_leave_is_there_to_go_on_with() {
-    let mut terminal = gone_on_with(&["--mode", "plan"], &Wire::of("resume-kept"));
+    let wire = Wire::of("resume-kept");
+    let mut terminal = gone_on_with(&["--mode", "plan"], &wire);
     terminal.wait_screen("High • Plan");
     let killed = std::process::Command::new("kill").args(["-TERM", &terminal.pid().to_string()]).status().unwrap();
     assert!(killed.success());
@@ -905,6 +906,9 @@ fn a_terminal_that_closes_ends_the_client_and_its_agent() {
         assert!(std::time::Instant::now() < until, "still there");
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    // It ends in order, whether it hears of it first or finds that it cannot draw.
+    let exit = terminal.exit();
+    assert!(exit.signal().is_none() && exit.exit_code() < 2, "{exit:?}");
 }
 
 fn children_of(pid: u32) -> Vec<u32> {

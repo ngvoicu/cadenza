@@ -11,7 +11,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use base64::Engine as _;
 use base64::engine::DecodePaddingMode;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
 use serde_json::Value;
 
 pub const FULL_REPLY: &str = "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
@@ -287,6 +287,10 @@ impl Terminal {
 
     pub fn pid(&self) -> u32 {
         self.child.process_id().expect("a process")
+    }
+
+    pub fn exit(&mut self) -> ExitStatus {
+        self.child.wait().expect("its exit")
     }
 
     pub fn is_running(&mut self) -> bool {
