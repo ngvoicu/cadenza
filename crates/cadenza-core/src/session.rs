@@ -59,7 +59,7 @@ enum Phase {
 /// Something the agent waits for the person to answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wait {
-    /// The agent's request it is about; none for signing in.
+    /// The agent's request it is about; none where it is the client that asks, as for signing in.
     pub id: Option<u64>,
     /// The session that asks; none before there is one.
     pub session: Option<SessionId>,

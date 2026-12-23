@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
-use cadenza_core::agent::{self, SessionId};
+use cadenza_core::agent;
 use cadenza_core::config;
 use cadenza_core::engine::{Drive, MadeWith, Wants};
 use cadenza_core::policy::To;
@@ -17,7 +17,7 @@ use cadenza_host::{Host, Start, Starting};
 
 use crate::attached::Attached;
 use crate::files::File;
-use crate::launch::{self, PrivateFolder, Setup};
+use crate::launch::{self, PrivateFolder, Resume, Setup};
 use crate::{NO_TERMINAL, platform};
 
 /// More than this in line to be read, and whoever is to read it is taken to be gone: what waits
@@ -166,15 +166,15 @@ fn prepare(start: Start, has_terminal: bool) -> Result<Setup, String> {
     };
     agent.env.extend(native.env.clone());
     agent.args.extend(native.args.clone());
-    let (session, made_with) = session
+    let (resume, made_with) = session
         .map(|session| {
             let made_with = MadeWith { fingerprint: session.fingerprint, need: session.need };
-            (SessionId::from(&*session.id), made_with)
+            (Resume { session: session.id, mode: None }, made_with)
         })
         .unzip();
     let otherwise = if has_terminal { To::Terminal } else { To::Host };
     let drive = Drive::new(Wants { agent: agent.name.clone(), policy, native, servers: given, otherwise, made_with });
-    Ok(Setup { agent, servers: all, session, drive: Some(drive), folder })
+    Ok(Setup { agent, servers: all, resume, drive: Some(drive), folder })
 }
 
 impl Hosted {

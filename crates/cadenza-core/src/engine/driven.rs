@@ -217,8 +217,7 @@ impl Drive {
 
 /// The value that `about` has now, by the agent's own name for it.
 fn current(engine: &Engine, about: About) -> Option<String> {
-    let setting = settings::of(&engine.settings, about)?;
-    setting.choices.iter().find(|choice| choice.is_current).map(|choice| choice.value.to_string())
+    settings::of(&engine.settings, about)?.value()
 }
 
 impl Engine {
@@ -333,7 +332,7 @@ impl Engine {
                 self.came_to(about, part, &fixed, Err("the agent has no such setting".to_owned()));
                 continue;
             };
-            let Some(choice) = setting.choices.iter().find(|choice| choice.value.to_string() == fixed.value) else {
+            let Some(choice) = setting.choice(&fixed.value) else {
                 let all: Vec<_> = setting.choices.iter().map(|choice| choice.value.to_string()).collect();
                 let why = format!("the agent has no \"{}\", but {}", fixed.value, all.join(", "));
                 self.came_to(about, part, &fixed, Err(why));
@@ -403,6 +402,7 @@ impl Engine {
 
     /// Takes in what became of what was to be set.
     pub(super) fn configured(&mut self, id: u64, set: Option<Set>, outcome: Result<Vec<Setting>, String>) {
+        let is_of_mode = set.as_ref().is_some_and(|set| self.about(&set.setting) == Some(About::Mode));
         let is_set = match outcome {
             Ok(settings) => {
                 self.settings = settings;
@@ -414,6 +414,9 @@ impl Engine {
                 Err(why)
             }
         };
+        if let Some(set) = set.as_ref().filter(|_| is_of_mode) {
+            self.mode_came_to(&set.value, is_set.clone());
+        }
         match set {
             Some(Set { by: By::Policy, .. }) => return self.go_on_setting_up(is_set),
             Some(Set { by: By::Host, setting, value }) => {

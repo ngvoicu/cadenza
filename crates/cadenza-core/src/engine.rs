@@ -13,7 +13,7 @@ use crate::form::{Content, Form, Outcome, Row};
 use crate::key::Key;
 use crate::policy::To;
 use crate::session::{Session, Wait};
-use crate::settings::{Setting, SettingId, Value};
+use crate::settings::{self, About, Choice, Setting, SettingId, Value};
 use crate::text;
 use crate::transcript::Transcript;
 
@@ -33,6 +33,11 @@ pub struct Engine {
     /// talked to there. The agent may go on in them, which has no part in what is open now.
     left: HashMap<SessionId, SessionId>,
     settings: Vec<Setting>,
+    /// The mode each session was in when the person left it.
+    modes: HashMap<SessionId, String>,
+    /// The person goes on with a session of before, and it is not certain yet that it is in the mode
+    /// it was in. Nothing is asked of the agent until it is.
+    back: Option<Back>,
     /// What was asked to be set and is not answered yet, by its number.
     sets: HashMap<u64, Set>,
     commands: Vec<AgentCommand>,
@@ -65,6 +70,12 @@ pub enum By {
     Agent,
     /// This client, as the policy has it.
     Policy,
+}
+
+/// What is known of how a session was that is gone on with.
+struct Back {
+    /// The mode it was in, by the agent's own name for it.
+    mode: Option<String>,
 }
 
 /// Something that is to be set.
@@ -145,6 +156,12 @@ struct Prompt {
     panel: Panel,
 }
 
+impl Prompt {
+    fn is_to_sign_in(&self) -> bool {
+        matches!(self.panel, Panel::SignIn { .. })
+    }
+}
+
 enum Panel {
     Permission {
         /// Where the tool call it is about is in the transcript.
@@ -162,6 +179,11 @@ enum Panel {
         why: String,
         chosen: Option<usize>,
         under_way: bool,
+    },
+    /// Which mode a session of before is to go on in. It is the client that asks.
+    Mode {
+        why: String,
+        chosen: Option<usize>,
     },
 }
 
@@ -192,9 +214,11 @@ impl Engine {
             is_connected: false,
             can: Can::default(),
             servers,
+            back: session.as_ref().map(|_| Back { mode: None }),
             session: Session::new(session),
             left: HashMap::new(),
             settings: Vec::new(),
+            modes: HashMap::new(),
             sets: HashMap::new(),
             commands: Vec::new(),
             transcript: Transcript::default(),
@@ -213,9 +237,15 @@ impl Engine {
         engine
     }
 
-    /// The same for another program, that wants of it what `drive` has.
+    /// The same for another program, that wants of it what `drive` has. How a session of before is
+    /// set up is told to that program, and for it to see to.
     pub fn driven(self, drive: Drive) -> Self {
-        Self { drive: Some(drive), ..self }
+        Self { drive: Some(drive), back: None, ..self }
+    }
+
+    /// The same with the session of before in `mode`, as it was left.
+    pub fn back_in(self, mode: String) -> Self {
+        Self { back: self.back.map(|_| Back { mode: Some(mode) }), ..self }
     }
 
     pub fn name(&self) -> &str {
@@ -300,6 +330,11 @@ impl Engine {
                 let rows = rows.map(|(at, name)| row(name, at, *chosen)).collect();
                 ("needs you to sign in", &**why, None, rows, None)
             }
+            Panel::Mode { why, chosen } => {
+                let rows = self.modes_to_go_on_in().into_iter().enumerate();
+                let rows = rows.map(|(at, (name, _))| row(&name, at, *chosen)).collect();
+                ("goes on with an earlier session: in which mode?", &**why, None, rows, None)
+            }
         };
         if is_yours {
             return Some(Shown { heading: format!("{who} {asks}{more}"), said, call, rows, problem, is_yours });
@@ -339,6 +374,7 @@ impl Engine {
                 self.settings = settings;
                 self.failure = None;
                 self.set_up();
+                self.go_back_to_mode();
             }
             Event::NotOpened(why) => self.not_opened(why),
             Event::Configured(id, session, outcome) => {
@@ -468,9 +504,11 @@ impl Engine {
         let refusal = is_driven.or_else(|| self.refusal()).or_else(|| self.cannot_open(session.as_ref()));
         refusal.map_or(Ok(()), Err)?;
         self.leave();
+        self.go_on();
         if let Some(session) = &session {
             self.come_back_to(session);
         }
+        self.back = session.as_ref().map(|session| Back { mode: self.modes.remove(session) });
         self.session = Session::new(session);
         (self.settings, self.commands, self.usage) = (Vec::new(), Vec::new(), None);
         self.begin();
@@ -480,6 +518,7 @@ impl Engine {
 
     fn leave(&mut self) {
         let Some(session) = self.session.id() else { return };
+        self.modes.extend(self.mode().map(|mode| (session.clone(), mode)));
         if self.session.is_open() && self.can.close {
             self.send(Command::Close(session.clone()));
         }
@@ -519,6 +558,10 @@ impl Engine {
             return Err(refusal);
         }
         let session = self.open_session()?.clone();
+        if self.back.is_some() {
+            let said = format!("Not sent: it is not certain yet in which mode {} goes on.", self.name);
+            return Err(Refusal { reason: Reason::NotReady, said });
+        }
         if let Some(drive) = &self.drive {
             if !drive.is_released {
                 return Err(self.refuse(Reason::Held));
@@ -598,6 +641,88 @@ impl Engine {
         self.session.id().filter(|_| self.can.load && self.transcript.is_begun())
     }
 
+    /// The mode the session is to be in when it is gone on with, by the agent's own name for it. One
+    /// that the person has not agreed to is none.
+    pub fn mode(&self) -> Option<String> {
+        match &self.back {
+            Some(back) => back.mode.clone(),
+            None => settings::of(&self.settings, About::Mode)?.value(),
+        }
+    }
+
+    /// Sees that a session of before is in the mode it was in. Some agents go on in another, that may
+    /// let them do more, and do not say so.
+    fn go_back_to_mode(&mut self) {
+        let Some(back) = &self.back else { return };
+        let setting = settings::of(&self.settings, About::Mode);
+        let Some(mode) = &back.mode else {
+            return match setting.is_some_and(|setting| setting.choices.len() > 1) {
+                true => self.ask_for_mode("The agent does not say in which one it was.".to_owned()),
+                false => self.go_on(),
+            };
+        };
+        if setting.is_some_and(|setting| setting.is_at(mode)) {
+            return self.go_on();
+        }
+        let to_set = setting.and_then(|setting| Some((setting.id.clone(), setting.choice(mode)?.value.clone())));
+        let why = format!("It was in \"{mode}\", which the agent does not have now.");
+        if to_set.is_none_or(|(setting, value)| self.set(By::Policy, setting, value).is_err()) {
+            self.ask_for_mode(why);
+        }
+    }
+
+    /// Takes in what became of the mode, set again as it was or as the person chose.
+    fn mode_came_to(&mut self, value: &Value, is_set: Result<(), String>) {
+        if self.back.is_none() {
+            return;
+        }
+        let value = value.to_string();
+        let setting = settings::of(&self.settings, About::Mode);
+        let why = match is_set {
+            Ok(()) if setting.is_some_and(|setting| setting.is_at(&value)) => return self.go_on(),
+            Ok(()) => "the agent did not take it".to_owned(),
+            Err(why) => text::line(&why),
+        };
+        let name = setting.and_then(|setting| setting.choice(&value)).map_or(&value, |choice| &choice.name);
+        self.ask_for_mode(format!("It could not be set to \"{name}\": {why}"));
+    }
+
+    /// Asks the person which mode it is to be, and says why. When that is asked already, only the
+    /// reason is another.
+    fn ask_for_mode(&mut self, said: String) {
+        self.notice = None;
+        let asked = self.prompts.iter_mut().find_map(|prompt| match &mut prompt.panel {
+            Panel::Mode { why, .. } => Some(why),
+            _ => None,
+        });
+        if let Some(why) = asked {
+            *why = said;
+            return;
+        }
+        let line = format!("Choose the mode {} goes on in", self.name);
+        let wait = Wait { id: None, session: self.session.id().cloned(), kind: Kind::Question, line };
+        self.wait_for(Prompt { to: To::Terminal, wait, panel: Panel::Mode { why: said, chosen: None } });
+    }
+
+    /// Nothing is in the way of what the person asks any more.
+    fn go_on(&mut self) {
+        self.back = None;
+        self.close(By::Person, |prompt, _| matches!(prompt.panel, Panel::Mode { .. }));
+    }
+
+    /// The modes a session of before can go on in, each with what is to be set for it. For the one it
+    /// is in that is nothing.
+    fn modes_to_go_on_in(&self) -> Vec<(String, Option<(SettingId, Value)>)> {
+        let Some(setting) = settings::of(&self.settings, About::Mode) else {
+            return vec![("Go on: the agent says nothing of its mode now".to_owned(), None)];
+        };
+        let to_set = |choice: &Choice| match choice.is_current {
+            true => (format!("{} · it is in this one now", choice.name), None),
+            false => (choice.name.clone(), Some((setting.id.clone(), choice.value.clone()))),
+        };
+        setting.choices.iter().map(to_set).collect()
+    }
+
     fn begin(&mut self) {
         self.transcript.begin(&self.name, names(&self.servers));
     }
@@ -628,7 +753,7 @@ impl Engine {
     fn refusal(&self) -> Option<Refusal> {
         let reason = if self.session.is_lost() {
             Reason::Gone
-        } else if self.prompts.iter().any(|prompt| prompt.wait.id.is_none()) {
+        } else if self.prompts.iter().any(Prompt::is_to_sign_in) {
             Reason::SignIn
         } else if self.session.is_opening() {
             Reason::NotReady
@@ -733,6 +858,8 @@ impl Engine {
             },
             Panel::Question { message, form, .. } => Requested::Form { message: message.clone(), form: form.clone() },
             Panel::SignIn { why, .. } => Requested::SignIn { why: why.clone(), ways: sign_ins.clone() },
+            // It is asked only where the person goes on with a session of their own.
+            Panel::Mode { .. } => return,
         };
         let (id, session) = (wait.id, wait.session.clone());
         drive.happened.push(Happening::Asked(Request { id, to: *to, session, title: wait.line.clone(), what }));
@@ -751,7 +878,7 @@ impl Engine {
             }
             Some(Panel::Question { answer, .. }) => answer.give(None),
             Some(Panel::SignIn { why, .. }) if !self.session.is_open() => self.not_opened(why),
-            Some(Panel::SignIn { .. }) | None => {}
+            Some(Panel::SignIn { .. } | Panel::Mode { .. }) | None => {}
         }
     }
 
@@ -763,12 +890,13 @@ impl Engine {
     }
 
     fn signed_in(&mut self, by: By) {
-        self.close(by, |prompt, _| prompt.wait.id.is_none());
+        self.close(by, |prompt, _| prompt.is_to_sign_in());
     }
 
     /// Takes a key for the prompt that is shown.
     pub fn answer(&mut self, key: Key) {
         let Some(at) = self.first() else { return };
+        let mut modes = self.modes_to_go_on_in();
         match &mut self.prompts[at].panel {
             Panel::Permission { options, chosen, .. } => match key {
                 Key::Down | Key::Up => *chosen = moved(*chosen, options.len(), key == Key::Down),
@@ -798,6 +926,15 @@ impl Engine {
                         self.signed_in(By::Person);
                         self.hear(Event::SignedIn);
                     }
+                    None => self.notify(CHOOSE_FIRST),
+                },
+                _ => {}
+            },
+            Panel::Mode { chosen, .. } => match key {
+                Key::Down | Key::Up => *chosen = moved(*chosen, modes.len(), key == Key::Down),
+                Key::Confirm => match chosen.filter(|at| *at < modes.len()).map(|at| modes.swap_remove(at).1) {
+                    Some(None) => self.go_on(),
+                    Some(Some((setting, value))) => drop(self.set(By::Person, setting, value)),
                     None => self.notify(CHOOSE_FIRST),
                 },
                 _ => {}
@@ -843,7 +980,7 @@ impl Engine {
                 self.send(Command::SignIn(way));
             }
             (Panel::SignIn { .. }, HostAnswer::Nothing) => self.say_no(at, By::Host),
-            (_, HostAnswer::Option(_) | HostAnswer::Content(_) | HostAnswer::Way(_)) => {
+            (Panel::Mode { .. }, _) | (_, HostAnswer::Option(_) | HostAnswer::Content(_) | HostAnswer::Way(_)) => {
                 return invalid("that is no answer to a request of this kind".to_owned());
             }
         }
@@ -960,6 +1097,124 @@ mod tests {
         engine.hear(Event::Opened("s".into(), Vec::new()));
         assert_eq!(told.take(), [Command::Open(None, Terms::default())]);
         (engine, told)
+    }
+
+    /// The modes "tight" and "wide", in the one that is `current`.
+    fn modes(current: &str) -> Vec<Setting> {
+        let choice = |name: &str| Choice {
+            value: Value::Named(name.to_owned()),
+            name: name.to_uppercase(),
+            detail: String::new(),
+            is_current: name == current,
+        };
+        let choices = ["tight", "wide"].map(choice).to_vec();
+        vec![Setting { id: "m".into(), name: "Mode".to_owned(), about: About::Mode, choices }]
+    }
+
+    /// The session "s" of before, that was in `mode` and is now in "wide".
+    fn back(mode: Option<&str>) -> (Engine, Told) {
+        let told = Told::default();
+        let engine = Engine::new("fake".to_owned(), Vec::new(), Some("s".into()), told.clone());
+        let mut engine = match mode {
+            Some(mode) => engine.back_in(mode.to_owned()),
+            None => engine,
+        };
+        engine.hear(Event::Connected { sign_ins: Vec::new(), can: ALL, build: Build::default() });
+        engine.hear(Event::Opened("s".into(), modes("wide")));
+        assert!(matches!(told.0.borrow_mut().remove(0), Command::Open(Some(_), _)));
+        (engine, told)
+    }
+
+    /// Whether what the person says goes to the agent.
+    fn is_sent(engine: &mut Engine, told: &Told) -> bool {
+        let is_taken = engine.say(By::Person, "Go", Vec::new()).is_ok();
+        assert_eq!(told.take().iter().any(|command| matches!(command, Command::Prompt(..))), is_taken);
+        is_taken
+    }
+
+    fn mode_set(told: &Told) -> u64 {
+        match &told.take()[..] {
+            [Command::Set(id, _, _, value)] if value.to_string() == "tight" => *id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_session_that_comes_back_in_another_mode_is_put_back_before_anything_is_asked() {
+        let (mut engine, told) = back(Some("tight"));
+        let id = mode_set(&told);
+        assert!(!is_sent(&mut engine, &told), "it is not so yet");
+        assert_eq!((engine.is_asking(), engine.mode().as_deref()), (false, Some("tight")));
+        engine.hear(Event::Configured(id, "s".into(), Ok(modes("tight"))));
+        assert!(!engine.is_asking() && is_sent(&mut engine, &told));
+
+        let (mut same, told) = back(Some("wide"));
+        assert_eq!(told.take(), [], "there is nothing to set");
+        assert!(is_sent(&mut same, &told));
+    }
+
+    #[test]
+    fn nothing_is_asked_in_a_mode_that_the_person_has_not_agreed_to() {
+        for (before, outcome) in [
+            (None, None),
+            (Some("gone"), None),
+            (Some("tight"), Some(Err("Not in your plan".to_owned()))),
+            (Some("tight"), Some(Ok(modes("wide")))),
+            (Some("tight"), Some(Ok(Vec::new()))),
+        ] {
+            let (mut engine, told) = back(before);
+            if let Some(outcome) = &outcome {
+                let id = mode_set(&told);
+                engine.hear(Event::Configured(id, "s".into(), outcome.clone()));
+            }
+            let case = format!("{before:?} {outcome:?}");
+            assert!(engine.is_asking() && !is_sent(&mut engine, &told), "{case}");
+            assert_eq!(engine.mode().as_deref(), before, "what was not agreed to is not kept: {case}");
+            engine.answer(Key::Confirm);
+            assert!(engine.is_asking(), "an Enter alone is no answer: {case}");
+            // The last one is the one it is in, or that it says nothing of it.
+            engine.answer(Key::Up);
+            engine.answer(Key::Confirm);
+            assert!(!engine.is_asking() && is_sent(&mut engine, &told), "{case}");
+        }
+    }
+
+    #[test]
+    fn the_person_may_choose_another_mode_to_go_on_in() {
+        let (mut engine, told) = back(None);
+        [Key::Down, Key::Confirm].into_iter().for_each(|key| engine.answer(key));
+        let id = mode_set(&told);
+        engine.hear(Event::Configured(id, "s".into(), Err("Not in your plan".to_owned())));
+        assert!(engine.is_asking() && !is_sent(&mut engine, &told));
+        engine.answer(Key::Confirm);
+        let id = mode_set(&told);
+        engine.hear(Event::Configured(id, "s".into(), Ok(modes("tight"))));
+        assert!(!engine.is_asking() && is_sent(&mut engine, &told));
+    }
+
+    #[test]
+    fn a_session_left_here_is_gone_back_to_in_the_mode_it_was_left_in() {
+        let (mut engine, told) = opened();
+        engine.hear(Event::Update("s".into(), Update::Settings(modes("tight"))));
+        engine.open(None).unwrap();
+        engine.hear(Event::Opened("t".into(), modes("wide")));
+        assert!(is_sent(&mut engine, &told), "a new one is in no mode of before");
+        engine.hear(Event::TurnEnded(Ending::Finished));
+        engine.open(Some("s".into())).unwrap();
+        told.take();
+        engine.hear(Event::Opened("s".into(), modes("wide")));
+        let id = mode_set(&told);
+        engine.hear(Event::Configured(id, "s".into(), Ok(modes("tight"))));
+        assert!(is_sent(&mut engine, &told));
+        engine.hear(Event::TurnEnded(Ending::Finished));
+
+        // One that is not known here is asked about, and may be left for another.
+        engine.open(Some("u".into())).unwrap();
+        engine.hear(Event::Opened("u".into(), modes("wide")));
+        assert!(engine.is_asking());
+        engine.open(None).unwrap();
+        engine.hear(Event::Opened("v".into(), modes("wide")));
+        assert!(!engine.is_asking());
     }
 
     #[test]

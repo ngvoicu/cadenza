@@ -21,7 +21,6 @@ mod ui;
 use std::io;
 use std::sync::mpsc::RecvTimeoutError;
 
-use cadenza_core::agent::SessionId;
 use cadenza_core::config::{AgentProfile, McpServer};
 use cadenza_core::text;
 use cadenza_host::Host;
@@ -34,7 +33,7 @@ use ratatui::crossterm::terminal::SetTitle;
 use crate::clipboard::System;
 use crate::files::Files;
 use crate::host::{Heard, Hosted};
-use crate::launch::{Launch, Setup};
+use crate::launch::{Launch, Resume, Setup};
 use crate::platform;
 use app::{App, SPIN};
 use events::{Event, Events};
@@ -87,8 +86,7 @@ fn run_in(terminal: &mut DefaultTerminal, session: Session) -> io::Result<Ended>
             }
             let Some(chosen) = agents.pop() else { return Ok(Ended::default()) };
             let chosen = launch.insert(chosen);
-            let session = chosen.resume.as_deref().map(SessionId::from);
-            Setup { agent: chosen.agent.clone(), servers, session, drive: None, folder: None }
+            Setup { agent: chosen.agent.clone(), servers, resume: chosen.resume.clone(), drive: None, folder: None }
         }
         Session::Hosted(hosted) => {
             let hears = sender.clone();
@@ -116,7 +114,8 @@ fn run_in(terminal: &mut DefaultTerminal, session: Session) -> io::Result<Ended>
     execute!(terminal.backend_mut(), DisableBracketedPaste, SetTitle("")).ok();
     let failure = host.as_ref().and_then(Host::failure).or(app.engine.failure()).map(str::to_owned);
     let session = app.engine.resumable().map(ToString::to_string);
-    let resume = launch.zip(session).map(|(launch, session)| launch.resuming(&session));
+    let resume = session.map(|session| Resume { session, mode: app.engine.mode() });
+    let resume = launch.zip(resume).map(|(launch, resume)| launch.resuming(&resume));
     // With the app goes the way to the agent, which ends its process.
     drop(app);
     process.wait();

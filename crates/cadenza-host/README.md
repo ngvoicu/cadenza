@@ -168,6 +168,11 @@ politica are `system_prompt`, `tools` sau `inherit`, dă înapoi `fingerprint` d
 `start`. Dacă se potrivește, cerința `session` este `given`, altfel este `none`. Cadenza nu
 salvează nimic, deci amprenta este cuvântul gazdei, nu o dovadă.
 
+Unii agenți redeschid o sesiune în alt mod decât cel în care a rămas. Raportul arată în
+`settings` modul în care este acum, înainte de `release`. O gazdă pentru care modul contează
+îl cere prin `mode`, și la reluare: Cadenza îl pune la loc și îl verifică, iar dacă nu se
+poate, sesiunea nu începe.
+
 ### Abaterea
 
 Dacă agentul schimbă singur o setare cu `locked`, gazda primește `drift`. La o cerință

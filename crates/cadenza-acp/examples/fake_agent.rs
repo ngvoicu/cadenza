@@ -82,6 +82,13 @@ struct Agent {
     behind: Option<String>,
 }
 
+/// The modes there are. Every session is in the first one when it is opened, an earlier one too.
+fn modes() -> Option<Value> {
+    let mode = |id: &str, name: &str| json!({"id": id, "name": name});
+    let all = [mode("default", "Agent"), mode("plan", "Plan"), mode("ask", "Ask")];
+    std::env::args().any(|arg| arg == "--modes").then(|| json!({"currentModeId": "default", "availableModes": all}))
+}
+
 /// Signs the person in where they run it, as the agent's command for that does.
 fn sign_in(file: &str) -> std::process::ExitCode {
     assert_eq!(std::env::var("FAKE_SIGN_IN").as_deref(), Ok("yes"), "what the method adds to the environment");
@@ -249,18 +256,14 @@ impl Agent {
                     );
                     std::thread::sleep(Duration::from_millis(500));
                 }
-                let modes = std::env::args().any(|arg| arg == "--modes").then(|| {
-                    let mode = |id: &str, name: &str| json!({"id": id, "name": name});
-                    json!({"currentModeId": "default", "availableModes": [mode("default", "Agent"), mode("plan", "Plan"), mode("ask", "Ask")]})
-                });
-                respond(id, json!({"sessionId": current(), "configOptions": self.options(), "modes": modes}));
+                respond(id, json!({"sessionId": current(), "configOptions": self.options(), "modes": modes()}));
                 left.iter().for_each(|left| self.go_on(left));
             }
             Some("session/load") if message["params"]["sessionId"] == EARLIER => {
                 self.servers = servers(&message["params"]["mcpServers"]);
                 open(EARLIER);
                 earlier();
-                respond(id, json!({"configOptions": self.options()}));
+                respond(id, json!({"configOptions": self.options(), "modes": modes()}));
                 commands(EARLIER);
             }
             Some("session/load") => fail(id, -32002, "No such session"),

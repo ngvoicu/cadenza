@@ -354,6 +354,7 @@ instrument al serverului MCP de test și să răspundă numai cu valoarea lui.
 
 La reluare, Codex a revenit la modul din configurația personală, `Full access`,
 deși sesiunea fusese trecută în `Workspace access`. Claude a păstrat `Manual`.
+De atunci clientul pune modul la loc sau întreabă, vezi [mai jos](#modul-la-reluare-23-decembrie).
 
 Kimi 2.10.2, fără cont, și Qwen 0.21.10, cu autentificarea expirată, au cerut
 autentificarea la pornire (`blocked`, `kind=auth`), cu motivul agentului. Nu avem
@@ -455,6 +456,27 @@ rulat nici ea, iar numele cu cratimă au dat aceleași rezultate.
 
 **Neverificate:** o politică pe un cont real, inclusiv promptul lui Grok, un server al gazdei
 prin adresă, formularele unui agent real prin canal, Linux.
+
+### Modul la reluare, 23 decembrie
+
+Prin `cadenza-acp --headless`, cu furnizor simulat. Am trecut sesiunea în fiecare dintre celelalte
+moduri ale agentului, am cerut o tură, apoi am reluat-o într-un proces nou: o dată fără să cerem
+modul, o dată cu el în politică.
+
+| Agent | Fără cerere, revine în | Cu modul cerut |
+|---|---|---|
+| Claude, adaptor 0.119.2 · Qwen 0.31.0 · Vibe 3.2.7 · Grok 2.0.25 | cel în care a rămas | la fel |
+| Antigravity 1.6.3 | `default`, și din `plan`, și din `accept-edits` | cel cerut |
+| Codex, adaptor 2.17.0 | cel în care a rămas | la fel |
+| Codex, cu `approval_policy` și `sandbox_mode` în configurația personală | cel al configurației, `agent-full-access` | cel cerut |
+
+Niciunul nu spune că modul este altul. Pe ultimul rând am rulat și clientul în terminal, cu o
+sesiune lăsată în `agent`:
+
+| Pornire | Rezultat |
+|---|---|
+| `--resume ID --mode agent`, comanda scrisă la ieșire | modul pus la loc înaintea primei cereri, care a dus la model `workspace-write` |
+| `--resume ID` | panou cu modul de acum, `Full access`. Un prompt trimis atunci nu a plecat: nicio cerere către model. După alegerea altui mod a plecat cu `workspace-write`. |
 
 ### Fișiere și imagini, 22 decembrie
 

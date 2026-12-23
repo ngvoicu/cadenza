@@ -496,6 +496,31 @@ fn a_session_of_before_is_gone_on_with_under_the_policy_it_was_made_under() {
 }
 
 #[test]
+fn the_mode_of_a_session_of_before_is_told_and_set_before_it_is_let_go_on() {
+    let cases = [(json!(null), Some("default")), (json!("plan"), Some("plan")), (json!("ask"), None)];
+    for (way, (asked, found)) in BOTH.into_iter().flat_map(|way| cases.clone().map(|case| (way, case))) {
+        let wire = Wire::of(&format!("mode-{way:?}-{asked}"));
+        let mut host = Host::begin(way);
+        let policy = match asked.is_null() {
+            true => json!({}),
+            false => json!({"mode": {"value": asked, "locked": true}}),
+        };
+        let more = json!({"policy": policy, "session": {"id": "calm-otter"}});
+        let begun = host.start(&["--modes", "--log", wire.path()], more);
+        let Some(found) = found else {
+            assert_eq!(begun["data"]["unmet"][0]["requirement"], "mode", "{begun}");
+            assert_eq!(wire.prompts().len(), 0);
+            continue;
+        };
+        let mode = begun["settings"].as_array().unwrap().iter().find(|setting| setting["about"] == "mode");
+        assert_eq!(mode.map(|mode| &mode["value"]), Some(&json!(found)), "{begun}");
+        assert_eq!(host.refused("prompt", json!({"text": "hello"})), "held");
+        host.call("release", json!({}));
+        assert_eq!((host.turn("hello"), wire.prompts().len()), ("finished".to_owned(), 1));
+    }
+}
+
+#[test]
 fn a_server_of_the_host_is_not_taken_to_work_until_the_host_says_so() {
     let wire = Wire::of("given");
     let mut host = Host::begin(Way::Headless);

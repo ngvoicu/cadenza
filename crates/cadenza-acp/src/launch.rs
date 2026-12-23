@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{io, process};
 
-use cadenza_core::agent::{Event, SessionId};
+use cadenza_core::agent::Event;
 use cadenza_core::config::{AgentProfile, McpServer};
 use cadenza_core::engine::{Drive, Engine};
 use cadenza_core::text;
@@ -17,10 +17,17 @@ use crate::platform;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launch {
     pub agent: AgentProfile,
-    /// The session to go on with.
-    pub resume: Option<String>,
+    pub resume: Option<Resume>,
     /// The arguments that start this agent, without the session.
     args: Vec<String>,
+}
+
+/// A session to go on with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resume {
+    pub session: String,
+    /// The mode it is to be in, by the agent's own name for it.
+    pub mode: Option<String>,
 }
 
 /// What a session is begun with.
@@ -28,8 +35,7 @@ pub struct Setup {
     pub agent: AgentProfile,
     /// The servers it is given.
     pub servers: Vec<McpServer>,
-    /// The one to go on with.
-    pub session: Option<SessionId>,
+    pub resume: Option<Resume>,
     /// What another program wants of it, if one drives it.
     pub drive: Option<Drive>,
     /// What the agent reads in place of the person's own, if anything.
@@ -78,11 +84,14 @@ impl Setup {
     pub fn begin(self, cwd: PathBuf, tell: impl Fn(Event) + Send + Sync + 'static) -> (Engine, Process) {
         let name = self.agent.name.clone();
         let (agent, thread) = cadenza_acp_v1::start(self.agent, cwd, tell);
-        let engine = Engine::new(name, self.servers, self.session, agent);
-        let engine = match self.drive {
-            Some(drive) => engine.driven(drive),
-            None => engine,
-        };
+        let (session, mode) = self.resume.map(|Resume { session, mode }| (session, mode)).unzip();
+        let mut engine = Engine::new(name, self.servers, session.map(|session| (&*session).into()), agent);
+        if let Some(mode) = mode.flatten() {
+            engine = engine.back_in(mode);
+        }
+        if let Some(drive) = self.drive {
+            engine = engine.driven(drive);
+        }
         (engine, Process { thread, _folder: self.folder })
     }
 }
@@ -90,6 +99,7 @@ impl Setup {
 type Agents = BTreeMap<String, AgentProfile>;
 
 const RESUME: &str = "--resume";
+const MODE: &str = "--mode";
 
 impl Launch {
     /// The one that the arguments name, or without any every one of `agents` that is installed, for
@@ -116,16 +126,23 @@ impl Launch {
         }
     }
 
-    /// `<agent>`, or `-- <command> [args…]`, with `--resume <session>` before the `--`.
+    /// `<agent>`, or `-- <command> [args…]`, with `--resume <session>` before the `--`, and with it
+    /// `--mode <mode>`.
     fn from_args(args: impl IntoIterator<Item = OsString>, agents: &Agents) -> Result<Self, String> {
         let args = args.into_iter().map(|arg| arg.into_string().map_err(|_| usage(agents)));
         let mut args = args.collect::<Result<Vec<String>, String>>()?;
-        let end = args.iter().position(|arg| arg == "--").unwrap_or(args.len());
-        let resume = match args[..end].iter().position(|arg| arg == RESUME) {
-            Some(at) if at + 1 < end => args.drain(at..at + 2).nth(1),
-            Some(_) => return Err(usage(agents)),
-            None => None,
+        let own = args.split_off(args.iter().position(|arg| arg == "--").unwrap_or(args.len()));
+        let mut option = |name: &str| match args.iter().position(|arg| arg == name) {
+            Some(at) if at + 1 < args.len() => Ok(args.drain(at..at + 2).nth(1)),
+            Some(_) => Err(usage(agents)),
+            None => Ok(None),
         };
+        let resume = match (option(RESUME)?, option(MODE)?) {
+            (Some(session), mode) => Some(Resume { session, mode }),
+            (None, Some(_)) => return Err(usage(agents)),
+            (None, None) => None,
+        };
+        args.extend(own);
         let agent = match args.as_slice() {
             [first, command, rest @ ..] if first == "--" => by_command(command.clone(), rest.to_vec(), BTreeMap::new()),
             [name] => agents.get(name).cloned().ok_or_else(|| usage(agents))?,
@@ -134,7 +151,7 @@ impl Launch {
         Ok(Self::of(&agent, resume, args))
     }
 
-    fn of(agent: &AgentProfile, resume: Option<String>, args: Vec<String>) -> Self {
+    fn of(agent: &AgentProfile, resume: Option<Resume>, args: Vec<String>) -> Self {
         Self { agent: AgentProfile { name: text::line(&agent.name), ..agent.clone() }, resume, args }
     }
 
@@ -143,8 +160,8 @@ impl Launch {
         text::line(&[std::slice::from_ref(&self.agent.command), &self.agent.args].concat().join(" "))
     }
 
-    /// The command that goes on with `session`.
-    pub fn resuming(&self, session: &str) -> String {
+    /// The command that goes on as `resume` says.
+    pub fn resuming(&self, resume: &Resume) -> String {
         let quoted = |word: &str| {
             let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c);
             match !word.is_empty() && word.chars().all(is_plain) {
@@ -153,8 +170,9 @@ impl Launch {
             }
         };
         let (name, command) = self.args.split_at(usize::from(self.args.first().is_some_and(|first| first != "--")));
-        let words = ["cadenza-acp"].into_iter().chain(name.iter().map(String::as_str)).chain([RESUME, session]);
-        words.chain(command.iter().map(String::as_str)).map(quoted).collect::<Vec<_>>().join(" ")
+        let words = ["cadenza-acp"].into_iter().chain(name.iter().map(String::as_str)).chain([RESUME, &resume.session]);
+        let mode = resume.mode.iter().flat_map(|mode| [MODE, mode]);
+        words.chain(mode).chain(command.iter().map(String::as_str)).map(quoted).collect::<Vec<_>>().join(" ")
     }
 }
 
@@ -178,7 +196,7 @@ pub fn missing(agent: &AgentProfile) -> String {
 fn usage(agents: &Agents) -> String {
     let names = agents.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
     format!(
-        "usage: cadenza-acp\n       cadenza-acp <agent> [--resume <session>]\n       cadenza-acp [--resume <session>] -- <command> [args…]\n\
+        "usage: cadenza-acp\n       cadenza-acp <agent> [--resume <session> [--mode <mode>]]\n       cadenza-acp [--resume <session> [--mode <mode>]] -- <command> [args…]\n\
          \n       driven by another program:\n       cadenza-acp --headless\n       cadenza-acp --host <socket>\n\n\
          agents: {names}"
     )
@@ -221,13 +239,23 @@ mod tests {
 
     #[test]
     fn a_session_is_gone_on_with_by_the_command_it_gives() {
+        let of =
+            |session: &str, mode: Option<&str>| Resume { session: session.to_owned(), mode: mode.map(str::to_owned) };
         let devin = launch(&["devin", "--resume", "calm-otter"]).unwrap();
-        assert_eq!((devin.agent.name.as_str(), devin.resume.as_deref()), ("devin", Some("calm-otter")));
-        assert_eq!(devin.resuming("a"), "cadenza-acp devin --resume a");
-        let own = launch(&["--resume", "it's; rm", "--", "my-agent", "--resume", "its own"]).unwrap();
-        assert_eq!(own.resume.as_deref(), Some("it's; rm"));
-        assert_eq!(own.agent.args, ["--resume", "its own"]);
-        let expected = r"cadenza-acp --resume 'it'\''s; rm' -- my-agent --resume 'its own'";
-        assert_eq!(own.resuming("it's; rm"), expected);
+        assert_eq!((devin.agent.name.as_str(), &devin.resume), ("devin", &Some(of("calm-otter", None))));
+        assert_eq!(devin.resuming(&of("a", None)), "cadenza-acp devin --resume a");
+        let own = ["--mode", "all in", "--resume", "it's; rm", "--", "my-agent", "--resume", "its own", "--mode", "x"];
+        let own = launch(&own).unwrap();
+        let resume = of("it's; rm", Some("all in"));
+        assert_eq!(own.resume.as_ref(), Some(&resume));
+        assert_eq!(own.agent.args, ["--resume", "its own", "--mode", "x"]);
+        let expected = r"cadenza-acp --resume 'it'\''s; rm' --mode 'all in' -- my-agent --resume 'its own' --mode x";
+        assert_eq!(own.resuming(&resume), expected);
+        for wrong in [&["devin", "--mode", "plan"][..], &["devin", "--resume", "a", "--mode"]] {
+            assert!(
+                launch(wrong).unwrap_err().starts_with("usage:"),
+                "a mode is that of a session of before: {wrong:?}"
+            );
+        }
     }
 }

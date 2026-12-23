@@ -63,6 +63,16 @@ impl Setting {
         self.choices.iter().any(|choice| choice.is_current && choice.value.to_string() == value)
     }
 
+    /// The one that is `value`, by the agent's own name for it.
+    pub fn choice(&self, value: &str) -> Option<&Choice> {
+        self.choices.iter().find(|choice| choice.value.to_string() == value)
+    }
+
+    /// The agent's own name for what it is set to.
+    pub fn value(&self) -> Option<String> {
+        self.choices.iter().find(|choice| choice.is_current).map(|choice| choice.value.to_string())
+    }
+
     /// The name of what it is set to.
     pub fn current(&self) -> Option<String> {
         self.choices.iter().find(|choice| choice.is_current).map(|choice| text::line(&choice.name))

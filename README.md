@@ -58,6 +58,14 @@ clientului, se scrie cu două bare: `//model` ajunge la agent ca `/model`.
 sesiunea nu se deschide, clientul arată motivul și nu creează alta în loc. Un
 agent care nu poate încărca sesiuni nu primește cererea deloc.
 
+Unii agenți redeschid o sesiune în alt mod decât cel în care ai lăsat-o, uneori
+unul care le permite mai mult, fără să spună. De aceea comanda scrisă la ieșire
+poartă și modul: `cadenza-acp codex --resume ID --mode agent`. Clientul îl pune la
+loc și verifică răspunsul agentului înainte să plece prima cerere. La fel face când te întorci cu
+`/resume` la o sesiune părăsită în același proces. Dacă modul de dinainte nu este
+cunoscut sau nu poate fi pus la loc, clientul arată modul de acum și nu trimite
+nimic până nu îl accepți sau alegi altul.
+
 O sesiune părăsită nu mai apare în cea nouă. Ce mai spune agentul în ea, sau
 subagenții ei, nu se afișează, iar cererile întârziate se anulează.
 

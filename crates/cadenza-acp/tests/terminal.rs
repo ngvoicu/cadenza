@@ -721,6 +721,69 @@ fn leaving_says_how_to_go_on() {
     assert_eq!(terminal.ended().0, 0);
 }
 
+/// Goes on with the session of before as `args` say, with an agent that puts every session it opens
+/// in the mode "Agent".
+fn gone_on_with(args: &[&str], wire: &Wire) -> Terminal {
+    let agent = ["--", &fake_agent(), "--modes", "--log", wire.path()];
+    Terminal::run_client(&[&["--resume", "calm-otter"], args, &agent].concat(), &[], Some(FULL_REPLY), "")
+}
+
+#[test]
+fn a_session_goes_on_in_the_mode_it_was_left_in() {
+    let wire = Wire::of("mode-known");
+    let mut terminal = gone_on_with(&["--mode", "plan"], &wire);
+    terminal.wait_root("idle");
+    terminal.wait_screen("High • Plan");
+    terminal.press(&format!("hello{ENTER}"));
+    terminal.wait_root("done You said after a while: hello");
+    let sent: Vec<_> = wire.methods().into_iter().filter(|method| method.starts_with("session/")).collect();
+    assert_eq!(sent, ["session/load", "session/set_mode", "session/prompt"]);
+    terminal.press(&format!("/quit{ENTER}"));
+    terminal.wait_screen("cadenza-acp --resume calm-otter --mode plan -- ");
+}
+
+#[test]
+fn nothing_is_sent_in_a_mode_the_person_has_not_agreed_to() {
+    let cases = [
+        (&[][..], "The agent does not say in which one it was."),
+        (&["--mode", "ask"], r#"It could not be set to "Ask": Not in your plan"#),
+        (&["--mode", "gone"], r#"It was in "gone", which the agent does not have now."#),
+    ];
+    for (at, (args, why)) in cases.into_iter().enumerate() {
+        let wire = Wire::of(&format!("mode-unknown-{at}"));
+        let mut terminal = gone_on_with(args, &wire);
+        terminal.wait_root("blocked question Choose the mode fake_agent goes on in");
+        terminal.wait_screen(why);
+        terminal.wait_screen("Agent · it is in this one now");
+        terminal.press(ENTER);
+        terminal.wait_screen("Choose with");
+        terminal.press(&format!("{TAB}hello{ENTER}"));
+        terminal.wait_screen("Not sent: it is not certain yet in which mode fake_agent goes on.");
+        assert_eq!(wire.prompts().len(), 0, "{args:?}");
+        // The first is the one it is in.
+        terminal.press(&format!("{TAB}{DOWN}{ENTER}"));
+        terminal.wait_root("idle");
+        terminal.press(ENTER);
+        terminal.wait_root("done You said after a while: hello");
+        assert_eq!(wire.prompts().len(), 1, "{args:?}");
+    }
+}
+
+#[test]
+fn a_session_that_is_come_back_to_here_is_in_its_mode_again() {
+    let wire = Wire::of("mode-here");
+    let mut terminal = gone_on_with(&["--mode", "plan"], &wire);
+    terminal.wait_screen("High • Plan");
+    terminal.press(&format!("/new{ENTER}"));
+    terminal.wait_screen("High • Agent");
+    terminal.press(&format!("/resume calm-otter{ENTER}"));
+    terminal.wait_screen("High • Plan");
+    terminal.press(&format!("hello{ENTER}"));
+    terminal.wait_root("done You said after a while: hello");
+    let set = wire.sent("session/set_mode");
+    assert_eq!(set.iter().map(|sent| &sent["modeId"]).collect::<Vec<_>>(), ["plan", "plan"]);
+}
+
 #[test]
 fn earlier_prompts_come_back_and_the_arrows_go_through_the_conversation() {
     let mut terminal = started("work");
