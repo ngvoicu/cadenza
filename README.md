@@ -11,8 +11,9 @@ keys, the MCP servers and the permission prompts are the same with all of them.
 - **Sessions come back as you left them,** including the mode, which some agents silently change.
 - **Another program can drive it,** with or without a terminal, and learns what the agent accepted before
   the first prompt is sent.
-- **The terminal knows what is going on:** working, blocked, done or failed, over
-  [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status).
+- **It speaks two terminal protocols.** Over [OSC 7501](#status-osc-7501) the terminal knows whether the agent is
+  working, blocked, done or failed. Over [OSC 7577](#bringing-the-session-back-osc-7577) it can bring the session
+  back after it was closed or crashed.
 
 More: [Host API](crates/cadenza-host/README.md) ·
 [Compatibility, and comparison with Hydra and acpx](COMPATIBILITY.md) · [Evaluation](EVALUATION.md)
@@ -283,7 +284,8 @@ Apple's Terminal the address is written after each link, to be opened with
 ```text
 you ── terminal ── Cadenza ── ACP v1 / stdio ── agent ── model and tools
          ▲          │   ▲                         └── MCP servers from your list
-         └ OSC 7501 ┘   └── JSON-RPC ── another program, if it started the session
+         └── OSC ───┘   └── JSON-RPC ── another program, if it started the session
+             7501: status · 7577: resume
 ```
 
 The agent keeps the sign-in, runs the tools and stores the history. Cadenza runs no tools and saves

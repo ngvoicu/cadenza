@@ -1,6 +1,6 @@
 [package]
 name = "cadenza-acp"
-description = "A terminal client for Agent Client Protocol agents that reports its status over OSC 7501"
+description = "A terminal client for Agent Client Protocol agents that reports its status over OSC 7501 and how to resume over OSC 7577"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
