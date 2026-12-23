@@ -12,6 +12,7 @@ cadenza-acp-v1.workspace = true
 cadenza-core.workspace = true
 cadenza-host.workspace = true
 cadenza-osc7501.workspace = true
+cadenza-osc7577.workspace = true
 arboard.workspace = true
 ignore.workspace = true
 png.workspace = true

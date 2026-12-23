@@ -5,6 +5,7 @@ use std::process::Command;
 
 use cadenza_core::agent::{Event, SignInCommand};
 use cadenza_core::config::AgentProfile;
+use cadenza_osc7577::TOKEN;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use ratatui::crossterm::execute;
@@ -24,7 +25,7 @@ pub fn run(
     ratatui::try_restore()?;
 
     let mut command = Command::new(&agent.command);
-    command.args(&agent.args).args(with.args).envs(&agent.env).envs(with.env);
+    command.args(&agent.args).args(with.args).envs(&agent.env).envs(with.env).env_remove(TOKEN);
     let ended = events.lend(|| command.status());
 
     // A new one, that takes nothing to be on the screen.

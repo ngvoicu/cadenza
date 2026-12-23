@@ -15,6 +15,7 @@ cadenza-acp-v1 = { path = "crates/cadenza-acp-v1" }
 cadenza-core = { path = "crates/cadenza-core" }
 cadenza-host = { path = "crates/cadenza-host" }
 cadenza-osc7501 = { path = "crates/cadenza-osc7501" }
+cadenza-osc7577 = { path = "crates/cadenza-osc7577" }
 
 agent-client-protocol = { version = "5.10", features = ["process"] }
 arboard = { version = "3.7", features = ["wayland-data-control"] }
@@ -30,6 +31,7 @@ ratatui-textarea = "0.9"
 rustix = { version = "1", features = ["event"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = { version = "0.11", default-features = false }
 signal-hook = { version = "0.4", default-features = false, features = ["iterator"] }
 similar = "3.3.0"
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }

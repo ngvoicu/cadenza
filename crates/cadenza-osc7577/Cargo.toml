@@ -1,0 +1,15 @@
+[package]
+name = "cadenza-osc7577"
+description = "The Program Resume Protocol, OSC 7577: the command a terminal may start a program again by"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

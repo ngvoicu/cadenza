@@ -16,7 +16,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use support::{FULL_REPLY, Terminal, Wire, fake_agent};
+use support::{FULL_REPLY, TOKEN, Terminal, Wire, fake_agent};
 
 const PATIENCE: Duration = Duration::from_secs(8);
 const DOWN: &str = "\x1b[B";
@@ -61,7 +61,7 @@ impl Host {
         let (program, output, input): (_, Box<dyn Read + Send>, Box<dyn Write>) = match way {
             Way::Headless => {
                 let mut command = Command::new(env!("CARGO_BIN_EXE_cadenza-acp"));
-                command.arg("--headless").env("XDG_CONFIG_HOME", config);
+                command.arg("--headless").env("XDG_CONFIG_HOME", config).env("OSC7577_TOKEN", TOKEN);
                 let pipes = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
                 let mut child = pipes.spawn().unwrap();
                 let (output, input) = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
@@ -384,6 +384,7 @@ fn the_person_takes_part_once_the_host_lets_them() {
 
     assert_eq!(host.turn("from afar"), "finished");
     host.terminal().wait_screen("You said: from afar");
+    host.terminal().wait("no command: the session is the host's to go on with", |held| held.resumes.is_empty());
     host.terminal().press(&format!("/plan it{ENTER}"));
     host.terminal().wait_screen("leaves this command out");
     host.terminal().press(&format!("\x03/new{ENTER}"));
@@ -570,6 +571,7 @@ fn what_the_person_has_set_up_is_there_only_as_the_policy_has_it() {
         let environment: Value = serde_json::from_str(&words(&host.told)).unwrap();
         let empty = environment["OPENCODE_CONFIG_DIR"].as_str().map(PathBuf::from);
         assert_eq!(empty.is_some(), is_empty, "{environment}");
+        assert_eq!(environment["OSC7577_TOKEN"], "", "it is for the client alone");
         if let Some(empty) = &empty {
             assert_eq!(std::fs::read_dir(empty).unwrap().count(), 0);
         }

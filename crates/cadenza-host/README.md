@@ -173,6 +173,9 @@ Unii agenți redeschid o sesiune în alt mod decât cel în care a rămas. Rapor
 îl cere prin `mode`, și la reluare: Cadenza îl pune la loc și îl verifică, iar dacă nu se
 poate, sesiunea nu începe.
 
+O sesiune pornită de gazdă nu este raportată terminalului prin OSC 7577, nici cu `--host`:
+numai gazda o reia, cu politica ei.
+
 ### Abaterea
 
 Dacă agentul schimbă singur o setare cu `locked`, gazda primește `drift`. La o cerință

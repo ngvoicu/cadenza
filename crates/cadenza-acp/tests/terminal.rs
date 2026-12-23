@@ -784,6 +784,59 @@ fn a_session_that_is_come_back_to_here_is_in_its_mode_again() {
     assert_eq!(set.iter().map(|sent| &sent["modeId"]).collect::<Vec<_>>(), ["plan", "plan"]);
 }
 
+/// The arguments of the client in each command it told the terminal, up to those of the agent.
+fn commands(terminal: &mut Terminal) -> Vec<Option<String>> {
+    let resumes = terminal.wait("the commands", |held| Some(held.resumes.clone())).unwrap_or_default();
+    let of = |(cwd, words): (String, Vec<String>)| {
+        assert_eq!((&*cwd, &*words[0]), (env!("CARGO_MANIFEST_DIR"), env!("CARGO_BIN_EXE_cadenza-acp")));
+        let end = words.iter().position(|word| word == "--").expect("the agent's");
+        assert_eq!(words[end + 1], fake_agent());
+        words[1..end].join(" ")
+    };
+    resumes.into_iter().map(|command| command.map(of)).collect()
+}
+
+#[test]
+fn the_terminal_is_told_how_to_go_on_until_the_person_leaves() {
+    let mut terminal = Terminal::start(&["--modes"]);
+    terminal.wait_root("idle");
+    terminal.wait_screen("High • Agent");
+    assert_eq!(commands(&mut terminal), [], "there is nothing to go on with yet");
+    terminal.press(&format!("environment{ENTER}"));
+    terminal.wait_root(r#"done {"OSC7577_TOKEN":""}"#);
+    terminal.press(&format!("/mode plan{ENTER}"));
+    terminal.wait_screen("High • Plan");
+    terminal.press(&format!("/new{ENTER}"));
+    terminal
+        .wait("a session with nothing in it", |held| held.resumes.len() == 3 && held.root().as_deref() == Some("idle"));
+    terminal.press(&format!("/resume calm-otter{ENTER}"));
+    terminal.wait_screen("in which mode?");
+    let first = |mode: &str| Some(format!("--resume sess/root:1 --mode {mode}"));
+    let expected = [first("default"), first("plan"), None, Some("--resume calm-otter".to_owned())];
+    assert_eq!(commands(&mut terminal), expected);
+    terminal.press(&format!("{DOWN}{ENTER}"));
+    terminal.wait("the mode that was agreed to", |held| held.resumes.len() == 5);
+    assert_eq!(commands(&mut terminal)[4].as_deref(), Some("--resume calm-otter --mode default"));
+    terminal.press(&format!("/quit{ENTER}"));
+    terminal.wait("the end", |held| held.resumes.len() == 6);
+    assert_eq!(commands(&mut terminal)[5], None);
+}
+
+#[test]
+fn a_session_the_person_did_not_leave_is_there_to_go_on_with() {
+    let mut terminal = gone_on_with(&["--mode", "plan"], &Wire::of("resume-kept"));
+    terminal.wait_screen("High • Plan");
+    let killed = std::process::Command::new("kill").args(["-TERM", &terminal.pid().to_string()]).status().unwrap();
+    assert!(killed.success());
+    terminal.wait_screen("To go on with this session");
+    assert_eq!(commands(&mut terminal), [Some("--resume calm-otter --mode plan".to_owned())]);
+
+    let mut lost = Terminal::resume("lost-fox");
+    lost.wait_root("error No such session");
+    lost.wait("the end of it", |held| held.resumes.len() == 2);
+    assert_eq!(commands(&mut lost), [Some("--resume lost-fox".to_owned()), None], "it is not tried again");
+}
+
 #[test]
 fn earlier_prompts_come_back_and_the_arrows_go_through_the_conversation() {
     let mut terminal = started("work");

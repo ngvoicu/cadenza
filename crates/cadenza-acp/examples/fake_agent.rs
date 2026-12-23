@@ -91,6 +91,7 @@ fn modes() -> Option<Value> {
 
 /// Signs the person in where they run it, as the agent's command for that does.
 fn sign_in(file: &str) -> std::process::ExitCode {
+    assert_eq!(std::env::var_os("OSC7577_TOKEN"), None, "it is for the client alone");
     assert_eq!(std::env::var("FAKE_SIGN_IN").as_deref(), Ok("yes"), "what the method adds to the environment");
     writeln!(std::io::stdout(), "The code?").expect("a terminal");
     let code = std::io::stdin().lines().next().and_then(Result::ok);
@@ -340,8 +341,8 @@ impl Agent {
             "servers" => say(&format!("Given: {}", self.servers)),
             "arguments" => say(&json!(std::env::args().skip(1).collect::<Vec<_>>()).to_string()),
             "environment" => {
-                let all =
-                    std::env::vars().filter(|(name, _)| name.starts_with("OPENCODE_") || name.starts_with("QWEN_"));
+                let all = std::env::vars()
+                    .filter(|(name, _)| ["OPENCODE_", "QWEN_", "OSC"].iter().any(|of| name.starts_with(of)));
                 say(&json!(all.collect::<std::collections::BTreeMap<_, _>>()).to_string());
             }
             "warn" => {

@@ -11,6 +11,7 @@ use cadenza_core::agent::Event;
 use cadenza_core::config::{AgentProfile, McpServer};
 use cadenza_core::engine::{Drive, Engine};
 use cadenza_core::text;
+use cadenza_osc7577::TOKEN;
 
 use crate::platform;
 
@@ -82,8 +83,13 @@ impl Process {
 impl Setup {
     /// Starts the agent in `cwd`, which tells what it says by `tell`.
     pub fn begin(self, cwd: PathBuf, tell: impl Fn(Event) + Send + Sync + 'static) -> (Engine, Process) {
-        let name = self.agent.name.clone();
-        let (agent, thread) = cadenza_acp_v1::start(self.agent, cwd, tell);
+        let mut agent = self.agent;
+        if std::env::var_os(TOKEN).is_some() {
+            // It inherits what is around, from which nothing can be left out.
+            agent.env.insert(TOKEN.to_owned(), String::new());
+        }
+        let name = agent.name.clone();
+        let (agent, thread) = cadenza_acp_v1::start(agent, cwd, tell);
         let (session, mode) = self.resume.map(|Resume { session, mode }| (session, mode)).unzip();
         let mut engine = Engine::new(name, self.servers, session.map(|session| (&*session).into()), agent);
         if let Some(mode) = mode.flatten() {
@@ -160,7 +166,15 @@ impl Launch {
         text::line(&[std::slice::from_ref(&self.agent.command), &self.agent.args].concat().join(" "))
     }
 
-    /// The command that goes on as `resume` says.
+    /// What this program is started with to go on as `resume` says.
+    pub fn arguments(&self, resume: &Resume) -> Vec<String> {
+        let (name, command) = self.args.split_at(usize::from(self.args.first().is_some_and(|first| first != "--")));
+        let mode = resume.mode.iter().flat_map(|mode| [MODE, mode]);
+        let words = name.iter().map(String::as_str).chain([RESUME, &resume.session]).chain(mode);
+        words.chain(command.iter().map(String::as_str)).map(str::to_owned).collect()
+    }
+
+    /// The command for that, as it is typed in a shell.
     pub fn resuming(&self, resume: &Resume) -> String {
         let quoted = |word: &str| {
             let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c);
@@ -169,10 +183,8 @@ impl Launch {
                 false => format!("'{}'", word.replace('\'', r"'\''")),
             }
         };
-        let (name, command) = self.args.split_at(usize::from(self.args.first().is_some_and(|first| first != "--")));
-        let words = ["cadenza-acp"].into_iter().chain(name.iter().map(String::as_str)).chain([RESUME, &resume.session]);
-        let mode = resume.mode.iter().flat_map(|mode| [MODE, mode]);
-        words.chain(mode).chain(command.iter().map(String::as_str)).map(quoted).collect::<Vec<_>>().join(" ")
+        let words = self.arguments(resume);
+        std::iter::once("cadenza-acp").chain(words.iter().map(String::as_str)).map(quoted).collect::<Vec<_>>().join(" ")
     }
 }
 

@@ -636,9 +636,11 @@ impl Engine {
         self.first().filter(is_question).is_some_and(|at| self.take(at, By::Person).is_some())
     }
 
-    /// The session to go on with another time, when there is something in it to go on with.
+    /// The session to go on with another time, when there is something in it to go on with. One of
+    /// before is that until it is known not to open.
     pub fn resumable(&self) -> Option<&SessionId> {
-        self.session.id().filter(|_| self.can.load && self.transcript.is_begun())
+        let is_begun = self.can.load && self.transcript.is_begun();
+        self.session.id().filter(|_| is_begun || self.session.is_opening())
     }
 
     /// The mode the session is to be in when it is gone on with, by the agent's own name for it. One

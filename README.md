@@ -270,6 +270,34 @@ cereri cu același text ar părea terminalului una singură.
 Dacă agentul continuă de la sine după sfârșitul turei, sesiunea rămâne
 `done`: ACP v1 nu anunță când se termină o astfel de lucrare.
 
+## Terminalul readuce sesiunea
+
+Un terminal care cunoaște
+[OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume), revizia 0.6, poate
+porni din nou Cadenza după ce a fost închis sau a căzut. Clientul îi spune comanda întreagă,
+cu agentul, sesiunea și modul, și o schimbă când se schimbă ele. Sesiunea revine cu istoricul ei,
+fără să trimită vreo cerere. Când ieși tu, comanda este retrasă.
+
+Nu se raportează o sesiune în care nu s-a spus încă nimic și nici una pornită de altă
+aplicație: pe aceea o reia aplicația. Comanda conține și argumentele agentului scrise după `--`, iar
+terminalul o poate salva, deci nu pune chei în ele. Variabilele de mediu nu se pot transmite. Codul
+cu care se semnează rapoartele rămâne numai la Cadenza, agentul nu îl primește.
+
+Rex rulează singur numai comenzile pentru care are o regulă. În `~/.config/rex/init.lua`:
+
+```lua
+local word = rex.match.name
+rex.set("resume.trust.cadenza", { command = { "cadenza-acp", word, "--resume", word } })
+rex.set("resume.trust.cadenza-mode", {
+  command = { "cadenza-acp", word, "--resume", word, "--mode", word },
+})
+```
+
+Regulile sunt pentru `cadenza-acp <agent>`, găsit prin `PATH`. Pornit prin cale, ca la `cargo run`,
+clientul raportează calea întreagă și regula trebuie să o conțină. O comandă proprie, scrisă după
+`--`, are nevoie de o regulă a ei. Modul se scrie în `command`, ca mai sus: trecut la `flags`,
+Rex 1.0.1 l-a luat din comanda cu care fusese pornit clientul, nu din cea raportată.
+
 ## Cum este construit
 
 ```text
@@ -285,15 +313,16 @@ agent și la ieșire oprește numai ce a pornit. Comanda agentului și lista de
 servere vin numai de la tine sau de la aplicația care a pornit sesiunea, niciodată din
 proiectul deschis.
 
-Cinci pachete, fiecare construit numai pe cele de deasupra lui:
+Șase pachete, fiecare construit numai pe cele de deasupra lui:
 
 | Pachet | Rol | Depinde de |
 |---|---|---|
 | [`cadenza-osc7501`](crates/cadenza-osc7501/src/lib.rs) | protocolul 7501: raportul, interogarea, ce s-a schimbat | `base64` |
+| [`cadenza-osc7577`](crates/cadenza-osc7577/src/lib.rs) | protocolul 7577: comanda de reluare, semnată | `base64`, `sha2` |
 | [`cadenza-core`](crates/cadenza-core/src/lib.rs) | sesiunea, conversația, întrebările, setările și listele tale, fără ecran și fără ACP | `cadenza-osc7501` |
 | [`cadenza-acp-v1`](crates/cadenza-acp-v1/src/lib.rs) | procesul agentului și traducerea din ACP v1 | `cadenza-core` |
 | [`cadenza-host`](crates/cadenza-host/README.md) | traducerea dintre JSON-RPC și sesiune, pentru altă aplicație | `cadenza-core` |
-| [`cadenza-acp`](crates/cadenza-acp/src/main.rs) | programul: linia de comandă, tastele, ecranul, canalul spre altă aplicație | toate patru |
+| [`cadenza-acp`](crates/cadenza-acp/src/main.rs) | programul: linia de comandă, tastele, ecranul, canalul spre altă aplicație | toate cinci |
 
 În program, `src/platform` conține ce ține de sistemul de operare, iar
 `src/tui` ce se vede. `examples/fake_agent.rs` este un agent simulat, iar

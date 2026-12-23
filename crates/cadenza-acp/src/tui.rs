@@ -12,6 +12,7 @@ mod layout;
 mod link;
 mod markdown;
 mod menus;
+mod reports;
 mod search;
 mod sign_in;
 mod theme;
@@ -24,7 +25,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use cadenza_core::config::{AgentProfile, McpServer};
 use cadenza_core::text;
 use cadenza_host::Host;
-use cadenza_osc7501::{AppName, Records, Reporter, State};
+use cadenza_osc7501::State;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste, Event as Input};
 use ratatui::crossterm::execute;
@@ -33,15 +34,13 @@ use ratatui::crossterm::terminal::SetTitle;
 use crate::clipboard::System;
 use crate::files::Files;
 use crate::host::{Heard, Hosted};
-use crate::launch::{Launch, Resume, Setup};
+use crate::launch::{Launch, Setup};
 use crate::platform;
 use app::{App, SPIN};
 use events::{Event, Events};
 use footer::Footer;
+use reports::Reports;
 use ui::Screen;
-
-/// What this program is to a terminal that groups or filters by program.
-const APP: AppName = AppName::new("cadenza-acp");
 
 /// How it was left.
 #[derive(Default)]
@@ -71,7 +70,6 @@ pub fn run(session: Session) -> io::Result<Ended> {
 fn run_in(terminal: &mut DefaultTerminal, session: Session) -> io::Result<Ended> {
     // Before the keys are read: the terminal's answer comes in with them.
     let mut answer = platform::ask_terminal()?;
-    let mut reporter = Reporter::new(APP, answer.support);
 
     let (sender, events) = events::watch()?;
     let cwd = std::env::current_dir()?;
@@ -105,36 +103,36 @@ fn run_in(terminal: &mut DefaultTerminal, session: Session) -> io::Result<Ended>
     let files = sender.clone();
     let files = Files::new(cwd.clone(), move |found| drop(files.send(Event::Files(found))));
     let tell = move |event| drop(sender.send(Event::Agent(Box::new(event))));
+    let mut reports = Reports::new(answer.support, launch, &cwd);
     let (engine, process) = setup.begin(cwd, tell);
     let mut app = App::new(engine, footer, files, System::default(), &answer.typed);
-    let ended = follow(terminal, &events, &agent, &mut app, &mut host, &mut reporter);
+    let ended = follow(terminal, &events, &agent, &mut app, &mut host, &mut reports);
 
     // A terminal that is gone takes neither, and there is nothing more to do about it.
-    reporter.sync(&Records::new(), terminal.backend_mut()).ok();
+    reports.end(ended.as_ref().is_ok_and(|has_left| *has_left), terminal.backend_mut()).ok();
     execute!(terminal.backend_mut(), DisableBracketedPaste, SetTitle("")).ok();
     let failure = host.as_ref().and_then(Host::failure).or(app.engine.failure()).map(str::to_owned);
-    let session = app.engine.resumable().map(ToString::to_string);
-    let resume = session.map(|session| Resume { session, mode: app.engine.mode() });
-    let resume = launch.zip(resume).map(|(launch, resume)| launch.resuming(&resume));
+    let resume = reports.command(&app.engine);
     // With the app goes the way to the agent, which ends its process.
     drop(app);
     process.wait();
     if let Some(host) = host {
         host.end(failure.as_deref());
     }
-    ended.map(|()| Ended { failure, resume })
+    ended.map(|_| Ended { failure, resume })
 }
 
 /// Acts on each event as it comes. The terminal is told after every one, so that it misses no
-/// state in between; the screen is drawn once those that wait are done with.
+/// state in between; the screen is drawn once those that wait are done with. Gives whether it was
+/// left, and not ended by what it runs in.
 fn follow(
     terminal: &mut DefaultTerminal,
     events: &Events,
     agent: &AgentProfile,
     app: &mut App,
     host: &mut Option<Host>,
-    reporter: &mut Reporter,
-) -> io::Result<()> {
+    reports: &mut Reports,
+) -> io::Result<bool> {
     const MAX_PER_FRAME: usize = 256;
     let mut records = app.engine.records();
     while !app.leaving {
@@ -144,7 +142,7 @@ fn follow(
         let first = match events.next(is_busy.then_some(SPIN)) {
             Ok(event) => event,
             Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Disconnected) => return Ok(false),
         };
         for event in std::iter::once(first).chain(std::iter::from_fn(|| events.ready())).take(MAX_PER_FRAME) {
             match event {
@@ -169,7 +167,7 @@ fn follow(
                     app.leaving = !app.engine.host_left();
                     app.settle();
                 }
-                Event::End => app.leaving = true,
+                Event::End => return Ok(false),
             }
             if let Some(host) = host {
                 host.tell(&mut app.engine);
@@ -179,8 +177,8 @@ fn follow(
                 break;
             }
             records = app.engine.records();
-            reporter.sync(&records, terminal.backend_mut())?;
+            reports.sync(&app.engine, &records, terminal.backend_mut())?;
         }
     }
-    Ok(())
+    Ok(true)
 }

@@ -478,6 +478,27 @@ sesiune lăsată în `agent`:
 | `--resume ID --mode agent`, comanda scrisă la ieșire | modul pus la loc înaintea primei cereri, care a dus la model `workspace-write` |
 | `--resume ID` | panou cu modul de acum, `Full access`. Un prompt trimis atunci nu a plecat: nicio cerere către model. După alegerea altui mod a plecat cu `workspace-write`. |
 
+### Terminalul care readuce sesiunea, 23 decembrie
+
+Am pornit un server Rex 1.0.1 separat, cu folder, socket și configurație proprii, fără aplicația
+grafică și fără sesiunile existente. În el, Cadenza cu agentul simulat și cu adaptorul Codex
+2.17.0, legat la furnizor simulat. Regulile de încredere sunt cele din
+[README](README.md#terminalul-readuce-sesiunea).
+
+| Probă | Rezultat |
+|---|---|
+| Server oprit normal, apoi pornit | Cadenza pornită din nou, aceeași sesiune, același mod |
+| Server căzut (`SIGKILL`), apoi pornit | la fel |
+| Mod schimbat după pornire | revine cel nou, nu cel din comanda de pornire |
+| Codex în `workspace-write`, cu un instrument aprobat și rulat o dată | istoricul și modul revin. Nicio cerere către model și niciun apel nou până la următorul prompt, care pleacă tot cu `workspace-write` |
+| Codex, comandă fără mod (o regulă cu `flags` l-a scos) | panoul de alegere a modului, nicio cerere către model |
+| Ieșire cu `/quit`, apoi repornire | Cadenza nu mai pornește |
+| Fără regulă în configurația Rex | comanda este primită (`no_rule`), dar nu este rulată |
+| Cadenza pornită prin cale, sau cu o comandă proprie după `--` | `no_rule` la regulile de mai sus. Cu calea scrisă în regulă, acceptată |
+
+Exemplele din specificație dau aceleași semnături. **Neverificate:** aplicația grafică Rex, alt terminal
+cu OSC 7577 și reluarea pe un cont real.
+
 ### Fișiere și imagini, 22 decembrie
 
 Am atașat din client un fișier text și o imagine PNG, amândouă sintetice, cu

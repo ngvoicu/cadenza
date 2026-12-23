@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::DecodePaddingMode;
@@ -20,6 +20,8 @@ const CLIENT: &str = env!("CARGO_BIN_EXE_cadenza-acp");
 const HERE: &str = env!("CARGO_MANIFEST_DIR");
 const SIZE: PtySize = PtySize { rows: 30, cols: 100, pixel_width: 0, pixel_height: 0 };
 const PATIENCE: Duration = Duration::from_secs(8);
+/// What the terminal has its reports of commands signed with, for nobody but the client.
+pub const TOKEN: &str = "a-token-for-the-client-alone";
 
 pub struct Terminal {
     held: Arc<(Mutex<Held>, Condvar)>,
@@ -36,6 +38,8 @@ pub struct Held {
     pub log: Vec<String>,
     /// Every address a link led to.
     pub links: BTreeSet<String>,
+    /// Every command that was to be started again: the folder and its words, or none.
+    pub resumes: Vec<Option<(String, Vec<String>)>>,
     screen: vt100::Parser,
     pending: Vec<u8>,
     is_closed: bool,
@@ -178,6 +182,7 @@ impl Terminal {
         command.env_remove("TERM_PROGRAM");
         // What the person has set up is not for tests.
         command.env("XDG_CONFIG_HOME", "/nowhere");
+        command.env("OSC7577_TOKEN", TOKEN);
         env.iter().for_each(|(name, value)| command.env(name, value));
 
         // One at a time: macOS now and then fails to open two at once.
@@ -195,6 +200,7 @@ impl Terminal {
             records: BTreeMap::new(),
             log: Vec::new(),
             links: BTreeSet::new(),
+            resumes: Vec::new(),
             screen: vt100::Parser::new(SIZE.rows.try_into().unwrap(), SIZE.cols.try_into().unwrap(), 0),
             pending: Vec::new(),
             is_closed: false,
@@ -338,6 +344,9 @@ impl Held {
             } else if let Some(link) = sequence.strip_prefix(b"\x1b]8;id=") {
                 let link = String::from_utf8_lossy(link.strip_suffix(b"\x1b\\").unwrap()).into_owned();
                 self.links.insert(link.split_once(';').expect("an id and an address").1.to_owned());
+            } else if let Some(body) = sequence.strip_prefix(b"\x1b]7577;") {
+                assert!(sequence.len() <= 2048, "a command of {} bytes", sequence.len());
+                self.resume(std::str::from_utf8(body.strip_suffix(b"\x1b\\").unwrap()).expect("ASCII"));
             } else if let Some(body) = sequence.strip_prefix(b"\x1b]7501;") {
                 assert!(sequence.len() <= 4096, "a report of {} bytes", sequence.len());
                 let body = body.strip_suffix(b"\x07").or_else(|| body.strip_suffix(b"\x1b\\")).unwrap();
@@ -349,6 +358,24 @@ impl Held {
         }
         self.pending.clear();
         answers
+    }
+
+    /// Takes in the command to start again. One that a terminal may not take is a failure of the
+    /// client's.
+    fn resume(&mut self, body: &str) {
+        assert!(!body.contains(TOKEN), "{body:?}");
+        let (body, mac) = body.rsplit_once(":mac=").expect("a hash at the end");
+        assert!(mac.len() == 64 && mac.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{mac:?}");
+        let mut pairs: BTreeMap<_, _> = body.split(':').map(|pair| pair.split_once('=').expect("a pair")).collect();
+        assert!(pairs.remove("pid").is_some_and(|pid| pid.parse::<u32>().is_ok()), "{body:?}");
+        let time: u64 = pairs.remove("time").and_then(|time| time.parse().ok()).expect("a time");
+        assert!(UNIX_EPOCH.elapsed().unwrap().as_secs().abs_diff(time) < 60, "{body:?}");
+        let of = |encoded: &str| line(encoded, 2048, 2048);
+        let command = pairs.remove("argv").map(|argv| argv.split(',').map(of).collect());
+        let cwd = pairs.remove("cwd").map(of);
+        assert_eq!((command.is_none(), cwd.is_none()), (pairs.remove("clear") == Some("1"), command.is_none()));
+        assert!(pairs.is_empty(), "unknown keys: {pairs:?}");
+        self.resumes.push(cwd.zip(command));
     }
 
     /// Takes in a report. One that a terminal may discard, or a part of one it may skip, is a
