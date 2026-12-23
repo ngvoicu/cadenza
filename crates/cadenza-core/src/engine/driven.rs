@@ -377,10 +377,13 @@ impl Engine {
             let is_far = |server: &&McpServer| {
                 matches!(server.at, ServerAt::Address { .. }) && drive.wants.servers.contains(&server.name)
             };
-            let far = self.servers.iter().find(is_far).filter(|_| !can.reach);
-            let (source, why) = match far {
-                Some(far) => (Source::None, format!("{name} cannot use {}: it takes no server by address", far.name)),
-                None => (Source::Given, "agents do not say when a server did not start".to_owned()),
+            const UNSAID: &str = "agents do not say when a server did not start";
+            let (source, why) = match (self.servers.iter().find(is_far), drive.wants.native.far) {
+                (Some(far), _) if !can.reach => {
+                    (Source::None, format!("{name} cannot use {}: it takes no server by address", far.name))
+                }
+                (Some(_), limit) if !limit.is_empty() => (Source::Given, format!("{UNSAID}; {limit}")),
+                _ => (Source::Given, UNSAID.to_owned()),
             };
             drive.came_to(Part::Servers, Need::Required, source, why);
         }
@@ -1049,8 +1052,10 @@ mod tests {
             },
         };
         let near = Can { reach: false, ..ALL };
+        let native = Native { far: "it forgets", ..Native::default() };
         let given = |servers: &[&str]| Wants {
             servers: servers.iter().map(|&name| name.to_owned()).collect(),
+            native: native.clone(),
             ..wants(json!({}))
         };
         let (mut unmet, told) = engine(given(&["host"]), vec![server("host", true)]);
@@ -1065,8 +1070,13 @@ mod tests {
         met.hear(Event::Opened("s".into(), Vec::new()));
         let open = met.release(&[]).unwrap_err();
         assert_eq!(open.iter().map(|it| (it.part, it.source)).collect::<Vec<_>>(), [(Part::Servers, Source::Given)]);
+        assert_eq!(open[0].why, "agents do not say when a server did not start", "its limit is of those by address");
         assert_eq!(met.say(By::Host, "Go", Vec::new()).unwrap_err().reason, Reason::Held);
         assert_eq!(met.release(&[Part::Servers]), Ok(()));
+
+        let (mut far, _) = engine(given(&["host"]), vec![server("host", true)]);
+        far.hear(connected(ALL));
+        assert!(far.drive().unwrap().applied()[0].why.ends_with("; it forgets"));
     }
 
     #[test]

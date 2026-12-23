@@ -30,6 +30,8 @@ pub struct Native {
     pub amiss: Vec<(Part, &'static str)>,
     /// What is to be known of a system prompt it is given by the protocol.
     pub aside: &'static str,
+    /// What is to be known of a server that it is given by its address.
+    pub far: &'static str,
     /// How the agent names itself, and the versions in which this is known to work.
     pub tested: (&'static str, &'static [&'static str]),
     /// The value that one of its settings has once the agent has taken this in, and is to keep.
@@ -95,7 +97,9 @@ pub fn way(agent: &str) -> Option<String> {
 
 /// Its other parts cannot be had: what the person has allowed for good runs whatever it is told.
 fn antigravity(policy: &Policy) -> Native {
-    let mut native = Native { tested: ("Antigravity ACP Server", &["1.6.3"]), ..Native::default() };
+    let far = "by address, one that asks the agent something in the middle of a call, as a browser's does, may wait \
+               for good (seen in 1.6.3): give such a server as a command";
+    let mut native = Native { tested: ("Antigravity ACP Server", &["1.6.3"]), far, ..Native::default() };
     if let Some(text) = prompt(policy, PromptMode::Append) {
         native.say("antigravity", json!({"systemPrompt": {"append": text}}));
         native.sees_to(Part::SystemPrompt, ASIDE);
@@ -381,7 +385,9 @@ fn qwen(policy: &Policy, folder: &Path) -> Native {
 /// An agent of its own: that it is the one there is, is the sign that all this was read. The
 /// person's rules could be left out, and the commands they have it run at each step could not.
 fn vibe(policy: &Policy, folder: &Path) -> Native {
-    let mut native = Native { tested: ("@mistralai/mistral-vibe", &["3.2.7"]), ..Native::default() };
+    let far = "by address, each call is a new session with the server (seen in 3.2.7): give one that has to remember \
+               something, as a browser's does, as a command";
+    let mut native = Native { tested: ("@mistralai/mistral-vibe", &["3.2.7"]), far, ..Native::default() };
     let off = native.goes_without(
         policy,
         &[(Function::WebSearch, &["web_search"]), (Function::WebFetch, &["web_fetch"])],
