@@ -6,7 +6,7 @@ use cadenza_osc7501::{Kind, Records};
 
 use crate::agent::{
     AgentCommand, AgentHandle, Answer, Ask, Asked, Attachment, Can, Command, Doing, Earlier, Ending, Event, Permission,
-    PermissionId, SessionId, SignIn, Update, Usage,
+    PermissionId, SessionId, SignIn, SignInCommand, Update, Usage,
 };
 use crate::config::{McpServer, ServerAt};
 use crate::form::{Content, Form, Outcome, Row};
@@ -34,6 +34,8 @@ pub struct Engine {
     /// What waits for the person, the one shown first.
     prompts: VecDeque<Prompt>,
     sign_ins: Vec<SignIn>,
+    /// What the person chose to sign in with, until it is run.
+    sign_in: Option<SignInCommand>,
     notice: Option<String>,
     /// Why the agent is gone or opened no session, when it failed.
     failure: Option<String>,
@@ -72,7 +74,7 @@ enum Panel {
     },
     SignIn {
         why: String,
-        chosen: usize,
+        chosen: Option<usize>,
         under_way: bool,
     },
 }
@@ -110,6 +112,7 @@ impl Engine {
             usage: None,
             prompts: VecDeque::new(),
             sign_ins: Vec::new(),
+            sign_in: None,
             notice: None,
             failure: None,
             agent: Box::new(agent),
@@ -191,7 +194,7 @@ impl Engine {
             Panel::SignIn { why, chosen, .. } => {
                 let methods = self.sign_ins.iter().map(|method| &*method.name);
                 let rows = methods.chain(["I have signed in: try again"]).enumerate();
-                let rows = rows.map(|(at, name)| row(name, at, Some(*chosen))).collect();
+                let rows = rows.map(|(at, name)| row(name, at, *chosen)).collect();
                 ("needs you to sign in", &**why, None, rows, None)
             }
         };
@@ -242,6 +245,7 @@ impl Engine {
             Event::Refused(why) => self.notice = Some(text::line(&why)),
             Event::SignInNeeded(why) => {
                 let was_asked = self.session.is_working();
+                self.notice = None;
                 if was_asked {
                     self.session.turn_ended(Ending::Cancelled);
                 }
@@ -507,7 +511,7 @@ impl Engine {
     fn need_sign_in(&mut self, why: &str) {
         self.signed_in();
         let wait = Wait { id: None, session: None, kind: Kind::Auth, line: format!("Sign in to {}", self.name) };
-        let panel = Panel::SignIn { why: text::line(why), chosen: 0, under_way: false };
+        let panel = Panel::SignIn { why: text::line(why), chosen: None, under_way: false };
         self.prompts.push_back(Prompt { wait, panel });
     }
 
@@ -520,12 +524,10 @@ impl Engine {
         let Some(prompt) = self.prompts.front_mut() else { return };
         match &mut prompt.panel {
             Panel::Permission { options, chosen, .. } => match key {
-                Key::Down => *chosen = Some(chosen.map_or(0, |at| at + 1).min(options.len().saturating_sub(1))),
-                Key::Up => *chosen = Some(chosen.unwrap_or(options.len()).saturating_sub(1)),
+                Key::Down | Key::Up => *chosen = moved(*chosen, options.len(), key == Key::Down),
                 Key::Confirm => match chosen.and_then(|at| options.get(at)).cloned() {
                     Some(option) => self.permit(option.id),
-                    // None is chosen for the person: an Enter meant for something else is no yes.
-                    None => self.notify("Choose with ↑ and ↓ first."),
+                    None => self.notify(CHOOSE_FIRST),
                 },
                 _ => {}
             },
@@ -535,22 +537,30 @@ impl Engine {
                 Outcome::Declined => self.reply(None),
             },
             Panel::SignIn { chosen, under_way, .. } => match key {
-                Key::Down => *chosen = (*chosen + 1).min(self.sign_ins.len()),
-                Key::Up => *chosen = chosen.saturating_sub(1),
+                // Besides the ways there are, the person may have signed in elsewhere.
+                Key::Down | Key::Up => *chosen = moved(*chosen, self.sign_ins.len() + 1, key == Key::Down),
                 Key::Confirm if *under_way => self.notify("Finish signing in first."),
-                Key::Confirm => match self.sign_ins.get(*chosen) {
-                    Some(method) => {
+                Key::Confirm => match chosen.map(|at| self.sign_ins.get(at)) {
+                    Some(Some(SignIn { command: Some(command), .. })) => self.sign_in = Some(command.clone()),
+                    Some(Some(SignIn { id, .. })) => {
                         *under_way = true;
-                        self.agent.send(Command::SignIn(method.id.clone()));
+                        self.agent.send(Command::SignIn(id.clone()));
                         self.notify("Signing in…");
                     }
-                    None => {
+                    Some(None) => {
                         self.hear(Event::SignedIn);
                     }
+                    None => self.notify(CHOOSE_FIRST),
                 },
                 _ => {}
             },
         }
+    }
+
+    /// What the person has just chosen to sign in with, for whoever has the terminal to run. How it
+    /// ended is then to be heard.
+    pub fn sign_in(&mut self) -> Option<SignInCommand> {
+        self.sign_in.take()
     }
 
     /// Takes what the person pasted for the prompt that is shown. False when it has no place for it.
@@ -581,6 +591,20 @@ impl Engine {
     fn send(&self, command: Command) {
         self.agent.send(command);
     }
+}
+
+/// None is chosen for the person: an Enter meant for something else is no answer.
+const CHOOSE_FIRST: &str = "Choose with ↑ and ↓ first.";
+
+/// The next one that is chosen of `count`, down the list or up.
+fn moved(chosen: Option<usize>, count: usize, is_down: bool) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    Some(match chosen {
+        Some(at) if is_down => (at + 1).min(last),
+        Some(at) => at.saturating_sub(1),
+        None if is_down => 0,
+        None => last,
+    })
 }
 
 fn names(servers: &[McpServer]) -> Vec<String> {
@@ -624,7 +648,7 @@ mod tests {
     fn opened() -> (Engine, Told) {
         let told = Told::default();
         let mut engine = Engine::new("fake".to_owned(), Vec::new(), None, told.clone());
-        let sign_ins = vec![SignIn { id: "browser".into(), name: "A browser".to_owned() }];
+        let sign_ins = vec![SignIn { id: "browser".into(), name: "A browser".to_owned(), command: None }];
         engine.hear(Event::Connected { sign_ins, can: ALL });
         engine.hear(Event::Opened("s".into(), Vec::new()));
         assert_eq!(told.take(), [Command::Open(None, Vec::new())]);
@@ -859,11 +883,30 @@ mod tests {
         assert_eq!(root(&engine), "blocked Sign in to fake");
         assert!(!engine.say("Go", Vec::new()), "not before that");
         engine.answer(Key::Confirm);
-        assert_eq!(told.take()[1..], [Command::SignIn("browser".into())]);
+        assert_eq!((told.take().len(), engine.notice()), (1, Some(CHOOSE_FIRST)), "none is chosen for them");
+        [Key::Down, Key::Confirm].into_iter().for_each(|key| engine.answer(key));
+        assert_eq!(told.take(), [Command::SignIn("browser".into())]);
         assert_eq!(engine.hear(Event::SignInNeeded("Wrong".to_owned())), None, "nothing was asked meanwhile");
+        assert_eq!(engine.notice(), None, "it is not signing in any more");
         engine.hear(Event::SignedIn);
         assert_eq!((engine.is_asking(), root(&engine)), (false, "idle".to_owned()));
         assert_eq!(told.take(), [], "the session is open still");
+    }
+
+    #[test]
+    fn a_command_to_sign_in_with_is_for_whoever_has_the_terminal() {
+        let told = Told::default();
+        let mut engine = Engine::new("fake".to_owned(), Vec::new(), None, told.clone());
+        let command = SignInCommand { args: vec!["--login".to_owned()], env: Default::default() };
+        let sign_in = SignIn { id: "code".into(), name: "A code".to_owned(), command: Some(command.clone()) };
+        engine.hear(Event::Connected { sign_ins: vec![sign_in], can: ALL });
+        engine.hear(Event::SignInNeeded("Who?".to_owned()));
+        told.take();
+        [Key::Down, Key::Confirm].into_iter().for_each(|key| engine.answer(key));
+        assert_eq!((engine.sign_in(), engine.sign_in()), (Some(command), None), "once");
+        assert_eq!(told.take(), [], "it is not the agent's to do");
+        engine.hear(Event::SignedIn);
+        assert_eq!(told.take(), [Command::Open(None, Vec::new())]);
     }
 
     #[test]

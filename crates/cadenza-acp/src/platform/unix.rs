@@ -25,10 +25,11 @@ pub fn program(command: &str, path: &OsStr, cwd: &Path) -> Option<PathBuf> {
     std::env::split_paths(path).map(|folder| cwd.join(folder).join(command)).find(is_program)
 }
 
-/// Calls `end` each time the terminal closes or the program is told to end, until it gives false.
-pub fn watch_for_end(end: impl Fn() -> bool + Send + 'static) -> io::Result<()> {
+/// Calls `end` each time the terminal closes or the program is told to end, until it gives false. It
+/// is told whether that came from the keys, as it does while the terminal is not in raw mode.
+pub fn watch_for_end(end: impl Fn(bool) -> bool + Send + 'static) -> io::Result<()> {
     let mut signals = Signals::new([SIGHUP, SIGINT, SIGTERM])?;
-    std::thread::spawn(move || signals.forever().all(|_| end()));
+    std::thread::spawn(move || signals.forever().all(|signal| end(signal == SIGINT)));
     Ok(())
 }
 

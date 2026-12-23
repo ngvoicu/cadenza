@@ -10,7 +10,7 @@ terminalului ce face agentul prin
 
 ```sh
 cargo run                          # alegi dintre agenții instalați
-cargo run -- devin                 # sau grok, muse, opencode, vibe
+cargo run -- devin                 # sau alt agent cunoscut, vezi mai jos
 cargo run -- -- my-agent acp       # orice altă comandă ACP
 cargo run -- devin --resume ID     # continuă o sesiune; la ieșire clientul scrie comanda întreagă
 ```
@@ -101,10 +101,45 @@ este problema, nu trimite nimic și păstrează ciorna. Imaginile pleacă la
 mărimea lor. Clientul nu le micșorează și nu cunoaște limitele modelelor.
 [Ce au făcut agenții reali cu ele](EVALUARE.md#fișiere-și-imagini-22-decembrie).
 
-## Agenții tăi
+## Agenți
 
-`cadenza-acp` cunoaște după nume Devin, Grok, Muse, OpenCode și Vibe. Pe ai tăi
-îi adaugi în `~/.config/cadenza/agents.json`. Dacă `XDG_CONFIG_HOME` este setat,
+| Nume | Ce pornește |
+|---|---|
+| `agy` | Google Antigravity, `agy acp --process-per-session` |
+| `claude` | Claude Code, prin adaptorul `claude-agent-acp` |
+| `codex` | Codex, prin adaptorul `codex-acp` |
+| `devin` | `devin acp --process-model in-process` |
+| `grok` | `grok --no-auto-update agent stdio` |
+| `kimi` | Kimi Code, `kimi acp` |
+| `muse` | `muse acp` |
+| `opencode` | `opencode acp` |
+| `qwen` | Qwen Code, `qwen --acp` |
+| `vibe` | `vibe-acp` |
+
+Claude Code și Codex nu vorbesc singure ACP. Adaptoarele cer Node.js și le
+instalezi tu:
+
+```sh
+npm install -g @agentclientprotocol/claude-agent-acp
+npm install -g @agentclientprotocol/codex-acp
+```
+
+Dacă programul unui agent lipsește, `cadenza-acp` spune care și se oprește. Nu
+instalează nimic singur. Fiecare adaptor vine cu propria copie a agentului.
+Ca să folosească programul instalat de tine, setează `CLAUDE_CODE_EXECUTABLE`
+sau `CODEX_PATH`. Adaptoarele de azi cer cel puțin Claude Code 2.1.327 și Codex
+0.166.0. Dacă adaptorul și programul nu se potrivesc, clientul arată eroarea
+adaptorului, cu motivul.
+
+**Autentificarea** rămâne a agentului. Când o cere, alegi tu metoda; nimic nu
+este ales dinainte. Dacă metoda este o comandă a agentului, clientul îi lasă
+terminalul până se termină, apoi revine la conversație și la ciornă.
+
+[Ce am verificat cu fiecare și pe ce versiuni](EVALUARE.md#cinci-agenți-noi-cu-furnizor-simulat-22-decembrie)
+
+### Agenții tăi
+
+Pe ai tăi îi adaugi în `~/.config/cadenza/agents.json`. Dacă `XDG_CONFIG_HOME` este setat,
 fișierul stă acolo, în `cadenza/agents.json`:
 
 ```json
@@ -181,7 +216,7 @@ nu primește răspuns, nu trimite nicio stare.
 | Agentul așteaptă o instrucțiune | `idle` |
 | O tură este în curs | `working`, cu pasul din plan sau ultimul instrument în `msg` și cu `progress` din plan |
 | Cere o permisiune, pune o întrebare, cere autentificare | `blocked` cu `permission`, `question` sau `auth` |
-| Tura s-a încheiat cu `end_turn` | `done`, cu prima linie a răspunsului |
+| Tura s-a încheiat cu `end_turn` | `done`, cu prima linie a ultimului mesaj al agentului |
 | Limită atinsă, refuz, eroare, proces oprit | `error`, cu motivul |
 | Tura a fost anulată | `idle` |
 | Omul apasă o tastă după `done` sau `error` | `idle`. Dacă procesul agentului s-a oprit, rămâne `error`. |
@@ -192,6 +227,12 @@ are înregistrarea lui, `agent-1`, iar cei porniți de el stau dedesubt,
 `agent-1/agent-2`. Când un subagent așteaptă o permisiune, el este `blocked`,
 iar sesiunea rămâne `working`. Esc oprește tura, dar cererea unui subagent
 rămâne până îi răspunzi sau până când agentul anunță că l-a oprit și pe el.
+
+Mesajele se deosebesc după `messageId`, iar un
+[`notice`](https://agentclientprotocol.com/rfds/session-notices) se vede în
+conversație fără să ajungă în `done`. Un agent care nu trimite niciunul din ele,
+cum face Kimi când își compactează contextul, poate pune un text de serviciu
+înaintea răspunsului.
 
 Între două cereri una după alta clientul trimite `working`. Altfel, două
 cereri cu același text ar părea terminalului una singură.

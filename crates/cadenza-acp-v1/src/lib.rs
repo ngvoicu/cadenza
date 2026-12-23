@@ -12,13 +12,13 @@ use std::thread::JoinHandle;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    AuthenticateRequest, CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock,
-    CreateElicitationRequest, CreateElicitationResponse, ElicitationAcceptAction, ElicitationAction,
-    ElicitationCapabilities, ElicitationFormCapabilities, ElicitationMode, ElicitationScope, Implementation,
-    InitializeRequest, ListSessionsRequest, LoadSessionRequest, NewSessionRequest, PromptRequest,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
-    SessionConfigOption, SessionId, SessionModeState, SessionNotification, SetSessionConfigOptionRequest,
-    SetSessionModeRequest, SubagentCapabilities,
+    AuthCapabilities, AuthenticateRequest, CancelNotification, ClientCapabilities, ClientSessionCapabilities,
+    CloseSessionRequest, ContentBlock, CreateElicitationRequest, CreateElicitationResponse, ElicitationAcceptAction,
+    ElicitationAction, ElicitationCapabilities, ElicitationFormCapabilities, ElicitationMode, ElicitationScope,
+    Implementation, InitializeRequest, ListSessionsRequest, LoadSessionRequest, NewSessionRequest, NoticeCapabilities,
+    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    SelectedPermissionOutcome, SessionConfigOption, SessionId, SessionModeState, SessionNotification,
+    SetSessionConfigOptionRequest, SetSessionModeRequest, SubagentCapabilities,
 };
 use agent_client_protocol::{
     AcpAgent, AcpAgentConfig, Agent, Client, Error, ErrorCode, RequestCancellation, Result, is_connection_terminated,
@@ -305,7 +305,9 @@ async fn list(cx: ConnectionTo<Agent>, cwd: PathBuf, shared: Arc<Shared>) -> Res
 async fn greet(cx: ConnectionTo<Agent>, shared: Arc<Shared>) -> Result<()> {
     let capabilities = ClientCapabilities::new()
         .elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()))
-        .subagents(SubagentCapabilities::new());
+        .subagents(SubagentCapabilities::new())
+        .auth(AuthCapabilities::new().terminal(true))
+        .session(ClientSessionCapabilities::new().notices(NoticeCapabilities::new()));
     let request = InitializeRequest::new(ProtocolVersion::V1)
         .client_capabilities(capabilities)
         .client_info(Implementation::new(CLIENT, env!("CARGO_PKG_VERSION")));

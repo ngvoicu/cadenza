@@ -6,7 +6,7 @@
 use cadenza_osc7501::{Id, Kind, Msg, Percent, Record, Records, Report, State, Title};
 use pulldown_cmark::{Event, Options, Parser};
 
-use crate::agent::{Doing, Ending, SessionId, Speaker, Step, StepStatus, Update};
+use crate::agent::{Doing, Ending, MessageId, SessionId, Speaker, Step, StepStatus, Update};
 use crate::text;
 use crate::tool::{CallId, ToolStatus};
 
@@ -70,6 +70,8 @@ pub struct Wait {
 /// The first line of the last thing the agent said, which is what a finished turn is shown by.
 #[derive(Debug, Default)]
 struct Headline {
+    /// The message it is of, when that has an id.
+    message: Option<MessageId>,
     line: String,
     whole: bool,
 }
@@ -232,7 +234,12 @@ impl Work {
 
     fn apply(&mut self, update: &Update) {
         match update {
-            Update::Said { by: Speaker::Agent, text, .. } => self.reply.push(text),
+            Update::Said { by: Speaker::Agent, message, text } => {
+                if self.reply.message != *message {
+                    self.reply = Headline { message: message.clone(), ..Headline::default() };
+                }
+                self.reply.push(text);
+            }
             Update::Tool(call) => {
                 self.reply = Headline::default();
                 self.tool(&call.id, Some(&call.title), Some(call.status));
@@ -414,6 +421,24 @@ mod tests {
             session.seen();
             assert_eq!(root(&session, &[]), Some((IDLE, String::new())), "{ending:?}");
         }
+    }
+
+    #[test]
+    fn a_finished_turn_is_shown_by_the_last_message() {
+        let turn = |said: &[(Option<&str>, &str)]| {
+            let mut session = session();
+            session.turn_began();
+            for (message, text) in said {
+                let message = message.map(MessageId::from);
+                let said = Update::Said { by: Speaker::Agent, message, text: (*text).to_owned() };
+                session.apply(&"root".into(), &said);
+            }
+            session.turn_ended(Ending::Finished);
+            root(&session, &[]).unwrap().1
+        };
+        assert_eq!(turn(&[(None, "Warning: old.\n"), (Some("a"), "All "), (Some("a"), "good.")]), "All good.");
+        assert_eq!(turn(&[(Some("a"), "Let me look."), (Some("b"), "All good.\nReally.")]), "All good.");
+        assert_eq!(turn(&[(None, "All "), (None, "good.")]), "All good.", "without ids it is all one message");
     }
 
     #[test]

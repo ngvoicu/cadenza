@@ -2,6 +2,7 @@
 //!
 //! Text in here is as the agent wrote it: whoever shows it makes it safe first, with [`crate::text`].
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -98,6 +99,16 @@ pub enum Attachment {
 pub struct SignIn {
     pub id: SignInId,
     pub name: String,
+    /// What signs the person in, unless it is the agent once it is told to.
+    pub command: Option<SignInCommand>,
+}
+
+/// What the command that starts the agent is given besides its own, to sign the person in where it
+/// has the terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInCommand {
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
 }
 
 /// A session of before.
@@ -117,6 +128,8 @@ pub enum Update {
         message: Option<MessageId>,
         text: String,
     },
+    /// Something the person is to know that is no part of what the agent says.
+    Notice(Level, String),
     /// A tool call, new or told of anew.
     Tool(ToolCall),
     ToolChanged(CallId, ToolChange),
@@ -142,6 +155,14 @@ pub enum Update {
     /// How the session is set up now.
     Settings(Vec<Setting>),
     Usage(Usage),
+}
+
+/// How much a notice matters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Info,
+    Warning,
+    Error,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

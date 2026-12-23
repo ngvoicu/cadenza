@@ -7,13 +7,13 @@ use agent_client_protocol::schema::MaybeUndefined;
 use agent_client_protocol::v1::schema::{
     self as acp, AvailableCommandInput, ContentBlock, ElicitationContentValue, ElicitationPropertySchema,
     ElicitationSchema, EmbeddedResource, EmbeddedResourceResource, IdleStopReason, ImageContent, MultiSelectItems,
-    PlanEntryStatus, ResourceLink, SessionConfigOptionValue, SessionUpdate, StateUpdate, StopReason, ToolCallContent,
-    ToolCallStatus, ToolKind,
+    NoticeSeverity, PlanEntryStatus, ResourceLink, SessionConfigOptionValue, SessionUpdate, StateUpdate, StopReason,
+    ToolCallContent, ToolCallStatus, ToolKind,
 };
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use cadenza_core::agent::{
-    AgentCommand, Attachment, Cost, Doing, Earlier, Ending, MessageId, Permission, SessionId, SignIn, Speaker, Step,
-    StepStatus, Update, Usage,
+    AgentCommand, Attachment, Cost, Doing, Earlier, Ending, Level, MessageId, Permission, SessionId, SignIn,
+    SignInCommand, Speaker, Step, StepStatus, Update, Usage,
 };
 use cadenza_core::config::{McpServer, ServerAt};
 use cadenza_core::form::{self, Field, Form, Holds, Input};
@@ -36,7 +36,13 @@ fn call(id: &acp::ToolCallId) -> CallId {
 }
 
 pub fn sign_in(method: &acp::AuthMethod) -> SignIn {
-    SignIn { id: (&*method.id().to_string()).into(), name: method.name().to_owned() }
+    let command = match method {
+        acp::AuthMethod::Terminal(it) => {
+            Some(SignInCommand { args: it.args.clone(), env: it.env.clone().into_iter().collect() })
+        }
+        _ => None,
+    };
+    SignIn { id: (&*method.id().to_string()).into(), name: method.name().to_owned(), command }
 }
 
 pub fn permission(option: acp::PermissionOption) -> Permission {
@@ -85,6 +91,15 @@ pub fn update(update: SessionUpdate) -> Option<Update> {
         SessionUpdate::UserMessageChunk(chunk) => said(Speaker::Person, chunk),
         SessionUpdate::AgentMessageChunk(chunk) => said(Speaker::Agent, chunk),
         SessionUpdate::AgentThoughtChunk(chunk) => said(Speaker::Thought, chunk),
+        SessionUpdate::Notice(it) => {
+            let level = match it.severity {
+                NoticeSeverity::Error => Level::Error,
+                NoticeSeverity::Warning => Level::Warning,
+                _ => Level::Info,
+            };
+            let more = it.description.filter(|more| !more.is_empty()).map(|more| format!("\n{more}"));
+            Update::Notice(level, it.title + &more.unwrap_or_default())
+        }
         SessionUpdate::ToolCall(it) => Update::Tool(ToolCall {
             id: call(&it.tool_call_id),
             title: it.title,
@@ -174,8 +189,15 @@ fn content(content: &ContentBlock) -> String {
 
 pub fn change(update: acp::ToolCallUpdate) -> (CallId, ToolChange) {
     let fields = update.fields;
+    // Qwen asks with only what the tool is given for a title, which does not tell the tool.
+    let is_input = |title: &String| {
+        fields
+            .raw_input
+            .as_ref()
+            .is_some_and(|raw| serde_json::from_str(title).is_ok_and(|told: serde_json::Value| told == *raw))
+    };
     let change = ToolChange {
-        title: fields.title,
+        title: fields.title.filter(|title| !is_input(title)),
         status: fields.status.map(status),
         is_read: fields.kind.map(|kind| kind == ToolKind::Read),
         content: fields.content.map(contents),
@@ -421,6 +443,12 @@ mod tests {
         changed.update(change);
         assert_eq!(id, "1".into());
         assert_eq!(changed, ToolCall { status: ToolStatus::Completed, is_read: true, ..expected });
+        for (title, told) in [(r#"{"x": 1}"#, None), (r#"{"x": 2}"#, Some(r#"{"x": 2}"#)), ("Draw", Some("Draw"))] {
+            let titled =
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "1", "title": title, "rawInput": {"x": 1}});
+            let Some(Update::ToolChanged(_, change)) = sent(titled) else { panic!("no change") };
+            assert_eq!(change.title.as_deref(), told, "a title is more than what the tool is given");
+        }
         let failed = json!({"sessionUpdate": "tool_call", "toolCallId": "1", "title": "a", "status": "failed"});
         assert!(matches!(sent(failed), Some(Update::Tool(ToolCall { status: ToolStatus::Failed, .. }))));
     }
@@ -467,6 +495,25 @@ mod tests {
             let Some(Update::Subagent { title, .. }) = sent(update) else { panic!("no subagent") };
             assert_eq!(title.as_deref(), expected);
         }
+    }
+
+    #[test]
+    fn a_notice_is_what_it_says_and_adds() {
+        let notice = |severity: &str, description: Json| {
+            sent(json!({"sessionUpdate": "notice", "severity": severity, "title": "Slow", "description": description}))
+        };
+        assert_eq!(notice("warning", json!("Again")), Some(Update::Notice(Level::Warning, "Slow\nAgain".to_owned())));
+        assert_eq!(notice("error", Json::Null), Some(Update::Notice(Level::Error, "Slow".to_owned())));
+        assert_eq!(notice("_own", json!("")), Some(Update::Notice(Level::Info, "Slow".to_owned())));
+    }
+
+    #[test]
+    fn a_way_to_sign_in_is_the_agents_unless_it_is_a_command() {
+        let of = |method: Json| sign_in(&serde_json::from_value(method).unwrap()).command;
+        assert_eq!(of(json!({"id": "a", "name": "A"})), None);
+        let command = json!({"type": "terminal", "id": "a", "name": "A", "args": ["--login"], "env": {"K": "v"}});
+        let env = [("K".to_owned(), "v".to_owned())].into();
+        assert_eq!(of(command), Some(SignInCommand { args: vec!["--login".to_owned()], env }));
     }
 
     #[test]

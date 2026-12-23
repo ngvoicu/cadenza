@@ -1,14 +1,13 @@
 //! The choice of the agent to start, when the command line names none.
 
 use std::io;
-use std::sync::mpsc::Receiver;
 
 use cadenza_core::menu::{Item, Menu, Pressed};
 use cadenza_core::text;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::Event as Input;
 
-use super::events::Event;
+use super::events::{Event, Events};
 use super::footer::Footer;
 use super::{keys, ui};
 use crate::launch::Launch;
@@ -17,7 +16,7 @@ use crate::launch::Launch;
 /// the start.
 pub fn agent(
     terminal: &mut DefaultTerminal,
-    events: &Receiver<Event>,
+    events: &Events,
     agents: Vec<Launch>,
     footer: &Footer,
     typed: &str,
@@ -32,7 +31,7 @@ pub fn agent(
     let mut menu = Menu::new(agents.into_iter().map(item).collect(), &text::line(typed));
     loop {
         terminal.draw(|frame| ui::choose(frame, "Agent", &menu, footer.place()))?;
-        match events.recv() {
+        match events.next(None) {
             Ok(Event::Terminal(Input::Key(key))) => match keys::meaning(key).map(|key| menu.key(key)) {
                 Some(Pressed::Chosen(launch)) => return Ok(Some(launch)),
                 Some(Pressed::Left) => return Ok(None),

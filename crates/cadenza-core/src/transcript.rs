@@ -1,6 +1,6 @@
 //! The conversation: what was said and done, by whom, in the order it began.
 
-use crate::agent::{MessageId, SessionId, Speaker, Update};
+use crate::agent::{Level, MessageId, SessionId, Speaker, Update};
 use crate::session::Session;
 use crate::text;
 use crate::tool::{CallId, ToolCall, ToolChange};
@@ -34,6 +34,8 @@ pub enum Kind {
     Tool(Box<ToolCall>),
     /// What one session told another, and which other: "from" it or "to" it.
     Message(MessageId, String),
+    /// Something the person is to know, which the agent does not say itself.
+    Notice(Level),
     Error,
 }
 
@@ -75,6 +77,9 @@ impl Transcript {
             Update::Said { by, message, text } => {
                 let kind = Kind::Said(*by, message.clone());
                 self.said(session, of, kind).text.push_str(&text::clean(text));
+            }
+            Update::Notice(level, text) => {
+                self.entry(None, session, of, Kind::Notice(*level)).text = text::clean(text);
             }
             Update::Tool(call) => *self.call(session, of, &call.id) = call.clone(),
             Update::ToolChanged(id, change) => self.call(session, of, id).update(change.clone()),
@@ -119,10 +124,12 @@ impl Transcript {
         self.entries.push(Entry { session: None, of: None, kind, text, revision });
     }
 
-    /// What `session` was saying, whatever others said meanwhile, or something new.
+    /// What `session` was saying, whatever others said meanwhile or it was noticed, or something new.
     fn said(&mut self, session: &SessionId, of: Option<&str>, kind: Kind) -> &mut Entry {
-        let is_last = |entry: &Entry| {
-            entry.session.as_ref() == Some(session) || matches!(entry.kind, Kind::Said(Speaker::Person, _))
+        let is_last = |entry: &Entry| match entry.kind {
+            Kind::Notice(_) => false,
+            Kind::Said(Speaker::Person, _) => true,
+            _ => entry.session.as_ref() == Some(session),
         };
         let last = self.entries.iter().rposition(is_last).filter(|at| self.entries[*at].kind == kind);
         self.entry(last, session, of, kind)
@@ -223,6 +230,17 @@ mod tests {
         transcript.person("Go on");
         say(&mut transcript, &session, "root", "Fine");
         assert_eq!(shown(&transcript)[3..], ["Go on", "Fine"], "a new turn is a new entry");
+    }
+
+    #[test]
+    fn a_notice_does_not_come_between_the_parts_of_a_message() {
+        let (mut transcript, session) = (Transcript::default(), opened());
+        say(&mut transcript, &session, "root", "It is ");
+        for text in ["Slow", "Slower"] {
+            transcript.apply(&"root".into(), &session, &Update::Notice(Level::Warning, text.to_owned()));
+        }
+        say(&mut transcript, &session, "root", "mended");
+        assert_eq!(shown(&transcript), ["It is mended", "Slow", "Slower"]);
     }
 
     #[test]

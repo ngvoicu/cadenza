@@ -14,15 +14,16 @@ mod link;
 mod markdown;
 mod menus;
 mod search;
+mod sign_in;
 mod theme;
 mod tool;
 mod ui;
 
 use std::io;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::RecvTimeoutError;
 
 use cadenza_core::agent::SessionId;
-use cadenza_core::config::McpServer;
+use cadenza_core::config::{AgentProfile, McpServer};
 use cadenza_core::engine::Engine;
 use cadenza_core::text;
 use cadenza_osc7501::{AppName, Records, Reporter, State};
@@ -36,7 +37,7 @@ use crate::files::Files;
 use crate::launch::Launch;
 use crate::platform;
 use app::{App, SPIN};
-use events::Event;
+use events::{Event, Events};
 use footer::Footer;
 use ui::Screen;
 
@@ -87,7 +88,7 @@ fn run_in(terminal: &mut DefaultTerminal, mut agents: Vec<Launch>, servers: Vec<
     let session = launch.resume.as_deref().map(SessionId::from);
     let engine = Engine::new(name.clone(), servers, session, agent);
     let mut app = App::new(engine, footer, files, System::default(), &answer.typed);
-    let ended = follow(terminal, &events, &mut app, &mut reporter);
+    let ended = follow(terminal, &events, &launch.agent, &mut app, &mut reporter);
 
     // A terminal that is gone takes neither, and there is nothing more to do about it.
     reporter.sync(&Records::new(), terminal.backend_mut()).ok();
@@ -104,7 +105,8 @@ fn run_in(terminal: &mut DefaultTerminal, mut agents: Vec<Launch>, servers: Vec<
 /// state in between; the screen is drawn once those that wait are done with.
 fn follow(
     terminal: &mut DefaultTerminal,
-    events: &Receiver<Event>,
+    events: &Events,
+    agent: &AgentProfile,
     app: &mut App,
     reporter: &mut Reporter,
 ) -> io::Result<()> {
@@ -114,18 +116,19 @@ fn follow(
         terminal.draw(|frame| Screen::of(app, frame.area()).draw(app, &records, frame))?;
         // Something is under way that the person watches.
         let is_busy = records.get(&None).is_none_or(|root| matches!(root.report.state, State::Working { .. }));
-        let next = match is_busy {
-            true => events.recv_timeout(SPIN),
-            false => events.recv().map_err(RecvTimeoutError::from),
-        };
-        let first = match next {
+        let first = match events.next(is_busy.then_some(SPIN)) {
             Ok(event) => event,
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => break,
         };
-        for event in std::iter::once(first).chain(events.try_iter()).take(MAX_PER_FRAME) {
+        for event in std::iter::once(first).chain(std::iter::from_fn(|| events.ready())).take(MAX_PER_FRAME) {
             match event {
-                Event::Terminal(Input::Key(key)) => app.key(key),
+                Event::Terminal(Input::Key(key)) => {
+                    app.key(key);
+                    if let Some(with) = app.engine.sign_in() {
+                        app.agent(sign_in::run(terminal, events, agent, with)?);
+                    }
+                }
                 Event::Terminal(Input::Paste(pasted)) => app.paste(&pasted),
                 Event::Terminal(_) => {}
                 Event::Agent(event) => app.agent(*event),

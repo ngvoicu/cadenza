@@ -29,16 +29,29 @@ pub struct AgentProfile {
     pub args: Vec<String>,
     /// What it finds in its environment besides what is there.
     pub env: BTreeMap<String, String>,
+    /// The npm package that `command` is of, when it is not the agent itself but what speaks ACP
+    /// for it.
+    pub adapter: Option<&'static str>,
 }
 
 /// The agents known by name, and the command that makes each speak ACP over its standard streams.
-const AGENTS: [(&str, &str, &[&str]); 5] = [
+const AGENTS: [(&str, &str, &[&str]); 10] = [
+    // What serves one session has no part in another, nor in the servers that one is given.
+    ("agy", "agy", &["acp", "--process-per-session"]),
+    ("claude", "claude-agent-acp", &[]),
+    ("codex", "codex-acp", &[]),
     ("devin", "devin", &["acp", "--process-model", "in-process"]),
     ("grok", "grok", &["--no-auto-update", "agent", "stdio"]),
+    ("kimi", "kimi", &["acp"]),
     ("muse", "muse", &["acp"]),
     ("opencode", "opencode", &["acp"]),
+    ("qwen", "qwen", &["--acp"]),
     ("vibe", "vibe-acp", &[]),
 ];
+
+/// The npm packages of the commands above that are not the agent itself.
+const ADAPTERS: [(&str, &str); 2] =
+    [("claude-agent-acp", "@agentclientprotocol/claude-agent-acp"), ("codex-acp", "@agentclientprotocol/codex-acp")];
 
 /// The form that other programs have their servers in too.
 #[derive(Deserialize)]
@@ -95,10 +108,16 @@ pub fn agents(file: Option<&Path>) -> Result<BTreeMap<String, AgentProfile>, Str
         command: command.to_owned(),
         args: args.iter().map(|arg| (*arg).to_owned()).collect(),
         env: BTreeMap::new(),
+        adapter: ADAPTERS.iter().find(|(adapter, _)| *adapter == command).map(|(_, package)| *package),
     });
     let listed = file.map_or(Ok(None), read::<AgentList>)?.map(|list| list.agents).unwrap_or_default();
-    let listed =
-        listed.into_iter().map(|(name, AgentEntry { command, args, env })| AgentProfile { name, command, args, env });
+    let listed = listed.into_iter().map(|(name, AgentEntry { command, args, env })| AgentProfile {
+        name,
+        command,
+        args,
+        env,
+        adapter: None,
+    });
     Ok(known.into_iter().chain(listed).map(|agent| (agent.name.clone(), agent)).collect())
 }
 
@@ -200,21 +219,25 @@ mod tests {
     #[test]
     fn an_agent_that_is_listed_is_known_by_name_and_stands_in_place_of_a_known_one() {
         let known = agents(Some(Path::new("/nowhere/agents.json"))).unwrap();
-        assert_eq!(known.keys().collect::<Vec<_>>(), ["devin", "grok", "muse", "opencode", "vibe"]);
+        let names = ["agy", "claude", "codex", "devin", "grok", "kimi", "muse", "opencode", "qwen", "vibe"];
+        assert_eq!(known.keys().collect::<Vec<_>>(), names);
         assert_eq!(known["devin"].args, ["acp", "--process-model", "in-process"]);
+        let adapters = known.values().filter_map(|agent| Some((&*agent.command, agent.adapter?)));
+        assert_eq!(adapters.collect::<Vec<_>>(), ADAPTERS, "each is of one that is known");
 
         let written = r#"{"agents": {
             "mine": {"command": "./my-agent", "args": ["acp"], "env": {"KEY": "$HOME"}},
-            "vibe": {"command": "/opt/vibe"}
+            "claude": {"command": "/opt/claude"}
         }}"#;
         let all = of("agents", written, agents).unwrap();
-        assert_eq!(all.len(), 6);
-        assert_eq!(all["vibe"].command, "/opt/vibe");
+        assert_eq!(all.len(), names.len() + 1);
+        assert_eq!((&*all["claude"].command, all["claude"].adapter), ("/opt/claude", None));
         let mine = AgentProfile {
             name: "mine".to_owned(),
             command: "./my-agent".to_owned(),
             args: vec!["acp".to_owned()],
             env: pairs([("KEY", "$HOME")]),
+            adapter: None,
         };
         assert_eq!(all["mine"], mine);
     }

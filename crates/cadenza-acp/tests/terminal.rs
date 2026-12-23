@@ -285,8 +285,61 @@ fn signing_in_blocks_until_it_is_done() {
     let mut terminal = Terminal::start(&["--auth"]);
     terminal.wait_root("blocked auth Sign in to fake_agent");
     terminal.wait_screen("Sign in with a browser");
+    // An Enter meant for something else signs no one in.
     terminal.press(ENTER);
+    terminal.wait_screen("Choose with");
+    terminal.press(&format!("{DOWN}{ENTER}"));
     terminal.wait_root("idle");
+}
+
+#[test]
+fn signing_in_by_a_command_has_the_terminal_until_it_ends() {
+    let file = std::env::temp_dir().join(format!("cadenza-signed-in-{}", std::process::id()));
+    let mut terminal = Terminal::start(&["--auth-in", file.to_str().unwrap()]);
+    terminal.wait_root("blocked auth Sign in to fake_agent");
+    let sign_in = |terminal: &mut Terminal, asked: &str, code: &str| {
+        terminal.press(&format!("{DOWN}{ENTER}"));
+        terminal.wait_screen(asked);
+        terminal.press(code);
+    };
+    sign_in(&mut terminal, "The code?", "wrong\r");
+    terminal.wait_screen("did not finish: exit status: 1");
+    // Each asks beneath what was there from the one before.
+    sign_in(&mut terminal, "wrong\nThe code?", "\x03");
+    terminal.wait_screen("did not finish: signal: 2");
+    sign_in(&mut terminal, "^CThe code?", "right\r");
+    terminal.wait_root("idle");
+    terminal.press(&format!("Hello{ENTER}"));
+    terminal.wait_root("done You said: Hello");
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn what_the_person_is_to_know_is_no_part_of_the_answer() {
+    let mut terminal = started("warn");
+    terminal.wait_root("done It is mended.");
+    terminal.wait_screen("Nothing is known of this model.");
+    terminal.wait_screen("The network is slow");
+    terminal.wait_screen("It is mended.");
+}
+
+#[test]
+fn what_is_missing_for_an_agent_is_told_before_it_starts() {
+    let client = |agent: &str| {
+        let client = std::process::Command::new(env!("CARGO_BIN_EXE_cadenza-acp"))
+            .args([agent])
+            .env("PATH", "/nowhere")
+            .env("XDG_CONFIG_HOME", "/nowhere")
+            .output()
+            .unwrap();
+        (client.status.code(), String::from_utf8(client.stderr).unwrap())
+    };
+    let (code, told) = client("claude");
+    assert_eq!(code, Some(2));
+    assert!(told.contains("\"claude-agent-acp\", which is not installed"), "{told}");
+    assert!(told.contains("npm install -g @agentclientprotocol/claude-agent-acp"), "{told}");
+    let (code, told) = client("kimi");
+    assert_eq!((code, told.trim()), (Some(2), "kimi is started by \"kimi\", which is not installed"));
 }
 
 #[test]
@@ -296,7 +349,7 @@ fn a_session_that_expires_is_signed_in_to_again_and_the_prompt_is_kept() {
     // It waits for the sign-in, whatever is sent from the draft.
     terminal.press(&format!("{TAB}{ENTER}"));
     terminal.wait_screen("Sign in first.");
-    terminal.press(&format!("{TAB}{ENTER}"));
+    terminal.press(&format!("{TAB}{DOWN}{ENTER}"));
     terminal.wait_root("idle");
     terminal.press(&format!(" again{ENTER}"));
     terminal.wait_root("done You said: expire again");
@@ -474,7 +527,7 @@ fn an_agent_that_is_listed_is_started_by_its_name() {
     }
 
     let mut terminal = start(&["other"]);
-    terminal.wait_screen("agents: devin, grok, mine, muse, opencode, vibe");
+    terminal.wait_screen("agents: agy, claude, codex, devin, grok, kimi, mine, muse, opencode, qwen, vibe");
     assert_eq!(terminal.ended(), (2, Vec::new()));
 
     list(r#"{"agents": {"mine": {}}}"#);

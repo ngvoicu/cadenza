@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use cadenza_core::agent::Speaker;
+use cadenza_core::agent::{Level, Speaker};
 use cadenza_core::text;
 use cadenza_core::transcript::{Entry, Kind, Transcript};
 use ratatui::style::{Style, Stylize as _};
@@ -211,7 +211,9 @@ fn lay(entry: &Entry, width: u16, is_expanded: bool, is_spelled_out: bool) -> Ve
             rows.insert(0, between.clone().fg(theme::ACCENT).into());
             rows
         }
-        Kind::Error => written(Style::new().fg(theme::ERROR)),
+        Kind::Notice(Level::Info) => written(Style::new().fg(theme::DIM)),
+        Kind::Notice(Level::Warning) => written(Style::new().fg(theme::WARNING)),
+        Kind::Notice(Level::Error) | Kind::Error => written(Style::new().fg(theme::ERROR)),
     };
     if let (Some(of), Some(first)) = (&entry.of, rows.first_mut()) {
         *first = std::mem::take(first).after(format!("[{of}] ").fg(theme::ACCENT));

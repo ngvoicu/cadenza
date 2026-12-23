@@ -4,7 +4,8 @@
 //! It writes the protocol's JSON by hand, so that it checks the client against the protocol and
 //! not against the library the client is built with.
 //!
-//! `--auth` makes it want a sign-in before it opens a session. `--slow` makes it tell of a session
+//! `--auth` makes it want a sign-in before it opens a session, and `--auth-in <file>` one by a
+//! command of its own, that asks for a code and leaves the file once it is right. `--slow` makes it tell of a session
 //! a while before it opens it, as Devin does. `--modes` makes it tell of modes in the protocol's
 //! older way, as Grok does. `--capabilities <json>` is what it says it can do, and `--log <file>`
 //! where it writes down what it is sent.
@@ -81,7 +82,22 @@ struct Agent {
     behind: Option<String>,
 }
 
-fn main() {
+/// Signs the person in where they run it, as the agent's command for that does.
+fn sign_in(file: &str) -> std::process::ExitCode {
+    assert_eq!(std::env::var("FAKE_SIGN_IN").as_deref(), Ok("yes"), "what the method adds to the environment");
+    writeln!(std::io::stdout(), "The code?").expect("a terminal");
+    let code = std::io::stdin().lines().next().and_then(Result::ok);
+    if code.as_deref() != Some("right") {
+        return std::process::ExitCode::FAILURE;
+    }
+    std::fs::write(file, "").expect("a file");
+    std::process::ExitCode::SUCCESS
+}
+
+fn main() -> std::process::ExitCode {
+    if std::env::args().any(|arg| arg == "--sign-in") {
+        return sign_in(&argument("--auth-in").expect("where to leave that it is done"));
+    }
     let (sender, messages) = channel();
     std::thread::spawn(move || {
         let mut log = argument("--log").map(|log| std::fs::File::create(log).expect("a file"));
@@ -97,8 +113,11 @@ fn main() {
     let mut agent =
         Agent { messages, signed_in, next_id: 100, model, effort, servers: String::new(), opened: 0, behind: None };
     while let Ok(message) = agent.messages.recv() {
+        agent.signed_in &= argument("--auth-in").is_none_or(|file| std::path::Path::new(&file).exists());
         agent.answer(&message);
+        agent.signed_in |= argument("--auth-in").is_some();
     }
+    std::process::ExitCode::SUCCESS
 }
 
 fn write(message: Value) {
@@ -198,7 +217,13 @@ impl Agent {
             Some("initialize") => {
                 let capabilities = &message["params"]["clientCapabilities"];
                 assert!(capabilities["subagents"].is_object() && capabilities["elicitation"]["form"].is_object());
-                let methods = json!([{"id": "browser", "name": "Sign in with a browser"}]);
+                assert!(capabilities["session"]["notices"].is_object() && capabilities["auth"]["terminal"] == true);
+                let by_command = json!({"type": "terminal", "id": "code", "name": "Sign in with a code",
+                    "args": ["--sign-in"], "env": {"FAKE_SIGN_IN": "yes"}});
+                let methods = match argument("--auth-in") {
+                    Some(_) => json!([by_command]),
+                    None => json!([{"id": "browser", "name": "Sign in with a browser"}]),
+                };
                 let all = json!({"loadSession": true, "sessionCapabilities": {"list": {}, "close": {}}});
                 let capabilities = argument("--capabilities")
                     .map_or(all, |capabilities| serde_json::from_str(&capabilities).expect("capabilities"));
@@ -258,6 +283,7 @@ impl Agent {
             },
             Some("session/new") => fail(id, -32000, "Authentication required"),
             Some("authenticate") => {
+                assert_eq!(message["params"]["methodId"], "browser", "one by a command is not for the agent");
                 self.signed_in = true;
                 respond(id, json!({}));
             }
@@ -303,6 +329,22 @@ impl Agent {
                 say("Mended.\nIt was a typo.");
             }
             "servers" => say(&format!("Given: {}", self.servers)),
+            "warn" => {
+                let chunk = |text: &str| {
+                    let content = json!({"type": "text", "text": text});
+                    update(
+                        &current(),
+                        json!({"sessionUpdate": "agent_message_chunk", "messageId": "m1", "content": content}),
+                    );
+                };
+                // What it says of its own is another message than the answer.
+                say("Nothing is known of this model.\n");
+                chunk("It is ");
+                let notice = json!({"sessionUpdate": "notice", "severity": "warning", "title": "The network is slow",
+                    "description": "Trying again"});
+                update(&current(), notice);
+                chunk("mended.");
+            }
             "begin" => update(&current(), json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"})),
             "permit a long one" => {
                 let command: String = (1..=40).map(|n| format!("rm part-{n}\n")).collect();

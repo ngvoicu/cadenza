@@ -7,6 +7,9 @@ Același client duce fluxul complet cu trei agenți, Devin, Vibe și OpenCode:
 ture, permisiuni, același browser, oprire și reluare. La OpenCode, permisiunile
 pentru instrumentele MCP trebuie [cerute din configurația lui](#opencode-267-22-decembrie),
 iar subagenții nu apar separat.
+Alți cinci agenți, Antigravity, Claude Code, Codex, Kimi și Qwen, au trecut
+același flux [cu furnizori simulați](#cinci-agenți-noi-cu-furnizor-simulat-22-decembrie),
+fără conturi reale.
 Măsurătorile din 20 decembrie, făcute înaintea alegerii, rămân ca reper.
 
 ## 1. Ce putem refolosi
@@ -263,6 +266,80 @@ numai cu agentul simulat. Comportamentele de mai jos sunt ale lui OpenCode:
   deci arată textul amestecat cu al agentului și nu anunță subagentul
   terminalului. Din cod, Esc și sfârșitul turei anulează și o cerere deschisă a
   subagentului. Nu am reprodus acest caz cu OpenCode.
+
+### Cinci agenți noi, cu furnizor simulat, 22 decembrie
+
+**Reale** sunt agenții, adaptoarele, clientul și serverul MCP de test.
+**Simulat** este furnizorul de model, local, care a cerut instrumentul la semn.
+Agenții au rulat izolați, cu profile goale, fără rețea externă, fără conturi și
+fără acces la profilurile personale. Rezultatele spun ce face agentul, nu cât
+de bine răspunde un model.
+
+| Nume | Versiuni | Mesaje deosebite prin | Autentificare oferită |
+|---|---|---|---|
+| `agy` | Antigravity CLI 1.6.2 | `messageId` | Google, cheie Gemini, platformă Enterprise, comandă în terminal |
+| `claude` | adaptor 0.119.2, cu Claude Code 2.1.355 din el | `messageId` | două comenzi în terminal; cerută la primul prompt |
+| `codex` | adaptor 2.17.0, cu Codex 0.179.0 din el | `messageId`, `notice` | cheie API; metoda ChatGPT era ascunsă de `NO_BROWSER` |
+| `kimi` | Kimi Code CLI 2.10.2 | nimic | comandă în terminal |
+| `qwen` | Qwen Code 0.21.10 și 0.31.0 | nimic | cheie API; la 0.31.0 și o comandă în terminal |
+
+Aceleași probe, prin `cadenza-acp`, au dat același rezultat la toți. Fluxul de
+permisiuni, oprire și reluare a rulat și cu Qwen 0.31.0, iar izolarea și limita de
+credit numai cu 0.21.10:
+
+| Probă | Rezultat |
+|---|---|
+| Cerere de permisiune cu o ciornă începută | `blocked`, iar ciorna rămâne |
+| Permisiune acordată o dată, apoi refuzată | Un singur apel, apoi niciunul |
+| Esc în timpul răspunsului | `idle`, cererea către furnizor întreruptă, tura următoare merge |
+| Ieșire, proces nou, `--resume` | Istoricul afișat, valoarea instrumentului trimisă modelului, niciun apel nou |
+| Client închis cât se cerea permisiunea, apoi reluare | Niciun apel |
+| Client închis după efect, înaintea răspunsului, apoi reluare | Un singur apel |
+| Reluare fără server în listă, apoi modelul cere instrumentul | Niciun apel |
+| Agentul oprit forțat în timpul turei | `error`, cu motivul |
+| Schimbarea modului | Valoarea nouă, confirmată de agent |
+| Furnizorul răspunde că s-a terminat creditul | `error`, cu motivul, în afară de Antigravity (mai jos). Codex spune numai „Codex turn failed” |
+| `/new`, apoi `/resume` la prima sesiune | Istoricul fiecăreia, nimic din cealaltă, nici în cererea către model |
+| Două procese deodată, în același folder | Fără amestec |
+| Ieșire înaintea primei ture | Niciun ID oferit la ieșire |
+| Închidere | Niciun proces rămas |
+
+Modelul și efortul s-au schimbat la Antigravity, Claude și Codex. La Qwen
+0.21.10 s-a schimbat numai efortul, fiindcă profilul avea un singur model. Kimi
+nu a oferit efort pentru modelul simulat.
+
+Subagenții au avut înregistrarea lor la Claude și la Codex, cu titlu și cu
+`done` propriu. La Antigravity, Kimi și Qwen nu i-am probat.
+
+Comportamente ale agenților:
+
+- **Kimi nu separă textul de compactare de răspuns.** La o fereastră aproape
+  plină trimite „Compacting conversation context…” ca text obișnuit, fără
+  `messageId`. Acel text ajunge în `done`. Conversația arată tot.
+- **Codex trimite avertismentele ca `notice`** dacă clientul anunță că le
+  înțelege, iar `cadenza-acp` anunță. Răspunsul rămâne singur în `done`.
+- **Antigravity încheie cu `end_turn` și o tură în care furnizorul a dat
+  eroare**, cu eroarea ca răspuns. Terminalul vede `done`, nu `error`. La Kimi
+  aceeași eroare a dat `error`.
+- **Claude și Kimi mai oferă modelului instrumentul unui server scos** din listă,
+  din istoricul sesiunii. Apelul lui a fost respins de agent.
+- **Claude a pornit în modul `Auto`, Qwen tot în `Auto`, iar Codex în `Auto
+  review`.** Acolo agentul hotărăște singur când întreabă. Probele de permisiune sunt
+  în `Manual`, `Default` și `Workspace access`.
+- **Qwen cere permisiunea fără numele instrumentului**: titlul cererii este
+  numai ce primește instrumentul. Clientul păstrează numele anunțat înainte și
+  arată datele dedesubt.
+- **Un program mai vechi decât cere adaptorul** nu este respins de el: Claude
+  Code 2.1.326 și Codex 0.165.0 au dus câte o tură. Un program care refuză
+  opțiunile adaptorului dă `error`, cu mesajul lui.
+
+Autentificarea prin comandă a primit terminalul la Antigravity și Kimi, iar
+Ctrl+C sau eșecul a readus panoul. O autentificare reușită este verificată numai
+cu agentul simulat.
+
+**Neverificate la toți cinci:** conturi și modele reale, autentificarea dusă
+până la capăt sau expirată, o valoare de model ori efort respinsă de agent,
+browserul, serverele MCP prin adresă, fișierele și imaginile, Linux.
 
 ### Fișiere și imagini, 22 decembrie
 

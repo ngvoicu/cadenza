@@ -22,7 +22,7 @@ const RESUME: &str = "--resume";
 
 impl Launch {
     /// The one that the arguments name, or without any every one of `agents` that is installed, for
-    /// the person to choose from. On anything else, how it is used.
+    /// the person to choose from. On anything else, how it is used or what is missing.
     pub fn all(
         args: impl IntoIterator<Item = OsString>,
         agents: &Agents,
@@ -30,7 +30,12 @@ impl Launch {
     ) -> Result<Vec<Self>, String> {
         let mut args = args.into_iter().peekable();
         if args.peek().is_some() {
-            return Self::from_args(args, agents).map(|launch| vec![launch]);
+            let launch = Self::from_args(args, agents)?;
+            let is_known = agents.get(&launch.agent.name) == Some(&launch.agent);
+            return match is_known && !is_installed(&launch.agent.command) {
+                true => Err(missing(&launch.agent)),
+                false => Ok(vec![launch]),
+            };
         }
         let installed = agents.values().filter(|agent| is_installed(&agent.command));
         let installed: Vec<Self> = installed.map(|agent| Self::of(agent, None, vec![agent.name.clone()])).collect();
@@ -58,6 +63,7 @@ impl Launch {
                     command: command.clone(),
                     args: rest.to_vec(),
                     env: BTreeMap::new(),
+                    adapter: None,
                 }
             }
             [name] => agents.get(name).cloned().ok_or_else(|| usage(agents))?,
@@ -87,6 +93,17 @@ impl Launch {
         let (name, command) = self.args.split_at(usize::from(self.args.first().is_some_and(|first| first != "--")));
         let words = ["cadenza-acp"].into_iter().chain(name.iter().map(String::as_str)).chain([RESUME, session]);
         words.chain(command.iter().map(String::as_str)).map(quoted).collect::<Vec<_>>().join(" ")
+    }
+}
+
+fn missing(agent: &AgentProfile) -> String {
+    let AgentProfile { name, command, adapter, .. } = agent;
+    match adapter {
+        None => format!("{name} is started by \"{command}\", which is not installed"),
+        Some(package) => format!(
+            "{name} is reached through \"{command}\", which is not installed\n\n\
+             It is an adapter for ACP. To install it, with Node.js:\n  npm install -g {package}"
+        ),
     }
 }
 
