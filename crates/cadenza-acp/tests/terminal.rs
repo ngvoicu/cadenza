@@ -971,7 +971,7 @@ fn a_session_that_was_left_has_no_part_in_the_next() {
     terminal.press(&format!("leave a subagent{ENTER}"));
     terminal.wait_root("done It goes on");
     terminal.press(&format!("/new{ENTER}"));
-    terminal.wait("another session", |held| !held.shows("It goes on") && held.root().as_deref() == Some("idle"));
+    terminal.wait("another session", |held| root(&held.log).ends_with(&["idle", "clear", "idle"]));
     terminal.press(&format!("Hello{ENTER}"));
     terminal.wait_root("done You said: Hello");
     terminal.wait("nothing of the one before", |held| {
