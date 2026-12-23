@@ -73,30 +73,34 @@ and page reading with all of these but Codex and Grok.
 | **What the agent asks** | | | | | | | | | | | |
 | [Permission, given or refused once](EVALUATION.md#driven-by-another-program) | ✅ S R | ✅ S R | ✅ S R | ✅ R | 🟡 S R <sup>24</sup> | ✅ S | ❌ R <sup>25</sup> | ✅ S R <sup>26</sup> | ✅ S | ✅ S | ✅ S R |
 | Choose who answers: terminal, host, nobody | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 |
-| [Says the tool's name and server](EVALUATION.md#whose-a-tool-is-and-approving-it) <sup>27</sup> | ✅ S | ✅ S | ✅ S | ❔ | ✅ S | ❌ <sup>28</sup> | ❔ | ❌ <sup>29</sup> | ✅ S | ✅ S | ✅ S |
-| [Approve only chosen tools of a server](EVALUATION.md#whose-a-tool-is-and-approving-it) <sup>30</sup> | ✅ S | ✅ S | 🟡 S <sup>31</sup> | ❌ | ✅ S | ❌ <sup>28</sup> | ❌ | ❌ <sup>29</sup> | ✅ S <sup>32</sup> | ✅ S <sup>32</sup> | ✅ S <sup>33</sup> |
-| [Its own questions, as a form](EVALUATION.md#questions-and-forms) | ✅ S | ✅ S | ✅ S <sup>34</sup> | ❔ | ❌ | ✅ S | ❔ | ✅ S | ❌ <sup>35</sup> | ✅ S | ✅ S |
-| [A form of an MCP server](EVALUATION.md#what-the-agent-may-ask-for) | ❌ | ✅ S | ✅ S | ❔ | ❌ | ❌ | ❔ | ❌ <sup>36</sup> | ❌ | ❌ | ❌ |
-| [Sign in from the host](EVALUATION.md#what-the-agent-may-ask-for) <sup>37</sup> | 📄 | ❌ | 📄 | 📄 | 📄 | ❌ | 📄 | ❌ | 📄 | 📄 | 📄 |
+| [Refuse what the host does not answer in time](EVALUATION.md#a-request-that-nobody-answers) <sup>27</sup> | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 |
+| [Says the tool's name and server](EVALUATION.md#whose-a-tool-is-and-approving-it) <sup>28</sup> | ✅ S | ✅ S | ✅ S | ❔ | ✅ S | ❌ <sup>29</sup> | ❔ | ❌ <sup>30</sup> | ✅ S | ✅ S | ✅ S |
+| [Approve only chosen tools of a server](EVALUATION.md#whose-a-tool-is-and-approving-it) <sup>31</sup> | ✅ S | ✅ S | 🟡 S <sup>32</sup> | ❌ <sup>33</sup> | ✅ S | ❌ <sup>29</sup> | ❌ <sup>33</sup> | ❌ <sup>30</sup> | ✅ S <sup>34</sup> | ✅ S <sup>34</sup> | ✅ S <sup>35</sup> |
+| [Its own questions, as a form](EVALUATION.md#questions-and-forms) | ✅ S | ✅ S | ✅ S <sup>36</sup> | ❔ | ❌ | ✅ S | ❔ | ✅ S | ❌ <sup>37</sup> | ✅ S | ✅ S |
+| [A form of an MCP server](EVALUATION.md#what-the-agent-may-ask-for) | ❌ | ✅ S | ✅ S | ❔ | ❌ | ❌ | ❔ | ❌ <sup>38</sup> | ❌ | ❌ | ❌ |
+| [Sign in from the host](EVALUATION.md#what-the-agent-may-ask-for) <sup>39</sup> | 📄 | ❌ | 📄 | 📄 | 📄 | ❌ | 📄 | ❌ | 📄 | 📄 | 📄 |
+| **If the host goes away** <sup>40</sup> | | | | | | | | | | | |
+| [Come back to the session, with no prompt sent twice](EVALUATION.md#a-host-that-goes-away) | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 |
+| [After a restart, the history has a prompt that was cut off](EVALUATION.md#a-host-that-goes-away) | ✅ S | ✅ S | ✅ S | ❔ | ✅ S | ✅ S | ❔ | ✅ S | ✅ S | ✅ S | ✅ S |
 | **During the work** | | | | | | | | | | | |
-| [Subagents shown apart](EVALUATION.md#subagents) | ❌ <sup>38</sup> | ✅ S | ✅ S | ❔ | 🟡 S <sup>39</sup> | ❌ <sup>38</sup> | ❔ | 🟡 S <sup>39</sup> | 🟡 S <sup>39</sup> | 🟡 S <sup>39</sup> | ❌ <sup>38</sup> |
+| [Subagents shown apart](EVALUATION.md#subagents) | ❌ <sup>41</sup> | ✅ S | ✅ S | ❔ | 🟡 S <sup>42</sup> | ❌ <sup>41</sup> | ❔ | 🟡 S <sup>42</sup> | 🟡 S <sup>42</sup> | 🟡 S <sup>42</sup> | ❌ <sup>41</sup> |
 | [Stop a turn](EVALUATION.md#driven-by-another-program) | ✅ S | ✅ S | ✅ S | ✅ R | ✅ S R | ✅ S | ✅ R | ✅ S R | ✅ S | ✅ S | ✅ S R |
-| [Resume in a new process](EVALUATION.md#resuming-after-an-effect) <sup>40</sup> | ✅ S R | ✅ S R | ✅ S R | ✅ R | ✅ S R | ✅ S | ✅ S R | ✅ S R | ✅ S | ✅ S | ✅ S R |
-| [Attach a file, as a link](EVALUATION.md#files-and-images) | ✅ S | ✅ S | ✅ S | ✅ R | ✅ S | ✅ S | ❔ | ✅ S R | 🟡 S <sup>41</sup> | 🟡 S <sup>41</sup> | ✅ S |
-| [Send the whole text of a file](EVALUATION.md#files-and-images) <sup>42</sup> | ✅ S | ✅ S | ✅ S | ❔ | ✅ S | ✅ S | ❔ | ✅ S | ✅ S | ✅ S | ✅ S |
-| [Attach an image](EVALUATION.md#files-and-images) <sup>43</sup> | ✅ S | ✅ S | ✅ S | ✅ R | 📄 | ✅ S | 📄 | ✅ S R | ✅ S | ✅ S | ✅ S |
+| [Resume in a new process](EVALUATION.md#resuming-after-an-effect) <sup>43</sup> | ✅ S R | ✅ S R | ✅ S R | ✅ R | ✅ S R | ✅ S | ✅ S R | ✅ S R | ✅ S | ✅ S | ✅ S R |
+| [Attach a file, as a link](EVALUATION.md#files-and-images) | ✅ S | ✅ S | ✅ S | ✅ R | ✅ S | ✅ S | ❔ | ✅ S R | 🟡 S <sup>44</sup> | 🟡 S <sup>44</sup> | ✅ S |
+| [Send the whole text of a file](EVALUATION.md#files-and-images) <sup>45</sup> | ✅ S | ✅ S | ✅ S | ❔ | ✅ S | ✅ S | ❔ | ✅ S | ✅ S | ✅ S | ✅ S |
+| [Attach an image](EVALUATION.md#files-and-images) <sup>46</sup> | ✅ S | ✅ S | ✅ S | ✅ R | 📄 | ✅ S | 📄 | ✅ S R | ✅ S | ✅ S | ✅ S |
 
 **Notes**
 
 1. With the `echo` provider that Muse has built in, which answers without a model.
 2. What the agent asks a model besides, such as a title for the session, goes without the host's prompt, except with
-   OpenCode. A prompt that Claude Code or Codex took over ACP (all of Claude Code's, and Codex's when added) can no
-   longer be changed [when the session is resumed](EVALUATION.md#moving-a-session-to-another-policy).
+    OpenCode. A prompt that Claude Code or Codex took over ACP (all of Claude Code's, and Codex's when added) can no
+    longer be changed [when the session is resumed](EVALUATION.md#moving-a-session-to-another-policy).
 3. Signed in with an API key. Not checked with an account.
 4. There was a single model to choose from. For it, Kimi and Qwen 0.31.0 announce no effort.
 5. Devin confirmed the value when it was set directly over ACP. It was not tried through Cadenza.
 6. The user cannot change what is locked. If the agent changes it by itself, Cadenza stops the turn and tells the
-   host.
+    host.
 7. The user's settings and the agent's tools can be left out only together with the project's settings.
 8. OpenCode then has no skills at all.
 9. Only both together, the user's and the project's. A list of tools needs that too.
@@ -125,35 +129,40 @@ and page reading with all of these but Codex and Grok.
 25. A model of Muse's approves the calls. In “Deny unmatched actions” Muse refuses them, still without asking.
 26. By default OpenCode does not ask before MCP tools. It does for the tools in `ask`, or with a [rule of the
     user's](EVALUATION.md#opencode).
-27. In a field meant for programs. The host gets it as [`name`, `origin` and
+27. With `timeout` in the policy. Tried with a simulated model and a permission, with all but Devin and Muse. OpenCode
+    did not ask.
+28. In a field meant for programs. The host gets it as [`name`, `origin` and
     `server`](crates/cadenza-host/README.md#whose-a-tool-is).
-28. Kimi writes the name only in the title, which is for people.
-29. OpenCode runs a server's tool from code, through a tool of its own, so that the request is for the code. With a
+29. Kimi writes the name only in the title, which is for people.
+30. OpenCode runs a server's tool from code, through a tool of its own, so that the request is for the code. With a
     list of `tools` in the policy the name it gives, such as `docs_fetch`, could also be a tool of its own.
-30. With `approve` in the policy: Cadenza says yes once, each time the agent asks for one of them. The rest, the
+31. With `approve` in the policy: Cadenza says yes once, each time the agent asks for one of them. The rest, the
     agent's own tools included, is asked for as before.
-31. Codex asks only in its modes `read-only` and `workspace-write`. If the user has a server of the same name in
-    Codex's settings, it calls that one, so the report says `given`: accept it once your server was asked for its
-    tools.
-32. In the mode `default`. In `auto`, in which Qwen begins, a model of its own decides. If that cannot, Qwen asks with
+32. Codex asks only in its modes `read-only` and `workspace-write`. If the user has a server of the same name in
+    Codex's settings, it calls that one and says nothing of it. So the report says `given`, and a required `approve`
+    keeps every prompt back until the host has [checked its server](crates/cadenza-host/README.md#approving-with-codex).
+33. Not available in Cadenza today: how Devin and Muse say whose a tool is was not tried, so neither was this.
+34. In the mode `default`. In `auto`, in which Qwen begins, a model of its own decides. If that cannot, Qwen asks with
     two ways to say yes once, one of which changes the mode, and Cadenza does not choose between them.
-33. Not if the server or a tool has `-` in its name. Vibe writes it as `_`, so another could be taken for it.
-34. Only in Codex's Plan mode (the setting `collaboration_mode`).
-35. The question comes as a permission request, “Ask user 1 question”. Allowing it sends no answer.
-36. The turn waits until it is cancelled.
-37. No sign-in was carried through to the end. Where it is ❌, the user signs in once with the agent itself.
-38. The subagent is shown as a tool that runs. Its result is in the tool's output with Kimi, and not shown with
+35. Not if the server or a tool has `-` in its name. Vibe writes it as `_`, so another could be taken for it.
+36. Only in Codex's Plan mode (the setting `collaboration_mode`).
+37. The question comes as a permission request, “Ask user 1 question”. Allowing it sends no answer.
+38. The turn waits until it is cancelled.
+39. No sign-in was carried through to the end. Where it is ❌, the user signs in once with the agent itself.
+40. The host needs a socket and `on_disconnect: {"wait": …}`, and gives each prompt a
+    [`key`](crates/cadenza-host/README.md#sending-a-prompt-only-once). Tried with all but Devin and Muse.
+41. The subagent is shown as a tool that runs. Its result is in the tool's output with Kimi, and not shown with
     Antigravity and Vibe.
-39. What the subagent says is shown apart. Not reported: when it starts and ends. With OpenCode and Qwen its tools and
+42. What the subagent says is shown apart. Not reported: when it starts and ends. With OpenCode and Qwen its tools and
     permission requests are under the main session; with OpenCode, and in Grok's requests, the host gets the
     [`subagent`](crates/cadenza-host/README.md#whose-a-tool-is) with them.
-40. Antigravity and sometimes Codex come back [in another mode](EVALUATION.md#the-mode-after-resuming). Cadenza sets
+43. Antigravity and sometimes Codex come back [in another mode](EVALUATION.md#the-mode-after-resuming). Cadenza sets
     the one you ask for.
-41. Qwen drops the link, without a word, if the path has a space or a letter outside ASCII, or if the file is ignored
+44. Qwen drops the link, without a word, if the path has a space or a letter outside ASCII, or if the file is ignored
     or outside the folder. Sending the whole text avoids that.
-42. With `embed` in the Host API, for UTF-8 text of up to 64 KiB. In the terminal this is done only with Qwen, and
+45. With `embed` in the Host API, for UTF-8 text of up to 64 KiB. In the terminal this is done only with Qwen, and
     shown before you send.
-43. The model has to take images. For Kimi, Qwen and Vibe the test profile said that it does.
+46. The model has to take images. For Kimi, Qwen and Vibe the test profile said that it does.
 
 For what a policy can ask for, the [report of `start`](crates/cadenza-host/README.md#the-report) says `cadenza` for 🔒,
 `agent` or `profile` for ✅, `given` for ➡️ and `none` for ❌. A model, effort or mode is `agent`, locked or not. If a
@@ -168,7 +177,7 @@ project's folder. Simulated model, 23 December 2026.
 | Agent | Begins in | A server's tool | Its own command | Its own file | Mode in which it asks for all three |
 |---|---|---|---|---|---|
 | Antigravity 1.6.3 | `default` | asks | asks | asks | `default` |
-| Claude Code, adapter 0.119.2 | `auto` | asks | **runs** | **runs** | `default` |
+| Claude Code, adapter 0.119.2 | `auto` | asked here; otherwise **its own check decides** | **runs** | **runs** | `default` |
 | Codex, adapter 2.17.0 | `agent` | **its own model decides** | ❔ | ❔ | ❔ In `workspace-write` and `read-only` it asks for the server's. |
 | Grok 2.0.25 | `default` | asks | **runs** | asks | ❔ |
 | Kimi 2.10.2 | `default` | asks | asks | **runs** | ❔ |
@@ -178,8 +187,8 @@ project's folder. Simulated model, 23 December 2026.
 | Devin 3000.18.2 | ❔ | asks, on a real account | ❔ | ❔ | ❔ |
 | Muse 1.5.4 | ❔ | **its own model decides**, on a real account | ❔ | ❔ | ❔ |
 
-- **On a real account this can be less.** Grok ran a command without asking there too, and Claude's `auto` may let more
-  through with its own model than it did here.
+- **On a real account it can ask less.** Claude's check for `auto` runs on Anthropic's servers and could not be reached
+  here, so Claude asked instead. Grok ran a command without asking there too.
 - **The user's settings change it.** What they have allowed for good runs without a question, and what they have
   forbidden stays forbidden.
 - **A host sees it:** a tool whose `id` never came in a `request` ran without one. To be asked for more, choose the

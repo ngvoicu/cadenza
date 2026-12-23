@@ -227,6 +227,10 @@ any prompt is sent.
 |---|---|
 | `cadenza-acp --headless` | without a terminal, over stdin and stdout |
 | `cadenza-acp --host SOCKET` | next to a terminal: the user sees the conversation and can type too, while the application listens on the socket |
+| `cadenza-acp --headless --host SOCKET` | without a terminal, over the socket |
+
+With a socket, the application can restart and [come back](crates/cadenza-host/README.md#when-the-host-goes-away) to the
+same session.
 
 In the conversation, the application's prompts are marked `[host]`. A request that the application answers is
 shown in the terminal, but cannot be approved there.

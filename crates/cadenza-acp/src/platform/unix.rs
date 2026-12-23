@@ -3,6 +3,7 @@
 use std::ffi::OsStr;
 use std::fs::Permissions;
 use std::io::{self, Write as _};
+use std::net::Shutdown;
 use std::os::fd::AsFd as _;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::net::UnixStream;
@@ -44,10 +45,15 @@ pub fn remove_closed_folder(path: &Path) -> io::Result<()> {
     std::fs::remove_dir_all(path)
 }
 
-/// Connects to the socket at `path`: gives what comes in by it and what goes out.
-pub fn connect(path: &Path) -> io::Result<(impl io::Read + Send + 'static, impl io::Write + Send + 'static)> {
+/// What comes in by a socket, what goes out, and what closes it.
+pub type Connected = (UnixStream, UnixStream, Box<dyn Fn() + Send + Sync>);
+
+/// Connects to the socket at `path`.
+pub fn connect(path: &Path) -> io::Result<Connected> {
     let socket = UnixStream::connect(path)?;
-    Ok((socket.try_clone()?, socket))
+    let (input, closed) = (socket.try_clone()?, socket.try_clone()?);
+    // One that the other side has closed is closed.
+    Ok((input, socket, Box::new(move || drop(closed.shutdown(Shutdown::Both)))))
 }
 
 /// Calls `end` each time the terminal closes or the program is told to end, until it gives false. It

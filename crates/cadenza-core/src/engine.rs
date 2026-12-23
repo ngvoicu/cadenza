@@ -9,7 +9,7 @@ use crate::agent::{
     Permission, PermissionId, SessionId, SignIn, SignInCommand, SignInId, Terms, Update, Usage,
 };
 use crate::config::{McpServer, ServerAt};
-use crate::form::{Content, Form, Outcome, Row};
+use crate::form::{self, Content, Form, Row};
 use crate::key::Key;
 use crate::policy::To;
 use crate::session::{Session, Wait};
@@ -19,7 +19,7 @@ use crate::transcript::Transcript;
 
 mod driven;
 
-pub use driven::{ByProtocol, Drive, Happening, MadeWith, Request, Requested, Wants};
+pub use driven::{ByProtocol, Drive, Happening, HostLeft, MadeWith, Outcome, Request, Requested, Wants};
 
 pub struct Engine {
     /// What the agent is called here.
@@ -70,6 +70,8 @@ pub enum By {
     Agent,
     /// This client, as the policy has it.
     Policy,
+    /// This client, as nobody answered in the time there was for it.
+    Timeout,
 }
 
 /// What is known of how a session was that is gone on with.
@@ -281,6 +283,11 @@ impl Engine {
         self.usage.as_ref()
     }
 
+    /// The turn under way, by its number.
+    pub fn turn(&self) -> Option<u64> {
+        self.turn.map(|(turn, _)| turn)
+    }
+
     pub fn failure(&self) -> Option<&str> {
         self.failure.as_deref()
     }
@@ -417,7 +424,9 @@ impl Engine {
             }
             Event::Update(session, update) => return self.update(&session, update),
             Event::Ask(ask) => self.ask(ask),
-            Event::Withdrawn(id) => self.close(By::Agent, |prompt, _| prompt.wait.id == Some(id)),
+            Event::Withdrawn(id) => {
+                self.close(By::Agent, Outcome::Cancelled, |prompt, _| prompt.wait.id == Some(id));
+            }
             Event::TurnEnded(ending) => {
                 self.turn_ended(ending);
                 return Some(News::TurnEnded);
@@ -428,7 +437,7 @@ impl Engine {
                     Some(why) if self.is_connected => format!("{} has stopped: {why}", self.name),
                     Some(why) => format!("{} did not start: {why}", self.name),
                 };
-                self.close(By::Agent, |_, _| true);
+                self.close(By::Agent, Outcome::Cancelled, |_, _| true);
                 self.transcript.error(&said);
                 self.session.lost(said.clone());
                 self.failure = why;
@@ -486,7 +495,7 @@ impl Engine {
         self.transcript.apply(session, &self.session, &update);
         // What it asked before it was stopped is answered as cancelled, by being dropped.
         if let Update::Subagent { session: child, doing: Some(Doing::Ended(Ending::Cancelled)), .. } = &update {
-            self.close(By::Agent, |prompt, _| prompt.wait.session.as_ref() == Some(child));
+            self.close(By::Agent, Outcome::Cancelled, |prompt, _| prompt.wait.session.as_ref() == Some(child));
         }
         if self.session.id().is_some_and(|own| own != session) {
             return None;
@@ -619,26 +628,26 @@ impl Engine {
             self.send(Command::Cancel(session.clone()));
             self.notify("Stopping…");
         }
-        self.close(by, |prompt, session| {
+        self.close(by, Outcome::Cancelled, |prompt, session| {
             let is_of_subagent = prompt.wait.session.as_ref().is_some_and(|it| session.has(it));
             prompt.wait.id.is_some() && !is_of_subagent
         });
     }
 
     /// Closes what waits and is one of these, without an answer: dropping it cancels it.
-    fn close(&mut self, by: By, is_it: impl Fn(&Prompt, &Session) -> bool) {
+    fn close(&mut self, by: By, outcome: Outcome, is_it: impl Fn(&Prompt, &Session) -> bool) {
         let all = std::mem::take(&mut self.prompts).into_iter();
         let (closed, kept): (VecDeque<_>, _) = all.partition(|prompt| is_it(prompt, &self.session));
         self.prompts = kept;
         for prompt in closed {
-            self.happened(|| Happening::Closed { id: prompt.wait.id, by });
+            self.happened(|| Happening::Closed { id: prompt.wait.id, by, outcome });
         }
     }
 
-    /// Takes the one at `at` out, for `by` to answer it.
-    fn take(&mut self, at: usize, by: By) -> Option<Panel> {
+    /// Takes the one at `at` out, for `by` to answer it with what comes to `outcome`.
+    fn take(&mut self, at: usize, by: By, outcome: Outcome) -> Option<Panel> {
         let prompt = self.prompts.remove(at)?;
-        self.happened(|| Happening::Closed { id: prompt.wait.id, by });
+        self.happened(|| Happening::Closed { id: prompt.wait.id, by, outcome });
         Some(prompt.panel)
     }
 
@@ -646,7 +655,7 @@ impl Engine {
     /// is shown.
     pub fn leave_question(&mut self) -> bool {
         let is_question = |at: &usize| matches!(self.prompts[*at].panel, Panel::Question { .. });
-        self.first().filter(is_question).is_some_and(|at| self.take(at, By::Person).is_some())
+        self.first().filter(is_question).is_some_and(|at| self.take(at, By::Person, Outcome::Cancelled).is_some())
     }
 
     /// The session to go on with another time, when there is something in it to go on with. One of
@@ -722,7 +731,7 @@ impl Engine {
     /// Nothing is in the way of what the person asks any more.
     fn go_on(&mut self) {
         self.back = None;
-        self.close(By::Person, |prompt, _| matches!(prompt.panel, Panel::Mode { .. }));
+        self.close(By::Person, Outcome::Answered, |prompt, _| matches!(prompt.panel, Panel::Mode { .. }));
     }
 
     /// The modes a session of before can go on in, each with what is to be set for it. For the one it
@@ -801,7 +810,7 @@ impl Engine {
 
     fn turn_ended(&mut self, ending: Ending) {
         // The turn's own prompts end with it. A subagent may go on, and its prompts with it.
-        self.close(By::Agent, |prompt, session| {
+        self.close(By::Agent, Outcome::Cancelled, |prompt, session| {
             prompt.wait.id.is_some() && prompt.wait.session.as_ref() == session.id()
         });
         self.notice = None;
@@ -856,7 +865,9 @@ impl Engine {
     }
 
     fn wait_for(&mut self, prompt: Prompt) {
-        self.happened_to(&prompt);
+        if let Some(request) = self.drive.is_some().then(|| self.request(&prompt)).flatten() {
+            self.happened(|| Happening::Asked(request));
+        }
         let to = prompt.to;
         self.prompts.push_back(prompt);
         let at = self.prompts.len() - 1;
@@ -867,28 +878,37 @@ impl Engine {
         }
     }
 
-    /// Tells the program that drives the session of what is asked.
-    fn happened_to(&mut self, Prompt { wait, to, panel }: &Prompt) {
+    /// What the program that drives the session is told of a prompt, if it is of one.
+    fn request(&self, Prompt { wait, to, panel }: &Prompt) -> Option<Request> {
         let transcript = &self.transcript;
-        let sign_ins = &self.sign_ins;
-        let Some(drive) = &mut self.drive else { return };
         let what = match panel {
             Panel::Permission { call, options, .. } => Requested::Permission {
                 call: call.and_then(|at| transcript.call(at)).cloned().map(Box::new),
                 options: options.clone(),
             },
             Panel::Question { message, form, .. } => Requested::Form { message: message.clone(), form: form.clone() },
-            Panel::SignIn { why, .. } => Requested::SignIn { why: why.clone(), ways: sign_ins.clone() },
+            Panel::SignIn { why, .. } => Requested::SignIn { why: why.clone(), ways: self.sign_ins.clone() },
             // It is asked only where the person goes on with a session of their own.
-            Panel::Mode { .. } => return,
+            Panel::Mode { .. } => return None,
         };
-        let (id, session) = (wait.id, wait.session.clone());
-        drive.happened.push(Happening::Asked(Request { id, to: *to, session, title: wait.line.clone(), what }));
+        Some(Request { id: wait.id, to: *to, session: wait.session.clone(), title: wait.line.clone(), what })
+    }
+
+    /// What waits for the program that drives the session.
+    pub fn requests_for_host(&self) -> Vec<Request> {
+        self.prompts.iter().filter(|prompt| prompt.to == To::Host).filter_map(|prompt| self.request(prompt)).collect()
     }
 
     /// Answers the one at `at` as nobody's to allow.
     fn say_no(&mut self, at: usize, by: By) {
-        match self.take(at, by) {
+        let outcome = match &self.prompts[at].panel {
+            Panel::Permission { options, .. } if options.iter().any(|it| it.effect == Effect::RejectOnce) => {
+                Outcome::Refused
+            }
+            Panel::Question { .. } | Panel::SignIn { .. } => Outcome::Declined,
+            Panel::Permission { .. } | Panel::Mode { .. } => Outcome::Cancelled,
+        };
+        match self.take(at, by, outcome) {
             Some(Panel::Permission { options, answer, .. }) => {
                 // Where there is no such answer it is dropped, which cancels it.
                 if let Some(no) = options.iter().find(|option| option.effect == Effect::RejectOnce) {
@@ -903,7 +923,7 @@ impl Engine {
 
     /// Lets the tool that the one at `at` is about run this once.
     fn say_yes(&mut self, at: usize) {
-        if let Some(Panel::Permission { options, answer, .. }) = self.take(at, By::Policy)
+        if let Some(Panel::Permission { options, answer, .. }) = self.take(at, By::Policy, Outcome::Allowed)
             && let Some(yes) = options.iter().find(|option| option.effect == Effect::AllowOnce)
         {
             answer.give(yes.id.clone());
@@ -911,14 +931,15 @@ impl Engine {
     }
 
     fn need_sign_in(&mut self, why: &str) {
-        self.signed_in(By::Agent);
+        // The way that was tried came to nothing.
+        self.close(By::Agent, Outcome::Failed, |prompt, _| prompt.is_to_sign_in());
         let wait = Wait { id: None, session: None, kind: Kind::Auth, line: format!("Sign in to {}", self.name) };
         let panel = Panel::SignIn { why: text::line(why), chosen: None, under_way: false };
         self.wait_for(Prompt { to: self.whose(Kind::Auth), wait, panel });
     }
 
     fn signed_in(&mut self, by: By) {
-        self.close(by, |prompt, _| prompt.is_to_sign_in());
+        self.close(by, Outcome::SignedIn, |prompt, _| prompt.is_to_sign_in());
     }
 
     /// Takes a key for the prompt that is shown.
@@ -929,15 +950,15 @@ impl Engine {
             Panel::Permission { options, chosen, .. } => match key {
                 Key::Down | Key::Up => *chosen = moved(*chosen, options.len(), key == Key::Down),
                 Key::Confirm => match chosen.and_then(|at| options.get(at)).cloned() {
-                    Some(option) => self.permit(option.id),
+                    Some(option) => self.permit(&option),
                     None => self.notify(CHOOSE_FIRST),
                 },
                 _ => {}
             },
             Panel::Question { form, .. } => match form.key(key) {
-                Outcome::Editing => {}
-                Outcome::Sent(content) => self.reply(Some(content)),
-                Outcome::Declined => self.reply(None),
+                form::Outcome::Editing => {}
+                form::Outcome::Sent(content) => self.reply(Some(content)),
+                form::Outcome::Declined => self.reply(None),
             },
             Panel::SignIn { chosen, under_way, .. } => match key {
                 // Besides the ways there are, the person may have signed in elsewhere.
@@ -979,23 +1000,21 @@ impl Engine {
         }
         match (&mut self.prompts[at].panel, answer) {
             (Panel::Permission { options, .. }, HostAnswer::Option(chosen)) => {
-                if options.iter().all(|option| option.id != chosen) {
+                let Some(option) = options.iter().find(|option| option.id == chosen) else {
                     return invalid(format!("{chosen}: there is no such option"));
-                }
-                if let Some(Panel::Permission { answer, .. }) = self.take(at, By::Host) {
+                };
+                let outcome = Outcome::of(option.effect);
+                if let Some(Panel::Permission { answer, .. }) = self.take(at, By::Host, outcome) {
                     answer.give(chosen);
                 }
             }
-            (Panel::Permission { .. }, HostAnswer::Nothing) => drop(self.take(at, By::Host)),
+            (Panel::Permission { .. }, HostAnswer::Nothing) => {
+                drop(self.take(at, By::Host, Outcome::Cancelled));
+            }
             (Panel::Question { form, .. }, HostAnswer::Content(answers)) => {
                 let content = form.filled(&answers).map_err(Unanswered::Invalid)?;
-                if let Some(Panel::Question { answer, .. }) = self.take(at, By::Host) {
+                if let Some(Panel::Question { answer, .. }) = self.take(at, By::Host, Outcome::Answered) {
                     answer.give(Some(content));
-                }
-            }
-            (Panel::Question { .. }, HostAnswer::Nothing) => {
-                if let Some(Panel::Question { answer, .. }) = self.take(at, By::Host) {
-                    answer.give(None);
                 }
             }
             (Panel::SignIn { under_way, .. }, HostAnswer::Way(way)) => {
@@ -1007,7 +1026,7 @@ impl Engine {
                 }
                 self.send(Command::SignIn(way));
             }
-            (Panel::SignIn { .. }, HostAnswer::Nothing) => self.say_no(at, By::Host),
+            (Panel::Question { .. } | Panel::SignIn { .. }, HostAnswer::Nothing) => self.say_no(at, By::Host),
             (Panel::Mode { .. }, _) | (_, HostAnswer::Option(_) | HostAnswer::Content(_) | HostAnswer::Way(_)) => {
                 return invalid("that is no answer to a request of this kind".to_owned());
             }
@@ -1019,6 +1038,13 @@ impl Engine {
     fn refuse_for_host(&mut self) {
         while let Some(at) = self.prompts.iter().position(|prompt| prompt.to == To::Host) {
             self.say_no(at, By::Policy);
+        }
+    }
+
+    /// Refuses the request `id`, which has waited long enough for the program that drives the session.
+    pub fn time_out(&mut self, id: Option<u64>) {
+        if let Some(at) = self.prompts.iter().position(|prompt| prompt.wait.id == id && prompt.to == To::Host) {
+            self.say_no(at, By::Timeout);
         }
     }
 
@@ -1041,14 +1067,16 @@ impl Engine {
 
     // An agent that no longer waits for an answer has withdrawn, and says so.
 
-    fn permit(&mut self, option: PermissionId) {
-        if let Some(Panel::Permission { answer, .. }) = self.first().and_then(|at| self.take(at, By::Person)) {
-            answer.give(option);
+    fn permit(&mut self, option: &Permission) {
+        let outcome = Outcome::of(option.effect);
+        if let Some(Panel::Permission { answer, .. }) = self.first().and_then(|at| self.take(at, By::Person, outcome)) {
+            answer.give(option.id.clone());
         }
     }
 
     fn reply(&mut self, content: Option<Content>) {
-        if let Some(Panel::Question { answer, .. }) = self.first().and_then(|at| self.take(at, By::Person)) {
+        let outcome = if content.is_some() { Outcome::Answered } else { Outcome::Declined };
+        if let Some(Panel::Question { answer, .. }) = self.first().and_then(|at| self.take(at, By::Person, outcome)) {
             answer.give(content);
         }
     }

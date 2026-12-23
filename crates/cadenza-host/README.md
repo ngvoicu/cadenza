@@ -8,7 +8,7 @@ The messages are the same with or without a terminal.
 
 **Contents:** [Quick start](#quick-start) · [Starting](#starting) · [Calls](#calls) ·
 [Policy](#policy) · [Notifications](#notifications) · [Agent requests](#agent-requests) ·
-[Errors](#errors) · [What is not guaranteed](#what-is-not-guaranteed)
+[When the host goes away](#when-the-host-goes-away) · [Errors](#errors) · [What is not guaranteed](#what-is-not-guaranteed)
 
 ## Quick start
 
@@ -39,7 +39,7 @@ On the wire (`→` is the host; the result of `start` is shortened):
 → {"jsonrpc":"2.0","id":2,"method":"release"}
 ← {"jsonrpc":"2.0","id":2,"result":{}}
 → {"jsonrpc":"2.0","id":3,"method":"prompt","params":{"text":"Fix the test"}}
-← {"jsonrpc":"2.0","id":3,"result":{"turn":1}}
+← {"jsonrpc":"2.0","id":3,"result":{"turn":1,"state":"began"}}
 ← {"jsonrpc":"2.0","method":"turn","params":{"turn":1,"state":"began","by":"host","text":"Fix the test"}}
 ← {"jsonrpc":"2.0","method":"request","params":{"request":"2","kind":"permission","to":"host","options":[…]}}
 → {"jsonrpc":"2.0","id":4,"method":"answer","params":{"request":"2","option":"allow"}}
@@ -57,6 +57,7 @@ On the wire (`→` is the host; the result of `start` is shortened):
 |---|---|
 | `cadenza-acp --headless` | stdin and stdout. stderr carries only messages for people. |
 | `cadenza-acp --host SOCKET` | A Unix socket that the host listens on and Cadenza connects to. The terminal stays with the user. Put the socket in a folder that only you can access. |
+| `cadenza-acp --headless --host SOCKET` | The same socket, without a terminal. The session can outlive the host: see [when the host goes away](#when-the-host-goes-away). |
 
 The channel is [JSON-RPC 2.0](https://www.jsonrpc.org/specification) in UTF-8, one message per line.
 The host sends only calls with an `id`. Cadenza sends responses and notifications. An unknown field
@@ -66,7 +67,7 @@ One process holds one session. Exit codes:
 
 | Code | Meaning |
 |---|---|
-| 0 | `close`, the user quit, or the host went away |
+| 0 | `close`, the user quit, or the host went away and did not come back |
 | 1 | the session could not begin, or the agent stopped |
 | 2 | `start` was malformed, or for another version of the contract |
 
@@ -76,7 +77,8 @@ One process holds one session. Exit codes:
 |---|---|---|
 | `start` | [below](#start) | Starts the agent and opens the session. |
 | `release` | `accept`: list of requirements | Lets prompts through. `accept` names the [`given`](#the-report) requirements that you have checked yourself. |
-| `prompt` | `text`, [`files`, `embed`](#files-in-a-prompt) | Begins a turn and returns its number. |
+| `prompt` | `text`, [`files`, `embed`](#files-in-a-prompt), [`key`](#sending-a-prompt-only-once) | Begins a turn. Returns its number, `turn`, and `state`. |
+| `find` | `key` | Says what became of [the prompt with this key](#sending-a-prompt-only-once). Never sends anything. |
 | `cancel` | | Stops the turn. |
 | `answer` | `request`, and at most one of `option`, `content`, `way` | [Answers a request](#agent-requests). |
 | `set` | `setting`, `value` | Changes a setting, named by its `id` or by `model`, `effort` or `mode`. Responds once the agent confirms. |
@@ -124,6 +126,29 @@ notifications while you wait.
 
 A Cadenza that has no `embed` yet has no `takes_embeds` in the result of `start` either.
 
+### Sending a prompt only once
+
+The `id` of a call only pairs it with its response. To be able to repeat a prompt safely, give it a `key`: any
+string that you use for no other prompt of the session.
+
+| You call | Cadenza answers |
+|---|---|
+| `prompt` with a new `key` | `{"turn": 3, "state": "began"}`: Cadenza has taken it. It does not say that the agent or the model has done anything yet. |
+| the same `prompt` again | the same turn as it is now, such as `{"turn": 3, "state": "ended", "ending": "finished"}`. Nothing is sent. |
+| another `prompt` with that `key` | the error `conflict` |
+| `find` with the `key` | the same as for a repeated prompt, or `{"state": "unknown"}` |
+
+- **A key is used up once the turn has begun,** however it ends. A prompt that is refused, for example with `busy` or
+  `held`, leaves it free.
+- **The same text under two keys is two prompts.** So it is with no key at all.
+- **The whole call is compared:** `text`, `files` and `embed`, with the paths as you wrote them. What is in the files is
+  not, because the agent may have changed them since. To send a file again after it has changed, use a new key.
+- **Cadenza knows the keys for as long as its process runs,** and writes them nowhere. After a restart `find` says
+  `unknown`, and a `prompt` with an old key is a new prompt. So ask `find` first, and never repeat a prompt that is
+  `unknown` without checking. When you [resume](#resuming) the session, its history comes as `message` notifications by
+  `person`. If your text is there, the agent received it. If it is not, that proves nothing, because ACP has no name for
+  a prompt. [The eight agents that were tried kept even one that was cut off](../../EVALUATION.md#a-host-that-goes-away).
+
 ## Policy
 
 Without a `policy`, the agent behaves as usual. Everything you ask for is required unless you add
@@ -142,7 +167,7 @@ no other way, the requirement is reported as `none`.
   "tools": {"allow": {"host": ["read"]}, "ask": {"host": ["write"]}},
   "inherit": {},
   "turn_off": {"web_search": "required", "subagents": "preferred"},
-  "requests": {"permissions": "host", "forms": "refuse", "sign_in": "terminal"},
+  "requests": {"permissions": "host", "forms": "refuse", "sign_in": "terminal", "timeout": 120},
   "on_disconnect": "end"
 }
 ```
@@ -156,8 +181,8 @@ no other way, the requirement is reported as `none`.
 | `approve` | Tools of the session's MCP servers that Cadenza [says yes to](#approving-chosen-tools), once each time the agent asks. Everything else stays as it is without it. Not together with `tools`. |
 | `inherit` | What to keep of the user's: `settings`, `project`, `servers`. Without `inherit` everything is kept; with `{}` nothing is. Sign-in is always kept. |
 | `turn_off` | What the agent is not to do with its own tools: `web_search`, `web_fetch` (reading a page), `browser`, `screen`, `subagents`. Each is `required` or `preferred`, and has its own line in the report, such as `turn_off.web_search`. The rest of its tools stay, and so does an MCP server that does the same. |
-| `requests` | Who answers permissions, forms and sign-in: `terminal`, `host` or `refuse`. The default is the terminal, or the host when there is none. [What each choice means](#who-answers) |
-| `on_disconnect` | `end` closes the session when the host goes away. `refuse`, only next to a terminal, lets the user carry on; whatever was for the host is refused. |
+| `requests` | Who answers permissions, forms and sign-in: `terminal`, `host` or `refuse`. The default is the terminal, or the host when there is none. [What each choice means](#who-answers). `timeout` is how many seconds a request [waits for the host](#a-request-that-nobody-answers). |
+| `on_disconnect` | What happens [when the host goes away](#when-the-host-goes-away): `end`, `refuse` or `{"wait": seconds}`. |
 
 ### Approving chosen tools
 
@@ -175,10 +200,13 @@ project's rules:
   agent. The host still sees every `request`, with `"to": "approve"`, and its `request_closed` by `policy`.
 - **Only a tool that is certain to be the one is approved.** The agent has to say its name and its server in a field
   meant for programs. The same name on another server, one of the agent's own tools, a tool known only by its title,
-  or a request with two different ways to say yes once, goes where `requests.permissions` says.
-- **It ends with the session,** or when the host goes away. A resumed session has only what its own `start` asks for;
-  `approve` is not part of the `fingerprint`.
-- **It answers questions, and asks none.** What the agent runs without asking still runs, and what the user has
+  or a request with two different ways to say yes once, goes where `requests.permissions` says. So does everything
+  while the session is [held](#drift).
+- **It ends with the session,** and stops while the host is [away](#when-the-host-goes-away). A resumed session has only
+  what its own `start` asks for; `approve` is not part of the `fingerprint`.
+- **Names** have only letters, digits, `-` and `_`. A server's name has no `__` and does not end in `_`, and a tool's
+  does not begin with it: agents write the two in one, with `__` between them.
+- **It does not make the agent ask.** What the agent runs without asking still runs, and what the user has
   forbidden in the agent's settings stays forbidden. If the user's settings say to ask for a tool, `approve` answers
   that question too: agents do not say why they ask.
 - **The agent's own tools are not in it,** because a name such as `Bash` would approve every command. With
@@ -186,6 +214,18 @@ project's rules:
 
 Whether an agent asks at all depends on its mode: see [what runs without a
 question](../../COMPATIBILITY.md#what-runs-without-a-question).
+
+#### Approving with Codex
+
+If the user has a server of the same name in Codex's settings, Codex uses that one in place of yours, and its requests
+look the same. So `approve` is only `given`: if it is required, no prompt goes out until you name it in `release`.
+Accepting it proves nothing by itself. Before you do:
+
+1. **Give the server a name that nobody else would use,** for example with a random part for each session.
+2. **Wait until your server is asked for its tools** (`tools/list`) in this session. When the user's server took its
+   place, Codex never contacted yours.
+
+If your server is not asked, do not accept. The prompts then stay held, and you can `close` the session.
 
 ### The report
 
@@ -230,10 +270,10 @@ the table, and `detail` says what was seen. The option is still passed on when t
   could otherwise be allowed the tool by name.
 - **`tools` with Claude and Qwen** also needs `inherit` without `settings` and without `project`.
   Otherwise whatever the user or the project has allowed would run too.
-- **`approve`** works with Antigravity, Claude, Grok, Qwen and Vibe, and with Codex once you accept it in `release`:
-  if the user has a server of the same name in Codex's settings, Codex calls that one, and only your server can tell.
-  Kimi, OpenCode and the others do not say for certain whose a tool is, so it is `none`. With Vibe it is also `none`
-  if the server or a tool has `-` in its name.
+- **`approve`** works with Antigravity, Claude, Grok, Qwen and Vibe, and with Codex once you have
+  [checked your server](#approving-with-codex). Kimi and OpenCode do not say for certain whose a tool is, and Cadenza
+  does not know how the others do, so it is `none`. With Vibe it is also `none` if the server or a tool has `-` in its
+  name.
 - **The mode, with `tools`.** Claude and Qwen are kept in `default` and Vibe in `ask`, the only modes
   in which they ask before every tool that is not allowed. Another `mode` is refused with `invalid`.
 - **Unlisted tools can still be visible to the model:** the other tools of the host's servers with
@@ -290,7 +330,8 @@ at the requested value.
 | `settings` | `settings`, each with `id`, `name`, `about` (`model`, `effort`, `mode`), `value` and `choices` |
 | `subagent` | `subagent`, `title`, and `doing` (`working`, `waiting` or an `ending`) with `why`, where the agent tells them |
 | `between` | a message between agents: `id`, `from`, `to`, `text`; what follows comes as `more` |
-| `request` · `request_closed` | [a request from the agent](#agent-requests) · who closed it: `host`, `person`, `agent` or `policy` |
+| `request` · `request_closed` | [a request from the agent](#agent-requests) · [`by` and `outcome`](#how-a-request-ends): who closed it, and with what |
+| `reconnected` | how things stand, for a host that has [come back](#when-the-host-goes-away) |
 | `drift` | `requirement`, `wanted`, `found`, and `held` if prompts now wait |
 | `state` | `records`: the states that a terminal receives over OSC 7501 |
 | `ended` | the last message, with `failure` if there was an error |
@@ -311,9 +352,10 @@ meant for programs goes in them. Cadenza never guesses from the title.
 |---|---|
 | `name` | the tool's name, without the server's. Left out if the agent does not give it. |
 | `origin` | `server`: of an MCP server. `other_server`: of one that the agent has from elsewhere, such as the user's settings; only Claude says so. `agent`: the agent's own. `unknown`: the agent does not say. |
-| `server` | the name of that server, with `origin` `server` |
+| `server` | the name of that server |
 | `subagent` | the subagent that calls it, where the agent only marks the call (Grok's requests, OpenCode). Claude and Codex give a subagent a `session` of its own, and it is that. Antigravity, Kimi and Vibe do not say. |
 
+- **`origin` and `server` come together:** a later `tool` with an `origin` and no `server` is of no server.
 - **The reason** for a request, where the agent gives one, is in the `content` of its `tool`.
 - **A tool ran without a question** if its `id` never came in a `request`.
 - **A server's name does not prove which server it is** if the user has another of the same name in the agent's
@@ -347,8 +389,7 @@ answer closes a request.
 | `refuse` | `request`, and at once `request_closed` by `policy` | `closed` |
 | `approve` | the same, for a [tool to approve](#approving-chosen-tools) | `closed` |
 
-The agent can also take a request back, which closes it by `agent`. Two kinds of request are settled
-earlier, because the agent is told at the start what it may ask for:
+Two kinds of request are settled earlier, because the agent is told at the start what it may ask for:
 
 - **Forms with `refuse`** are not asked at all, so the host sees nothing. The agent is told that there are
   no forms, and can leave out what depends on them: Claude, for one, no longer offers its question tool to
@@ -358,6 +399,68 @@ earlier, because the agent is told at the start what it may ask for:
   `sign_in` goes to `terminal`. Otherwise the host gets the other ways, and `ways` can be empty, as with
   Claude. The user then has to sign in once in the ordinary `cadenza-acp`, or with the agent itself. Kimi
   offers its command anyway, with `needs_terminal`; a host that chooses it gets `invalid`.
+
+#### How a request ends
+
+Each request has exactly one `request_closed`, with `by` and `outcome`. If the session ends first, there is only `ended`.
+
+| `by` | Who closed it |
+|---|---|
+| `host`, `person` | whoever answered |
+| `policy` | Cadenza, as the policy says or because the host is gone |
+| `timeout` | Cadenza, because the host did not answer in time |
+| `agent` | the agent took it back, the turn ended, or the sign-in came to its end |
+
+| `outcome` | Meaning |
+|---|---|
+| `allowed`, `refused` | the tool may run, or may not |
+| `answered`, `declined` | the form is filled in, or is not. `declined` also means that nobody signed in, and `answered` that the user chose an option whose effect the agent does not say. |
+| `signed_in`, `failed` | the sign-in worked, or did not. After `failed` comes a new `request`. |
+| `cancelled` | the agent got no answer: the request was taken back, or the agent offers no `reject_once` |
+
+#### A request that nobody answers
+
+Without `timeout` a request waits for as long as the session runs. With it, Cadenza closes a request `to` the host
+after that many seconds, `by` `timeout`:
+
+- **a permission** gets `reject_once`, or is cancelled if the agent does not offer that;
+- **a form** is declined;
+- **a sign-in** counts as not done. Before the session has begun, `start` then fails with `failed`. The time includes the
+  sign-in itself, so leave enough of it for a browser.
+
+The first to come decides. An answer that arrives after that gets `closed`, and changes nothing. A request `to` the
+terminal has no limit.
+
+### When the host goes away
+
+The host is gone when the channel closes. `on_disconnect` says what then happens:
+
+| Value | Effect |
+|---|---|
+| `end` | The session ends. This is the default. |
+| `refuse` | Only next to a terminal: the user carries on, and whatever was for the host is refused. |
+| `{"wait": 60}` | Only with a socket, given as an absolute path: the host has that many seconds to come back. Then the session ends. |
+
+While Cadenza waits:
+
+- the turn that is running goes on, and requests stay open for the host, up to their `timeout`;
+- nothing is [approved](#approving-chosen-tools), and no new prompt goes out, not even the user's.
+
+Listen on the same socket again, from the same program or a new one. Cadenza connects, and first sends `reconnected`,
+with everything that `start` returned, and besides:
+
+- `turn`: the number of the turn that is running, if one is;
+- `requests`: those that wait for you, each as in its `request` notification.
+
+Then call `find` for a prompt whose response you missed. Here `unknown` is certain: Cadenza never took it, so you can
+send it. Call `release` once you have looked at the report: prompts and approvals wait for it.
+
+- **You are back once you have called something.** A connection alone does not stop the time: something may listen on
+  the socket with nobody behind it.
+- **What was told while you were away is not told again.** The text of an answer that you missed is in the agent's
+  history, which you get when you resume the session.
+- **If nothing connects in the time you gave, the session is over.** It also ends at once if the agent stops, or if it
+  had not begun when the host went away.
 
 ## Errors
 
@@ -376,6 +479,7 @@ earlier, because the agent is told at the start what it may ask for:
 | `sign_in`, `gone`, `no_session` | sign-in is missing, the agent has stopped, there is no session |
 | `no_images`, `no_embeds` | the agent takes no images, or only links to files |
 | `command` | the policy does not allow the command |
+| `conflict` | another prompt was sent with this `key` |
 | `closed`, `not_yours` | the request is already closed, or it is the user's to answer |
 
 ## What is not guaranteed
@@ -391,7 +495,8 @@ earlier, because the agent is told at the start what it may ask for:
 - **Configuration managed by an organisation**, which takes precedence in OpenCode.
 - **Cleanup after a forced stop.** Some agents read the host's prompt from a temporary file that only the
   user can read. It is removed on exit, but not after `kill -9`.
-- **The effect of a tool that is already running** when the turn is stopped. Cadenza never resends
-  anything.
+- **The effect of a tool that is already running** when the turn is stopped.
+- **That a prompt ran exactly once.** Cadenza sends it to the agent once for each [key](#sending-a-prompt-only-once), as
+  long as its own process runs, and never by itself again. What the agent and the model did with it, it cannot know.
 
 A host that stops reading is treated as gone once 64 MiB are waiting for it. Windows is not supported.

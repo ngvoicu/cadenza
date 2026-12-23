@@ -5,17 +5,18 @@
 mod call;
 mod tell;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
-use cadenza_core::agent::Attachment;
-use cadenza_core::engine::{By, Engine, Happening, HostAnswer, Refusal, Unanswered};
-use cadenza_core::policy::{Applied, Part};
+use cadenza_core::agent::{Attachment, Ending};
+use cadenza_core::engine::{By, Drive, Engine, Happening, HostAnswer, Refusal, Request, Unanswered};
+use cadenza_core::policy::{Applied, Part, To};
 use cadenza_core::settings::{self, SettingId, Value};
 use serde_json::{Value as Json, json};
 
 pub use call::{Agent, Session, Start};
-use call::{Answer, Method, Prompt, Release, Set};
+use call::{Answer, Find, Method, Prompt, Release, Set};
 
 /// The version of what is said here. It changes when something that was said means another thing.
 pub const PROTOCOL: u32 = 1;
@@ -37,12 +38,29 @@ pub struct Host {
     start: Option<Json>,
     /// The calls that wait for the agent to set something, by the number that has.
     sets: HashMap<u64, Json>,
+    /// The prompts that were sent with a key, by that.
+    sent: HashMap<String, Sent>,
+    /// When each request that waits for the host has waited long enough.
+    due: BTreeMap<Option<u64>, Instant>,
     /// How things stood when it was last told.
     state: Json,
     has_begun: bool,
     /// Why the session did not begin.
     failure: Option<String>,
     is_over: bool,
+}
+
+/// A prompt that was sent, and how its turn ended if it has.
+struct Sent {
+    prompt: Prompt,
+    turn: u64,
+    ending: Option<Ending>,
+}
+
+impl Sent {
+    fn state(&self) -> Json {
+        tell::turn(self.turn, self.ending.clone())
+    }
 }
 
 /// Why a call came to nothing: a word for the program, and the same in words.
@@ -122,6 +140,8 @@ impl Host {
             open: Box::new(open),
             start: Some(start),
             sets: HashMap::new(),
+            sent: HashMap::new(),
+            due: BTreeMap::new(),
             state: Json::Null,
             has_begun: false,
             failure: None,
@@ -158,18 +178,10 @@ impl Host {
                 let accepted = accept.iter().map(part).collect::<Result<Vec<_>, _>>()?;
                 engine.release(&accepted).map_err(|unmet| Failure { unmet, ..not_met("not all of it is accepted") })?;
             }
-            Method::Prompt(Prompt { text, files, embed }) => {
-                if text.trim().is_empty() {
-                    return Err(Failure::invalid("text: there is nothing in it"));
-                }
-                let open = |paths: Vec<PathBuf>, field, is_whole| {
-                    let opened = paths.into_iter().map(|path| (self.open)(path, is_whole)).collect::<Result<_, _>>();
-                    opened.map_err(|why| Failure::invalid(format!("{field}: {why}")))
-                };
-                let mut attached: Vec<_> = open(files, "files", false)?;
-                attached.extend(open(embed, "embed", true)?);
-                let turn = engine.say(By::Host, &text, attached).map_err(refused)?;
-                return Ok(Some(json!({"turn": turn})));
+            Method::Prompt(prompt) => return self.prompt(engine, prompt).map(Some),
+            Method::Find(Find { key }) => {
+                let state = self.sent.get(&key).map_or_else(|| json!({"state": "unknown"}), Sent::state);
+                return Ok(Some(state));
             }
             Method::Cancel => engine.cancel(By::Host),
             Method::Answer(Answer { request, option, content, way }) => {
@@ -197,9 +209,69 @@ impl Host {
         Ok(Some(json!({})))
     }
 
-    /// Tells the host all that happened since it was last told, and how things stand.
+    /// Begins a turn. What was sent before with the same key is not sent again: it is said how far it is.
+    fn prompt(&mut self, engine: &mut Engine, prompt: Prompt) -> Result<Json, Failure> {
+        if let Some(sent) = prompt.key.as_ref().and_then(|key| self.sent.get(key)) {
+            return match sent.prompt == prompt {
+                true => Ok(sent.state()),
+                false => Err(Failure::new("conflict", "key: another prompt was sent with it")),
+            };
+        }
+        if prompt.text.trim().is_empty() {
+            return Err(Failure::invalid("text: there is nothing in it"));
+        }
+        let open = |paths: &[PathBuf], field, is_whole| {
+            let opened = paths.iter().map(|path| (self.open)(path.clone(), is_whole)).collect::<Result<_, _>>();
+            opened.map_err(|why| Failure::invalid(format!("{field}: {why}")))
+        };
+        let mut attached: Vec<_> = open(&prompt.files, "files", false)?;
+        attached.extend(open(&prompt.embed, "embed", true)?);
+        let turn = engine.say(By::Host, &prompt.text, attached).map_err(refused)?;
+        if let Some(key) = prompt.key.clone() {
+            self.sent.insert(key, Sent { prompt, turn, ending: None });
+        }
+        Ok(tell::turn(turn, None))
+    }
+
+    /// How long it is until a request has waited for the host long enough, if one does.
+    pub fn patience(&self) -> Option<Duration> {
+        self.due.values().min().map(|due| due.saturating_duration_since(Instant::now()))
+    }
+
+    /// The host is gone: nobody is told anything, until one is [back](Self::back).
+    pub fn left(&mut self) {
+        self.out = Box::new(|_| {});
+        self.sets.clear();
+    }
+
+    /// A host is there again, that knows only what it is told by `out` from now on.
+    pub fn back(&mut self, engine: &Engine, out: impl FnMut(String) + 'static) {
+        self.out = Box::new(out);
+        self.notify("reconnected", tell::reconnected(engine));
+        self.state = Json::Null;
+    }
+
+    /// Tells the host all that happened since it was last told, and how things stand. What has waited for
+    /// it long enough is refused first.
     pub fn tell(&mut self, engine: &mut Engine) {
+        let now = Instant::now();
+        for (id, _) in self.due.iter().filter(|(_, due)| **due <= now) {
+            engine.time_out(*id);
+        }
         for happening in engine.take_happened() {
+            match &happening {
+                Happening::Asked(Request { id, to: To::Host, .. }) => {
+                    let patience = engine.drive().and_then(Drive::patience);
+                    self.due.extend(patience.map(|patience| (*id, now + patience)));
+                }
+                Happening::Closed { id, .. } => drop(self.due.remove(id)),
+                Happening::TurnEnded { turn, ending } => {
+                    if let Some(sent) = self.sent.values_mut().find(|sent| sent.turn == *turn) {
+                        sent.ending = Some(ending.clone());
+                    }
+                }
+                _ => {}
+            }
             match happening {
                 Happening::Begun => {
                     self.has_begun = true;
@@ -282,5 +354,99 @@ fn unanswered(why: Unanswered) -> Failure {
         Unanswered::Closed => Failure::new("closed", "there is no such request, or not any more"),
         Unanswered::NotYours => Failure::new("not_yours", "it is for the person at the terminal to answer"),
         Unanswered::Invalid(why) => Failure::invalid(why),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use cadenza_core::agent::{self, AgentHandle, Ask, Asked, Build, Can, Command, Effect, Event, Permission};
+    use cadenza_core::engine::Wants;
+    use cadenza_core::profile::Native;
+    use cadenza_core::settings::{About, Choice, Setting};
+    use cadenza_core::tool::ToolChange;
+
+    use super::*;
+
+    /// An agent that does nothing by itself.
+    struct Still;
+
+    impl AgentHandle for Still {
+        fn send(&self, _: Command) {}
+    }
+
+    /// Where a host is told what it is, and what it was told since this was last asked.
+    fn told() -> (impl FnMut(String) + 'static, impl Fn() -> Vec<Json>) {
+        let lines = Rc::new(RefCell::new(Vec::new()));
+        let writes = Rc::clone(&lines);
+        let read = |line: String| serde_json::from_str(&line).unwrap();
+        (move |line| writes.borrow_mut().push(line), move || lines.take().into_iter().map(read).collect())
+    }
+
+    #[test]
+    fn who_comes_back_is_told_how_things_stand_and_nothing_that_was_for_the_one_before() {
+        let requests = json!({"requests": {"permissions": "host", "timeout": 60}, "on_disconnect": {"wait": 60}});
+        let wants = Wants {
+            agent: "fake".to_owned(),
+            policy: serde_json::from_value(requests).unwrap(),
+            native: Native::default(),
+            by_protocol: None,
+            checked: Vec::new(),
+            servers: Vec::new(),
+            otherwise: To::Host,
+            made_with: None,
+        };
+        let mut engine = Engine::new("fake".to_owned(), Vec::new(), None, Still).driven(Drive::new(wants));
+        let (out, first) = told();
+        let start = json!({"jsonrpc": "2.0", "id": 1, "method": "start", "params":
+            {"protocol": 1, "agent": {"name": "fake"}, "cwd": "/"}});
+        let Ok((starting, _)) = super::start(&start.to_string()) else { panic!("it is a start") };
+        let mut host = Host::new(starting, |_, _| Err("there is none".to_owned()), out);
+        let model = |is_new: bool| {
+            let choice = |name: &str, is_current| Choice {
+                value: Value::Named(name.to_owned()),
+                name: name.to_owned(),
+                detail: String::new(),
+                is_current,
+            };
+            let choices = vec![choice("old", !is_new), choice("new", is_new)];
+            vec![Setting { id: "llm".into(), name: "Model".to_owned(), about: About::Model, choices }]
+        };
+        engine.hear(Event::Connected { sign_ins: Vec::new(), can: Can::default(), build: Build::default() });
+        engine.hear(Event::Opened("s".into(), model(false)));
+        let call = |id: u32, method: &str, params: Json| {
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string()
+        };
+        host.hear(&mut engine, &call(2, "release", json!({})));
+        host.hear(&mut engine, &call(3, "set", json!({"setting": "model", "value": "new"})));
+        host.hear(&mut engine, &call(4, "prompt", json!({"text": "Go", "key": "a"})));
+        let options = vec![Permission { id: "yes".into(), name: "Allow".to_owned(), effect: Effect::AllowOnce }];
+        let answer = agent::Answer::new(|_| {});
+        let (session, change) = ("s".into(), Box::new(ToolChange::default()));
+        let what = Asked::Permission { session, call: "t".into(), change, options, answer };
+        engine.hear(Event::Ask(Ask { id: 7, what }));
+        host.tell(&mut engine);
+        assert!(host.patience().is_some_and(|patience| patience > Duration::from_secs(50)));
+        assert!(first().iter().any(|told| told["method"] == "request"));
+
+        host.left();
+        engine.host_left();
+        host.tell(&mut engine);
+        let (out, second) = told();
+        host.back(&engine, out);
+        // What the one before had asked to be set, under a number that means nothing now.
+        engine.hear(Event::Configured(1, "s".into(), Ok(model(true))));
+        host.tell(&mut engine);
+        let told = second();
+        assert_eq!(told.iter().map(|it| &it["method"]).collect::<Vec<_>>(), ["reconnected", "settings", "state"]);
+        let back = &told[0]["params"];
+        assert_eq!((&back["session"], &back["requests"][0]["request"]), (&json!("s"), &json!("7")));
+        assert_eq!(back["turn"].as_u64(), engine.turn());
+
+        host.hear(&mut engine, &call(1, "answer", json!({"request": "7", "option": "yes"})));
+        assert_eq!(host.patience(), None, "nothing is waited for any more");
+        assert!(first().is_empty(), "the one before hears nothing");
     }
 }

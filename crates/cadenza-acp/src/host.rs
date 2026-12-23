@@ -5,13 +5,13 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
 
 use cadenza_core::agent::{self, Can};
 use cadenza_core::config::{self, AgentProfile};
-use cadenza_core::engine::{ByProtocol, Drive, MadeWith, Wants};
-use cadenza_core::policy::{Part, Policy, To};
+use cadenza_core::engine::{ByProtocol, Drive, Engine, HostLeft, MadeWith, Wants};
+use cadenza_core::policy::{OnDisconnect, Part, Policy, To};
 use cadenza_core::profile::{self, Native};
 use cadenza_host::{Host, Start, Starting};
 
@@ -28,12 +28,20 @@ const MOST_WAITING: usize = 64 << 20;
 pub enum Heard {
     Line(String),
     Gone,
+    /// There is a way to one again.
+    Back(Channel),
 }
+
+/// Takes in what is heard, and gives false once nobody listens.
+type Tell = Arc<dyn Fn(Heard) -> bool + Send + Sync>;
 
 /// The way to the host, and what it writes and reads.
 pub struct Channel {
     input: Box<dyn BufRead + Send>,
     output: Box<dyn Write + Send>,
+    close: Box<dyn Fn() + Send + Sync>,
+    /// Where the host can be found again, if it can.
+    socket: Option<PathBuf>,
     /// Whether there is a terminal besides.
     has_terminal: bool,
 }
@@ -51,20 +59,29 @@ impl Channel {
     pub fn from_args(args: &[OsString], is_in_terminal: bool) -> Result<Option<Self>, String> {
         let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
         match args[..] {
-            [way] if way == "--headless" => Ok(Some(Self::new(io::stdin(), io::stdout(), false))),
+            [way] if way == "--headless" => Ok(Some(Self {
+                input: Box::new(BufReader::new(io::stdin())),
+                output: Box::new(io::stdout()),
+                close: Box::new(|| {}),
+                socket: None,
+                has_terminal: false,
+            })),
             [way, _] if way == "--host" && !is_in_terminal => Err(NO_TERMINAL.to_owned()),
-            [way, socket] if way == "--host" => {
-                let (input, output) = platform::connect(Path::new(socket)).map_err(|error| {
-                    format!("cadenza-acp: there is no program to reach at {}: {error}", Path::new(socket).display())
-                })?;
-                Ok(Some(Self::new(input, output, true)))
+            [way, socket] if way == "--host" => Self::by_socket(Path::new(socket), true).map(Some),
+            [first, way, socket] if first == "--headless" && way == "--host" => {
+                Self::by_socket(Path::new(socket), false).map(Some)
             }
             _ => Ok(None),
         }
     }
 
-    fn new(input: impl io::Read + Send + 'static, output: impl Write + Send + 'static, has_terminal: bool) -> Self {
-        Self { input: Box::new(BufReader::new(input)), output: Box::new(output), has_terminal }
+    fn by_socket(path: &Path, has_terminal: bool) -> Result<Self, String> {
+        let (input, output, close) = platform::connect(path)
+            .map_err(|error| format!("cadenza-acp: there is no program to reach at {}: {error}", path.display()))?;
+        let (input, output) = (Box::new(BufReader::new(input)), Box::new(output));
+        // Where another path leads is another place once the session is in its own folder.
+        let socket = path.is_absolute().then(|| path.to_owned());
+        Ok(Self { input, output, close, socket, has_terminal })
     }
 
     pub fn has_terminal(&self) -> bool {
@@ -87,7 +104,7 @@ impl Channel {
                 return Err(format!("cadenza-acp: what the program that started this said is no start: {answer}"));
             }
         };
-        match prepare(start, self.has_terminal) {
+        match prepare(start, &self) {
             Ok(setup) => Ok(Hosted { setup, starting, channel: self }),
             Err(why) => {
                 refused(&mut self.output, &starting.refused(&why)).ok();
@@ -97,27 +114,36 @@ impl Channel {
     }
 
     /// Reads and writes from now on, and tells what is heard. Gives where to write.
-    fn follow(self, tell: impl Fn(Heard) -> bool + Send + Sync + 'static) -> Queue {
-        let Self { mut input, output, .. } = self;
-        let tell: Arc<dyn Fn(Heard) -> bool + Send + Sync> = Arc::new(tell);
+    fn follow(self, tell: Tell) -> Queue {
+        let Self { mut input, output, close, .. } = self;
         let hears = Arc::clone(&tell);
+        // It is gone once, whether that is seen by reading or by writing.
+        let is_gone = AtomicBool::new(false);
+        let gone: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            if !is_gone.swap(true, Ordering::Relaxed) {
+                close();
+                tell(Heard::Gone);
+            }
+        });
+        let ends = Arc::clone(&gone);
         std::thread::spawn(move || {
             loop {
                 let mut line = String::new();
-                let is_read = input.read_line(&mut line).is_ok_and(|read| read > 0);
-                if !hears(if is_read { Heard::Line(line) } else { Heard::Gone }) || !is_read {
+                if !input.read_line(&mut line).is_ok_and(|read| read > 0) {
+                    return ends();
+                }
+                if !hears(Heard::Line(line)) {
                     return;
                 }
             }
         });
-        Queue::new(output, MOST_WAITING, move || {
-            tell(Heard::Gone);
-        })
+        Queue::new(output, MOST_WAITING, gone)
     }
 }
 
 /// Finds all there is to be for the session, and goes to its folder.
-fn prepare(start: Start, has_terminal: bool) -> Result<Setup, String> {
+fn prepare(start: Start, channel: &Channel) -> Result<Setup, String> {
+    let has_terminal = channel.has_terminal;
     let Start { agent, cwd, session, servers, mut policy, .. } = start;
     if !cwd.is_absolute() {
         return Err("cwd: it has to be the whole path of the folder".to_owned());
@@ -154,6 +180,9 @@ fn prepare(start: Start, has_terminal: bool) -> Result<Setup, String> {
             return Err(format!("servers: unknown field `{unknown}` in \"{name}\""));
         }
         all.push(entry.server(name, program)?);
+    }
+    if matches!(policy.on_disconnect, OnDisconnect::Wait(_)) && channel.socket.is_none() {
+        return Err("on_disconnect: to wait for a host takes a socket, given to --host by its whole path".to_owned());
     }
     policy.check(&all.iter().map(|server| &*server.name).collect::<Vec<_>>(), has_terminal)?;
 
@@ -209,15 +238,16 @@ fn tell(
 
 impl Hosted {
     /// Hears and tells the host from now on, by `tell`, which gives false once nobody listens.
-    pub fn begin(self, tell: impl Fn(Heard) -> bool + Send + Sync + 'static) -> (Setup, Host) {
-        let queue = self.channel.follow(tell);
+    pub fn begin(self, tell: impl Fn(Heard) -> bool + Send + Sync + 'static) -> (Setup, Link) {
+        let (tell, socket): (Tell, _) = (Arc::new(tell), self.channel.socket.clone());
+        let queue = self.channel.follow(Arc::clone(&tell));
         let folder = std::env::current_dir().unwrap_or_default();
         let open = move |path: PathBuf, is_whole| {
             let file = File::new(folder.join(path), &folder);
             if is_whole { attached::whole(&file.path, &file.shown) } else { Attached::file(file).read(Can::default()) }
         };
         let host = Host::new(self.starting, open, move |line| queue.send(line));
-        (self.setup, host)
+        (self.setup, Link { host, socket, tell, is_gone: false, until: None })
     }
 
     /// Runs the session without a terminal until it is over. Gives why it failed, if it did.
@@ -231,27 +261,115 @@ impl Hosted {
         let ends = sender.clone();
         platform::watch_for_end(move |_| ends.send(Event::End).is_ok())?;
         let hears = sender.clone();
-        let (setup, mut host) = self.begin(move |heard| hears.send(Event::Host(heard)).is_ok());
+        let (setup, mut link) = self.begin(move |heard| hears.send(Event::Host(heard)).is_ok());
         let cwd = std::env::current_dir()?;
         let (mut engine, process) = setup.begin(cwd, move |event| drop(sender.send(Event::Agent(Box::new(event)))));
 
-        while let Ok(event) = events.recv() {
-            match event {
-                Event::Agent(event) => drop(engine.hear(*event)),
-                Event::Host(Heard::Line(line)) => host.hear(&mut engine, &line),
-                Event::Host(Heard::Gone) | Event::End => break,
-            }
-            host.tell(&mut engine);
-            if host.is_over() || engine.session().is_lost() {
+        loop {
+            let event = match link.patience() {
+                Some(patience) => events.recv_timeout(patience),
+                None => events.recv().map_err(RecvTimeoutError::from),
+            };
+            let goes_on = match event {
+                Ok(Event::Agent(event)) => {
+                    engine.hear(*event);
+                    true
+                }
+                Ok(Event::Host(heard)) => link.hear(&mut engine, heard),
+                Err(RecvTimeoutError::Timeout) => true,
+                Ok(Event::End) | Err(RecvTimeoutError::Disconnected) => false,
+            };
+            if !goes_on || !link.tell(&mut engine) || engine.session().is_lost() {
                 break;
             }
         }
-        let failure = host.failure().or(engine.failure()).map(str::to_owned);
+        let failure = link.failure().or(engine.failure()).map(str::to_owned);
         // With the engine goes the way to the agent, which ends its process.
         drop(engine);
         process.wait();
-        host.end(failure.as_deref());
+        link.end(failure.as_deref());
         Ok(failure)
+    }
+}
+
+/// The host of a session that runs. It may go away, and another come in its place.
+pub struct Link {
+    host: Host,
+    socket: Option<PathBuf>,
+    tell: Tell,
+    /// The last one is gone, and there is no way to another yet.
+    is_gone: bool,
+    /// When the session ends, unless a host says something before.
+    until: Option<Instant>,
+}
+
+impl Link {
+    /// Does what is heard. False when the session is to end.
+    pub fn hear(&mut self, engine: &mut Engine, heard: Heard) -> bool {
+        match heard {
+            // One that is gone has no more say, not even by what it had sent before.
+            Heard::Line(_) if self.is_gone => {}
+            Heard::Line(line) => {
+                self.until = None;
+                self.host.hear(engine, &line);
+            }
+            Heard::Gone => {
+                self.is_gone = true;
+                self.host.left();
+                match engine.host_left() {
+                    HostLeft::Ends => return false,
+                    HostLeft::GoesOn => {}
+                    HostLeft::Waits(patience) => self.look_for_it(patience),
+                }
+            }
+            Heard::Back(channel) => {
+                self.is_gone = false;
+                let queue = channel.follow(Arc::clone(&self.tell));
+                self.host.back(engine, move |line| queue.send(line));
+            }
+        }
+        true
+    }
+
+    /// Tells the host what happened, and closes what has waited for it long enough. False when the session
+    /// is to end.
+    pub fn tell(&mut self, engine: &mut Engine) -> bool {
+        self.host.tell(engine);
+        !self.host.is_over() && self.until.is_none_or(|until| Instant::now() < until)
+    }
+
+    /// How long it is until something is to be [told](Self::tell) though nothing happens.
+    pub fn patience(&self) -> Option<Duration> {
+        let left = self.until.map(|until| until.saturating_duration_since(Instant::now()));
+        self.host.patience().into_iter().chain(left).min()
+    }
+
+    /// Why the session did not begin, if it did not.
+    pub fn failure(&self) -> Option<&str> {
+        self.host.failure()
+    }
+
+    /// Tells the host that the session is over and the agent gone, and why when it failed.
+    pub fn end(self, failure: Option<&str>) {
+        self.host.end(failure);
+    }
+
+    /// Tries to connect again to where the host was, for as long as `patience`. That there is a way to it
+    /// does not say that anyone is there: until something is said the time goes on.
+    fn look_for_it(&mut self, patience: Duration) {
+        const BETWEEN: Duration = Duration::from_millis(200);
+        let until = *self.until.get_or_insert_with(|| Instant::now() + patience);
+        let (Some(socket), tell) = (self.socket.clone(), Arc::clone(&self.tell)) else { return };
+        std::thread::spawn(move || {
+            while Instant::now() < until {
+                std::thread::sleep(BETWEEN);
+                // Whether there is a terminal was asked before the session began.
+                if let Ok(channel) = Channel::by_socket(&socket, false) {
+                    tell(Heard::Back(channel));
+                    return;
+                }
+            }
+        });
     }
 }
 
@@ -268,11 +386,10 @@ struct Queue {
 
 impl Queue {
     /// Writes to `output`. Calls `gone` once nobody reads there, or more than `most` bytes wait.
-    fn new(mut output: impl Write + Send + 'static, most: usize, gone: impl Fn() + Send + Sync + 'static) -> Self {
+    fn new(mut output: impl Write + Send + 'static, most: usize, gone: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (lines, to_write) = mpsc::channel::<String>();
         let (done, is_done) = mpsc::channel();
         let (waiting, is_gone) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
-        let gone: Arc<dyn Fn() + Send + Sync> = Arc::new(gone);
         let (left, lost, tell) = (Arc::clone(&waiting), Arc::clone(&is_gone), Arc::clone(&gone));
         std::thread::spawn(move || {
             for line in to_write {
@@ -317,6 +434,8 @@ impl Drop for Queue {
 mod tests {
     use std::sync::Mutex;
 
+    use cadenza_core::engine::{By, Reason};
+
     use super::*;
 
     /// Takes in what it is given once it is let.
@@ -337,7 +456,7 @@ mod tests {
     #[test]
     fn all_is_written_before_the_end() {
         let (written, (go_on, may_go_on)) = (Arc::new(Mutex::new(Vec::new())), mpsc::channel());
-        let queue = Queue::new(Slow(Arc::clone(&written), may_go_on), 10, || panic!("it is read"));
+        let queue = Queue::new(Slow(Arc::clone(&written), may_go_on), 10, Arc::new(|| panic!("it is read")));
         for line in ["a", "b"] {
             queue.send(line.to_owned());
             go_on.send(()).unwrap();
@@ -350,7 +469,7 @@ mod tests {
     fn one_that_does_not_read_is_gone_once_and_not_waited_for() {
         let (gone, is_gone) = mpsc::channel();
         let (_go_on, may_go_on) = mpsc::channel();
-        let queue = Queue::new(Slow(Arc::default(), may_go_on), 10, move || gone.send(()).unwrap());
+        let queue = Queue::new(Slow(Arc::default(), may_go_on), 10, Arc::new(move || gone.send(()).unwrap()));
         for _ in 0..9 {
             queue.send("four".to_owned());
         }
@@ -360,6 +479,77 @@ mod tests {
         assert_eq!(is_gone.try_iter().count(), 1);
     }
 
+    /// A session that has begun and was let go on, with a host that it waits a minute for.
+    fn driven() -> (Engine, Link) {
+        struct Still;
+        impl agent::AgentHandle for Still {
+            fn send(&self, _: agent::Command) {}
+        }
+        let start = r#"{"jsonrpc": "2.0", "id": 1, "method": "start", "params": {"protocol": 1, "cwd": "/",
+            "agent": {"name": "fake"}, "policy": {"on_disconnect": {"wait": 60}}}}"#;
+        let Ok((starting, Start { policy, .. })) = cadenza_host::start(start) else { panic!("it is a start") };
+        let wants = Wants {
+            agent: "fake".to_owned(),
+            policy,
+            native: Native::default(),
+            by_protocol: None,
+            checked: Vec::new(),
+            servers: Vec::new(),
+            otherwise: To::Host,
+            made_with: None,
+        };
+        let mut engine = Engine::new("fake".to_owned(), Vec::new(), None, Still).driven(Drive::new(wants));
+        let connected =
+            agent::Event::Connected { sign_ins: vec![], can: Can::default(), build: agent::Build::default() };
+        engine.hear(connected);
+        engine.hear(agent::Event::Opened("s".into(), Vec::new()));
+        let host = Host::new(starting, |_, _| Err("there is none".to_owned()), |_| {});
+        let mut link = Link { host, socket: None, tell: Arc::new(|_| true), is_gone: false, until: None };
+        assert!(link.tell(&mut engine) && link.hear(&mut engine, Heard::Line(RELEASE.to_owned())));
+        (engine, link)
+    }
+
+    const RELEASE: &str = r#"{"jsonrpc": "2.0", "id": 2, "method": "release"}"#;
+
+    fn by_socket() -> Channel {
+        let (input, output) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (input, output) = (Box::new(BufReader::new(input)), Box::new(output));
+        Channel { input, output, close: Box::new(|| {}), socket: None, has_terminal: false }
+    }
+
+    #[test]
+    fn what_a_host_had_still_said_is_not_done_once_it_is_gone() {
+        let (mut engine, mut link) = driven();
+        assert!(link.hear(&mut engine, Heard::Gone));
+        assert!(link.hear(&mut engine, Heard::Line(RELEASE.to_owned())));
+        let say = |engine: &mut Engine| engine.say(By::Host, "Go", Vec::new()).map_err(|why| why.reason);
+        assert_eq!(say(&mut engine), Err(Reason::Held));
+        assert!(link.hear(&mut engine, Heard::Back(by_socket())));
+        assert_eq!(say(&mut engine), Err(Reason::Held), "it is there, and has not let it go on");
+        assert!(link.hear(&mut engine, Heard::Line(RELEASE.to_owned())));
+        assert!(say(&mut engine).is_ok());
+    }
+
+    #[test]
+    fn only_a_host_that_says_something_is_back() {
+        let (mut engine, mut link) = driven();
+        assert_eq!(link.patience(), None);
+        link.hear(&mut engine, Heard::Gone);
+        let until = link.until.unwrap();
+        for _ in 0..2 {
+            link.hear(&mut engine, Heard::Back(by_socket()));
+            link.hear(&mut engine, Heard::Gone);
+            assert_eq!(link.until, Some(until), "to come and go is no more time");
+        }
+        assert!(link.patience().is_some_and(|patience| patience <= Duration::from_secs(60)));
+        link.hear(&mut engine, Heard::Back(by_socket()));
+        assert!(link.tell(&mut engine));
+        link.until = Some(Instant::now());
+        assert!(!link.tell(&mut engine), "the time is up, and nobody said anything");
+        link.hear(&mut engine, Heard::Line(RELEASE.to_owned()));
+        assert_eq!((link.tell(&mut engine), link.patience()), (true, None));
+    }
+
     #[test]
     fn it_is_started_only_as_it_is_asked_for() {
         let channel = |args: &[&str]| {
@@ -367,9 +557,11 @@ mod tests {
                 .map(|channel| channel.map(|it| it.has_terminal))
         };
         assert_eq!(channel(&["--headless"]), Ok(Some(false)));
-        for other in [&[][..], &["claude"], &["--headless", "claude"], &["--host"]] {
+        for other in [&[][..], &["claude"], &["--headless", "claude"], &["--host"], &["--headless", "--host"]] {
             assert_eq!(channel(other), Ok(None), "{other:?}");
         }
-        assert!(channel(&["--host", "/no/such"]).is_err_and(|why| why.contains("no program to reach at /no/such")));
+        for by_socket in [&["--host", "/no/such"][..], &["--headless", "--host", "/no/such"]] {
+            assert!(channel(by_socket).is_err_and(|why| why.contains("no program to reach at /no/such")));
+        }
     }
 }

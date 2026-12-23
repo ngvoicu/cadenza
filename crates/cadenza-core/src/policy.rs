@@ -1,6 +1,7 @@
 //! What another program that drives the session wants of it, and what came of each part of that.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 
@@ -127,6 +128,8 @@ pub struct Routes {
     pub permissions: Option<To>,
     pub forms: Option<To>,
     pub sign_in: Option<To>,
+    /// How many seconds one waits for the program that drives the session, before it is refused.
+    pub timeout: Option<NonZeroU32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,6 +154,8 @@ pub enum OnDisconnect {
     End,
     /// The person goes on, and what it would have been asked is refused.
     Refuse,
+    /// The session waits this many seconds for it to come back, and then ends.
+    Wait(NonZeroU32),
 }
 
 /// A part of what is wanted, that is met or not by itself.
@@ -266,7 +271,7 @@ impl Policy {
     /// What is wrong with it by itself, for a session that has `servers`. Some agents know a tool by
     /// the name of its server and its own in one, and take a name for a pattern.
     pub fn check(&self, servers: &[&str], has_terminal: bool) -> Result<(), String> {
-        let Routes { permissions, forms, sign_in } = self.requests;
+        let Routes { permissions, forms, sign_in, .. } = self.requests;
         if !has_terminal && [permissions, forms, sign_in].contains(&Some(To::Terminal)) {
             return Err("requests: there is no terminal here to ask in".to_owned());
         }
@@ -333,8 +338,10 @@ impl Approve {
             if let Some(other) = servers.iter().find(|other| other.starts_with(&format!("{server}__"))) {
                 return Err(format!("approve: the tools of \"{server}\" cannot be told from those of \"{other}\""));
             }
-            if let Some(name) = names.iter().find(|name| !is_plain(name)) {
-                return Err(format!("approve: \"{name}\" may have only letters, digits, _ and - in it"));
+            if let Some(name) = names.iter().find(|name| !is_plain(name) || name.starts_with('_')) {
+                return Err(format!(
+                    "approve: \"{name}\" may have only letters, digits, - and, but at its start, _ in it"
+                ));
             }
         }
         Ok(())
@@ -379,6 +386,9 @@ mod tests {
             assert!(policy(wrong).unwrap_err().contains("unknown field"), "{wrong}");
         }
         assert!(policy(r#"{"turn_off": {"web": "required"}}"#).unwrap_err().contains("unknown variant"));
+        for no_time in [r#"{"requests": {"timeout": 0}}"#, r#"{"on_disconnect": {"wait": 0}}"#] {
+            assert!(policy(no_time).unwrap_err().contains("nonzero"), "{no_time}");
+        }
     }
 
     #[test]
@@ -422,7 +432,9 @@ mod tests {
         for name in ["a__b", "a_", "a b"] {
             assert!(check(&format!(r#"{{"{name}": ["read"]}}"#), &[name]).contains("only letters"), "{name}");
         }
-        assert!(check(r#"{"docs": ["*"]}"#, &["docs"]).contains("only letters"));
+        for name in ["*", "_read"] {
+            assert!(check(&format!(r#"{{"docs": ["{name}"]}}"#), &["docs"]).contains("only letters"), "{name}");
+        }
         let both = policy(r#"{"tools": {}, "approve": {"tools": {}}}"#).unwrap().check(&[], false);
         assert!(both.unwrap_err().starts_with("approve: with \"tools\""));
         assert!(policy(r#"{"requests": {"permissions": "approve"}}"#).is_err(), "all of them at once");

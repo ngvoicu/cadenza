@@ -24,7 +24,6 @@ use std::sync::mpsc::RecvTimeoutError;
 
 use cadenza_core::config::{AgentProfile, McpServer};
 use cadenza_core::text;
-use cadenza_host::Host;
 use cadenza_osc7501::State;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste, Event as Input};
@@ -33,7 +32,7 @@ use ratatui::crossterm::terminal::SetTitle;
 
 use crate::clipboard::System;
 use crate::files::Files;
-use crate::host::{Heard, Hosted};
+use crate::host::{Hosted, Link};
 use crate::launch::{Launch, Setup};
 use crate::platform;
 use app::{App, SPIN};
@@ -78,7 +77,7 @@ fn run_in(terminal: &mut DefaultTerminal, session: Session) -> io::Result<Ended>
     let cwd = std::env::current_dir()?;
     let footer = Footer::new(cwd.clone());
     let mut launch = None;
-    let mut host = None;
+    let mut link = None;
     let setup = match session {
         Session::Own { mut agents, servers } => {
             if agents.len() > 1 {
@@ -97,8 +96,8 @@ fn run_in(terminal: &mut DefaultTerminal, session: Session) -> io::Result<Ended>
         }
         Session::Hosted(hosted) => {
             let hears = sender.clone();
-            let (setup, driving) = hosted.begin(move |heard| hears.send(Event::Host(heard)).is_ok());
-            host = Some(driving);
+            let (setup, to_host) = hosted.begin(move |heard| hears.send(Event::Host(heard)).is_ok());
+            link = Some(to_host);
             setup
         }
     };
@@ -115,18 +114,18 @@ fn run_in(terminal: &mut DefaultTerminal, session: Session) -> io::Result<Ended>
     let mut reports = Reports::new(answer.support, launch, &cwd);
     let (engine, process) = setup.begin(cwd, tell);
     let mut app = App::new(engine, footer, files, System::default(), &answer.typed);
-    let ended = follow(terminal, &events, &agent, &mut app, &mut host, &mut reports);
+    let ended = follow(terminal, &events, &agent, &mut app, &mut link, &mut reports);
 
     // A terminal that is gone takes neither, and there is nothing more to do about it.
     reports.end(ended.as_ref().is_ok_and(|has_left| *has_left), terminal.backend_mut()).ok();
     execute!(terminal.backend_mut(), DisableBracketedPaste, SetTitle("")).ok();
-    let failure = host.as_ref().and_then(Host::failure).or(app.engine.failure()).map(str::to_owned);
+    let failure = link.as_ref().and_then(Link::failure).or(app.engine.failure()).map(str::to_owned);
     let resume = reports.command(&app.engine);
     // With the app goes the way to the agent, which ends its process.
     drop(app);
     process.wait();
-    if let Some(host) = host {
-        host.end(failure.as_deref());
+    if let Some(link) = link {
+        link.end(failure.as_deref());
     }
     ended.map(|_| Ended { failure, resume })
 }
@@ -139,7 +138,7 @@ fn follow(
     events: &Events,
     agent: &AgentProfile,
     app: &mut App,
-    host: &mut Option<Host>,
+    link: &mut Option<Link>,
     reports: &mut Reports,
 ) -> io::Result<bool> {
     const MAX_PER_FRAME: usize = 256;
@@ -148,39 +147,35 @@ fn follow(
         terminal.draw(|frame| Screen::of(app, agent, frame.area()).draw(app, &records, frame))?;
         // Something is under way that the person watches.
         let is_busy = records.get(&None).is_none_or(|root| matches!(root.report.state, State::Working { .. }));
-        let first = match events.next(is_busy.then_some(SPIN)) {
-            Ok(event) => event,
-            Err(RecvTimeoutError::Timeout) => continue,
+        let patience = is_busy.then_some(SPIN).into_iter().chain(link.as_ref().and_then(Link::patience)).min();
+        let first = match events.next(patience) {
+            Ok(event) => Some(event),
+            // A request may have waited for the host long enough.
+            Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return Ok(false),
         };
-        for event in std::iter::once(first).chain(std::iter::from_fn(|| events.ready())).take(MAX_PER_FRAME) {
+        let more = std::iter::from_fn(|| events.ready().map(Some));
+        for event in std::iter::once(first).chain(more).take(MAX_PER_FRAME) {
             match event {
-                Event::Terminal(Input::Key(key)) => {
+                None => {}
+                Some(Event::Terminal(Input::Key(key))) => {
                     app.key(key);
                     if let Some(with) = app.engine.sign_in() {
                         app.agent(sign_in::run(terminal, events, agent, with)?);
                     }
                 }
-                Event::Terminal(Input::Paste(pasted)) => app.paste(&pasted),
-                Event::Terminal(_) => {}
-                Event::Agent(event) => app.agent(*event),
-                Event::Files(files) => app.files(files),
-                Event::Host(Heard::Line(line)) => {
-                    if let Some(host) = host {
-                        host.hear(&mut app.engine, &line);
-                    }
+                Some(Event::Terminal(Input::Paste(pasted))) => app.paste(&pasted),
+                Some(Event::Terminal(_)) => {}
+                Some(Event::Agent(event)) => app.agent(*event),
+                Some(Event::Files(files)) => app.files(files),
+                Some(Event::Host(heard)) => {
+                    app.leaving = link.as_mut().is_some_and(|link| !link.hear(&mut app.engine, heard));
                     app.settle();
                 }
-                Event::Host(Heard::Gone) => {
-                    *host = None;
-                    app.leaving = !app.engine.host_left();
-                    app.settle();
-                }
-                Event::End => return Ok(false),
+                Some(Event::End) => return Ok(false),
             }
-            if let Some(host) = host {
-                host.tell(&mut app.engine);
-                app.leaving |= host.is_over();
+            if let Some(link) = link {
+                app.leaving |= !link.tell(&mut app.engine);
             }
             if app.leaving {
                 break;

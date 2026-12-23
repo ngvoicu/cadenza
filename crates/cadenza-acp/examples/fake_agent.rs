@@ -579,9 +579,10 @@ impl Agent {
         self.request("session/request_permission", json!({"sessionId": session, "toolCall": tool, "options": options}))
     }
 
-    /// Asks for a tool in the words that `said` has for the `call`, and then for the question itself. Gives
-    /// what was chosen.
+    /// Asks for a tool in the words that `said` has for the `call`, and then for the question itself, `after`
+    /// so many milliseconds. Gives what was chosen.
     fn ask_for(&mut self, said: &Value) -> String {
+        std::thread::sleep(Duration::from_millis(said["after"].as_u64().unwrap_or_default()));
         let session = said["session"].as_str().map_or_else(current, str::to_owned);
         if session != current() {
             subagent(&current(), &session, "Helper", json!({"state": "running"}));

@@ -2,6 +2,8 @@
 //! it is told.
 
 use std::collections::VecDeque;
+use std::num::NonZeroU32;
+use std::time::Duration;
 
 use cadenza_osc7501::Kind;
 use serde_json::{Map, Value as Json};
@@ -105,6 +107,7 @@ pub enum Happening {
     Closed {
         id: Option<u64>,
         by: By,
+        outcome: Outcome,
     },
     /// What was to be set for the program under this number is so, or why it is not.
     Set(u64, Result<(), String>),
@@ -117,6 +120,44 @@ pub enum Happening {
         found: Option<String>,
         is_held: bool,
     },
+}
+
+/// What a request came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The tool may run, or may not.
+    Allowed,
+    Refused,
+    /// The form is filled in, or one was chosen whose effect the agent does not say.
+    Answered,
+    /// The form is not filled in, or nobody signs in.
+    Declined,
+    SignedIn,
+    /// The way that was tried did not sign in. It is asked anew.
+    Failed,
+    /// The agent was given no answer, and needs none.
+    Cancelled,
+}
+
+impl Outcome {
+    pub(super) fn of(effect: Effect) -> Self {
+        match effect {
+            Effect::AllowOnce | Effect::AllowAlways => Self::Allowed,
+            Effect::RejectOnce | Effect::RejectAlways => Self::Refused,
+            Effect::Unknown => Self::Answered,
+        }
+    }
+}
+
+/// What becomes of a session once the program that drives it is gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostLeft {
+    /// It ends too.
+    Ends,
+    /// The person goes on with it.
+    GoesOn,
+    /// It is for that program when it comes back in this time, and otherwise ends.
+    Waits(Duration),
 }
 
 /// Something the agent waits for an answer to.
@@ -233,6 +274,11 @@ impl Drive {
         said.unwrap_or(self.wants.otherwise)
     }
 
+    /// How long a request waits for the program that drives the session. None is for good.
+    pub fn patience(&self) -> Option<Duration> {
+        self.wants.policy.requests.timeout.map(seconds)
+    }
+
     /// What the agent may ask for: only what there is someone to do. A command signs in the person who
     /// has the terminal, and no program.
     pub fn askable(&self) -> Askable {
@@ -310,6 +356,10 @@ impl Drive {
     fn unmet(&self) -> Vec<Applied> {
         self.applied.iter().filter(|applied| applied.is_unmet()).cloned().collect()
     }
+}
+
+fn seconds(count: NonZeroU32) -> Duration {
+    Duration::from_secs(count.get().into())
 }
 
 /// The value that `about` has now, by the agent's own name for it.
@@ -652,11 +702,17 @@ impl Engine {
         }
     }
 
-    /// The program that drives the session is gone. False when the session is to end with it.
-    pub fn host_left(&mut self) -> bool {
-        let Some(drive) = &mut self.drive else { return true };
-        if drive.wants.policy.on_disconnect == OnDisconnect::End || !drive.is_released {
-            return false;
+    /// The program that drives the session is gone.
+    pub fn host_left(&mut self) -> HostLeft {
+        let Some(drive) = &mut self.drive else { return HostLeft::GoesOn };
+        match drive.wants.policy.on_disconnect {
+            OnDisconnect::Wait(count) if drive.has_begun => {
+                // The work under way goes on. Whoever comes back has to let anything else be asked anew.
+                drive.is_released = false;
+                return HostLeft::Waits(seconds(count));
+            }
+            OnDisconnect::Refuse if drive.is_released => {}
+            OnDisconnect::End | OnDisconnect::Refuse | OnDisconnect::Wait(_) => return HostLeft::Ends,
         }
         // Nobody is left who answers for them.
         drive.wants.policy.approve = None;
@@ -666,7 +722,7 @@ impl Engine {
             *route = Some(if to == To::Host { To::Refuse } else { to });
         }
         self.refuse_for_host();
-        true
+        HostLeft::GoesOn
     }
 }
 
@@ -921,7 +977,7 @@ mod tests {
             .into_iter()
             .map(|it| match it {
                 Happening::Asked(request) => (request.id, None, Some(request.to)),
-                Happening::Closed { id, by } => (id, Some(by), None),
+                Happening::Closed { id, by, .. } => (id, Some(by), None),
                 other => panic!("{other:?}"),
             })
             .collect();
@@ -980,24 +1036,44 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_to_approve_is_so_for_as_long_as_the_host_is_there() {
-        let policy = json!({"approve": {"tools": {"host": ["rm"]}, "need": "preferred"}, "on_disconnect": "refuse"});
-        let native = profile::native("claude", &wants(policy.clone()).policy, std::path::Path::new("/"));
-        let (mut engine, _) = engine(Wants { native, ..wants(policy) }, Vec::new());
-        engine.hear(connected(ALL));
-        engine.hear(Event::Opened("s".into(), Vec::new()));
-        engine.release(&[Part::Approve]).unwrap();
-        engine.say(By::Host, "Go", Vec::new()).unwrap();
-        engine.hear(Event::Update("s".into(), Update::Tool(call_of("rm", of("host")))));
+    fn a_tool_to_approve_is_so_while_the_host_is_there_and_has_let_the_session_go_on() {
+        let policy = json!({
+            "approve": {"tools": {"host": ["rm"]}, "need": "preferred"},
+            "requests": {"permissions": "refuse"},
+            "model": {"value": "a", "locked": true},
+            "on_disconnect": "refuse",
+        });
+        let working = || {
+            let native = profile::native("claude", &wants(policy.clone()).policy, std::path::Path::new("/"));
+            let (mut engine, _) = engine(Wants { native, ..wants(policy.clone()) }, Vec::new());
+            engine.hear(connected(ALL));
+            engine.hear(Event::Opened("s".into(), settings("a", "low")));
+            engine.release(&[Part::Approve]).unwrap();
+            engine.say(By::Host, "Go", Vec::new()).unwrap();
+            engine.hear(Event::Update("s".into(), Update::Tool(call_of("rm", of("host")))));
+            engine
+        };
         let ask = |engine: &mut Engine, id| {
             let (ask, answered) = permission(id, "s");
             engine.hear(ask);
             answered.try_recv()
         };
-        assert_eq!(ask(&mut engine, 1), Ok("yes".into()));
-        assert!(root(&engine).starts_with("working"), "nobody is waited for");
-        assert!(engine.host_left());
-        assert_eq!(ask(&mut engine, 2), Ok("no".into()));
+        let mut left = working();
+        assert_eq!(ask(&mut left, 1), Ok("yes".into()));
+        assert!(root(&left).starts_with("working"), "nobody is waited for");
+        assert_eq!(left.host_left(), HostLeft::GoesOn);
+        assert_eq!(ask(&mut left, 2), Ok("no".into()));
+
+        let mut away = working();
+        away.drive.as_mut().unwrap().wants.policy.on_disconnect = OnDisconnect::Wait(NonZeroU32::MIN);
+        assert_eq!(away.host_left(), HostLeft::Waits(Duration::from_secs(1)));
+        assert_eq!(ask(&mut away, 1), Ok("no".into()));
+        away.release(&[Part::Approve]).unwrap();
+        assert_eq!(ask(&mut away, 2), Ok("yes".into()), "it is back, and has let it go on");
+
+        let mut held = working();
+        held.hear(Event::Update("s".into(), Update::Settings(settings("b", "low"))));
+        assert_eq!(ask(&mut held, 1), Ok("no".into()), "its model is not the one it is to have");
     }
 
     #[test]
@@ -1017,7 +1093,7 @@ mod tests {
             engine.hear(ask);
             if policy["on_disconnect"].is_string() {
                 assert_eq!(answered.try_recv(), Err(TryRecvError::Empty));
-                assert!(engine.host_left());
+                assert_eq!(engine.host_left(), HostLeft::GoesOn);
             }
             assert_eq!(answered.try_recv(), Err(TryRecvError::Disconnected), "it is cancelled: {policy}");
             let happened = engine.take_happened();
@@ -1329,20 +1405,126 @@ mod tests {
     }
 
     #[test]
+    fn what_waited_too_long_is_refused_once_and_says_what_it_came_to() {
+        let asked = |engine: &mut Engine, id, kind: &str| -> Box<dyn Fn() -> String> {
+            let once = ("no", "Reject", Effect::RejectOnce);
+            let for_good = ("never", "Always reject", Effect::RejectAlways);
+            if kind == "form" {
+                let (sender, answered) = mpsc::channel();
+                let answer = Answer::new(move |content: Option<Content>| drop(sender.send(content)));
+                let (message, form) = ("Which?".to_owned(), Some(Form::new(Vec::new())));
+                let what = Asked::Question { session: Some("s".into()), message, form, answer };
+                engine.hear(Event::Ask(Ask { id, what }));
+                return Box::new(move || format!("{:?}", answered.try_recv()));
+            }
+            let (ask, answered) = permission_or(if kind == "once" { once } else { for_good }, id, "s");
+            engine.hear(ask);
+            Box::new(move || format!("{:?}", answered.try_recv().map(|it| it.to_string())))
+        };
+        let closed = |engine: &mut Engine| -> Vec<(By, Outcome)> {
+            let of = |it| if let Happening::Closed { by, outcome, .. } = it { Some((by, outcome)) } else { None };
+            engine.take_happened().into_iter().filter_map(of).collect()
+        };
+        let (mut engine, _) = released(json!({"requests": {"timeout": 30}}));
+        assert_eq!(engine.drive().unwrap().patience(), Some(Duration::from_secs(30)));
+        engine.say(By::Host, "Go", Vec::new()).unwrap();
+        for (id, kind, outcome, answered) in [
+            (1, "once", Outcome::Refused, r#"Ok("no")"#),
+            (2, "for good", Outcome::Cancelled, "Err(Disconnected)"),
+            (3, "form", Outcome::Declined, "Ok(None)"),
+        ] {
+            let answer = asked(&mut engine, id, kind);
+            assert_eq!(engine.requests_for_host().len(), 1);
+            engine.time_out(Some(id));
+            engine.time_out(Some(id));
+            assert_eq!(answer(), answered, "{kind}");
+            assert_eq!(engine.answer_for_host(Some(id), HostAnswer::Nothing), Err(Unanswered::Closed), "{kind}");
+            assert_eq!(closed(&mut engine), [(By::Timeout, outcome)], "{kind}: once");
+        }
+        // An answer that is there first is the one that counts.
+        let answer = asked(&mut engine, 4, "once");
+        engine.answer_for_host(Some(4), HostAnswer::Option("yes".into())).unwrap();
+        engine.time_out(Some(4));
+        assert_eq!((answer(), closed(&mut engine)), (r#"Ok("yes")"#.to_owned(), vec![(By::Host, Outcome::Allowed)]));
+
+        // One that is the person's has all the time there is.
+        let (mut engine, _) = released(json!({"requests": {"permissions": "terminal", "timeout": 30}}));
+        engine.say(By::Host, "Go", Vec::new()).unwrap();
+        let answer = asked(&mut engine, 1, "once");
+        assert_eq!(engine.requests_for_host(), []);
+        engine.time_out(Some(1));
+        assert_eq!((answer(), closed(&mut engine)), ("Err(Empty)".to_owned(), vec![]));
+        engine.hear(Event::Withdrawn(1));
+        assert_eq!(closed(&mut engine), [(By::Agent, Outcome::Cancelled)]);
+    }
+
+    #[test]
+    fn signing_in_comes_to_an_end_that_is_told() {
+        let begin = || {
+            let (mut engine, _) = engine(wants(json!({"requests": {"timeout": 30}})), Vec::new());
+            engine.hear(connected(ALL));
+            engine.hear(Event::SignInNeeded("Expired".to_owned()));
+            engine
+        };
+        let of = |outcome, by| Happening::Closed { id: None, by, outcome };
+        let mut late = begin();
+        late.time_out(None);
+        let happened = late.take_happened();
+        assert_eq!(happened[1], of(Outcome::Declined, By::Timeout));
+        assert!(matches!(&happened[2], Happening::NotBegun(why, _) if why == "Expired"), "{happened:?}");
+
+        // A way that came to nothing is another request, and what works is the end of it.
+        let mut tried = begin();
+        tried.answer_for_host(None, HostAnswer::Way("browser".into())).unwrap();
+        tried.hear(Event::SignInNeeded("Not you".to_owned()));
+        tried.answer_for_host(None, HostAnswer::Way("browser".into())).unwrap();
+        tried.hear(Event::SignedIn);
+        let happened = tried.take_happened();
+        assert!(
+            matches!(&happened[..], [Happening::Asked(_), failed, Happening::Asked(_), worked]
+                if *failed == of(Outcome::Failed, By::Agent) && *worked == of(Outcome::SignedIn, By::Agent)),
+            "{happened:?}"
+        );
+    }
+
+    #[test]
+    fn a_session_waits_for_the_program_to_come_back_and_to_let_it_go_on() {
+        let policy = json!({"on_disconnect": {"wait": 60}});
+        let (mut engine, _) = self::engine(wants(policy.clone()), Vec::new());
+        engine.hear(connected(ALL));
+        assert_eq!(engine.host_left(), HostLeft::Ends, "there is nothing yet to come back to");
+
+        let (mut engine, told) = released(policy);
+        let turn = engine.say(By::Host, "Go", Vec::new()).unwrap();
+        told.take();
+        assert_eq!(engine.host_left(), HostLeft::Waits(Duration::from_secs(60)));
+        let (ask, answered) = permission(1, "s");
+        engine.hear(ask);
+        assert_eq!((answered.try_recv(), told.take()), (Err(TryRecvError::Empty), vec![]), "the work goes on");
+        assert_eq!((engine.turn(), engine.requests_for_host().len()), (Some(turn), 1));
+        engine.answer_for_host(Some(1), HostAnswer::Option("yes".into())).unwrap();
+        engine.hear(Event::TurnEnded(Ending::Finished));
+        for by in [By::Host, By::Person] {
+            assert_eq!(engine.say(by, "More", Vec::new()).unwrap_err().reason, Reason::Held);
+        }
+        assert_eq!((engine.release(&[]), engine.say(By::Host, "More", Vec::new()).is_ok()), (Ok(()), true));
+    }
+
+    #[test]
     fn once_the_program_is_gone_the_session_ends_or_goes_on_without_it() {
         let (mut engine, _) = released(json!({}));
-        assert!(!engine.host_left());
+        assert_eq!(engine.host_left(), HostLeft::Ends);
 
         let (mut engine, _) = self::engine(wants(json!({"on_disconnect": "refuse"})), Vec::new());
         engine.hear(connected(ALL));
         engine.hear(Event::Opened("s".into(), Vec::new()));
-        assert!(!engine.host_left(), "nothing was let begin");
+        assert_eq!(engine.host_left(), HostLeft::Ends, "nothing was let begin");
 
         let (mut engine, _) = released(json!({"on_disconnect": "refuse"}));
         engine.say(By::Host, "Go", Vec::new()).unwrap();
         let [first, second] = [1, 2].map(|id| permission(id, "s"));
         engine.hear(first.0);
-        assert!(engine.host_left());
+        assert_eq!(engine.host_left(), HostLeft::GoesOn);
         assert_eq!(first.1.try_recv(), Ok("no".into()));
         engine.hear(second.0);
         assert_eq!((second.1.try_recv(), root(&engine)), (Ok("no".into()), "working".to_owned()));

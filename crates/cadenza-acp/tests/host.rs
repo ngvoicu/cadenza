@@ -13,6 +13,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -28,6 +29,8 @@ const TAB: &str = "\t";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Way {
     Headless,
+    /// The same by a socket.
+    HeadlessAt,
     Beside,
 }
 
@@ -39,6 +42,7 @@ struct Host {
     /// None once it is gone.
     input: Option<Box<dyn Write>>,
     socket: Option<UnixStream>,
+    listener: Option<Listener>,
     lines: Receiver<Value>,
     /// All it was told besides answers, and how much of that was looked at.
     told: Vec<Value>,
@@ -47,8 +51,78 @@ struct Host {
 }
 
 enum Program {
-    Headless(Child),
+    Headless(Process),
     Beside(Terminal),
+}
+
+/// One that does not outlive its test, however that ends.
+struct Process(Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.0.kill().ok();
+        self.0.wait().ok();
+    }
+}
+
+/// Where the client connects to, and does again if it is to. None listens there while the host is away.
+struct Listener(Option<UnixListener>, PathBuf);
+
+impl Listener {
+    fn new() -> Self {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("cadenza-host-{}-{count}", std::process::id()));
+        Self(Some(UnixListener::bind(&path).unwrap()), path)
+    }
+
+    fn path(&self) -> &str {
+        self.1.to_str().unwrap()
+    }
+
+    fn accept(&mut self) -> UnixStream {
+        let listener = self.0.get_or_insert_with(|| UnixListener::bind(&self.1).unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let started = Instant::now();
+        loop {
+            if let Ok((stream, _)) = listener.accept() {
+                stream.set_nonblocking(false).unwrap();
+                return stream;
+            }
+            assert!(started.elapsed() < PATIENCE, "the client does not connect");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn close(&mut self) {
+        self.0 = None;
+        std::fs::remove_file(&self.1).ok();
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// What `output` says, a message a line.
+fn messages(output: impl Read + Send + 'static) -> Receiver<Value> {
+    let (sender, lines) = channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            sender.send(serde_json::from_str(&line).expect("a message a line")).ok();
+        }
+    });
+    lines
+}
+
+/// The client without a terminal, with `args`, and none of the environment of whoever runs the tests.
+fn headless(args: &[&str], env: &[(&str, &str)]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cadenza-acp"));
+    command.arg("--headless").args(args).env_clear().envs(environment());
+    command.envs(env.iter().copied()).env("OSC7577_TOKEN", TOKEN).stderr(Stdio::piped());
+    command
 }
 
 impl Host {
@@ -58,36 +132,37 @@ impl Host {
 
     /// With `env` besides what every program is given.
     fn begin_with(way: Way, env: &[(&str, &str)]) -> Self {
-        let mut socket = None;
-        let (program, output, input): (_, Box<dyn Read + Send>, Box<dyn Write>) = match way {
-            Way::Headless => {
-                let mut command = Command::new(env!("CARGO_BIN_EXE_cadenza-acp"));
-                command.arg("--headless").env_clear().envs(environment());
-                command.envs(env.iter().copied()).env("OSC7577_TOKEN", TOKEN);
-                let pipes = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-                let mut child = pipes.spawn().unwrap();
-                let (output, input) = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
-                (Program::Headless(child), Box::new(output), Box::new(input))
-            }
-            Way::Beside => {
-                let name = format!("cadenza-host-{:?}-{}", std::thread::current().id(), std::process::id());
-                let path = std::env::temp_dir().join(name.replace(['(', ')'], ""));
-                let listener = UnixListener::bind(&path).unwrap();
-                let args = ["--host", path.to_str().unwrap()];
-                let terminal = Terminal::run_client(&args, env, Some(FULL_REPLY), "");
-                let (stream, _) = listener.accept().unwrap();
-                std::fs::remove_file(&path).unwrap();
-                socket = Some(stream.try_clone().unwrap());
-                (Program::Beside(terminal), Box::new(stream.try_clone().unwrap()), Box::new(stream))
-            }
+        if way == Way::Headless {
+            let mut child = headless(&[], env).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let (output, input) = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
+            let (program, lines) = (Program::Headless(Process(child)), messages(output));
+            let input: Option<Box<dyn Write>> = Some(Box::new(input));
+            return Self { program, input, socket: None, listener: None, lines, told: vec![], seen: 0, calls: 0 };
+        }
+        let listener = Listener::new();
+        let args = ["--host", listener.path()];
+        let program = match way {
+            Way::Beside => Program::Beside(Terminal::run_client(&args, env, Some(FULL_REPLY), "")),
+            _ => Program::Headless(Process(headless(&args, env).stdin(Stdio::null()).spawn().unwrap())),
         };
-        let (sender, lines) = channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(output).lines().map_while(Result::ok) {
-                sender.send(serde_json::from_str(&line).expect("a message a line")).ok();
-            }
-        });
-        Self { program, input: Some(input), socket, lines, told: Vec::new(), seen: 0, calls: 0 }
+        Self::at(listener, program)
+    }
+
+    /// The host of `program`, that connects to `listener`.
+    fn at(listener: Listener, program: Program) -> Self {
+        let (listener, lines) = (Some(listener), channel().1);
+        let mut host = Self { program, input: None, socket: None, listener, lines, told: vec![], seen: 0, calls: 0 };
+        host.listen();
+        host
+    }
+
+    /// Waits for the client to connect, and knows nothing of what was before.
+    fn listen(&mut self) {
+        let stream = self.listener.as_mut().expect("there is a socket").accept();
+        self.lines = messages(stream.try_clone().unwrap());
+        self.socket = Some(stream.try_clone().unwrap());
+        self.input = Some(Box::new(stream));
+        (self.told, self.seen, self.calls) = (Vec::new(), 0, 0);
     }
 
     /// Starts a session with the fake agent, that has these `args`, as `more` has it besides.
@@ -168,8 +243,9 @@ impl Host {
         }
     }
 
-    /// Goes away without a word.
+    /// Goes away without a word, and with it what listens for the client.
     fn leave(&mut self) {
+        self.listener.iter_mut().for_each(Listener::close);
         self.input = None;
         // The thread that reads would hold it open.
         self.socket.take().map(|socket| socket.shutdown(Shutdown::Both));
@@ -181,7 +257,7 @@ impl Host {
             self.told.push(told);
         }
         let code = match self.program {
-            Program::Headless(mut child) => {
+            Program::Headless(Process(ref mut child)) => {
                 let started = Instant::now();
                 while child.try_wait().unwrap().is_none() {
                     assert!(started.elapsed() < PATIENCE, "it does not end");
@@ -520,6 +596,261 @@ fn a_form_is_not_asked_for_where_nobody_is_to_fill_it_in() {
     assert!(words(&host.told).contains(r#""action":"decline""#));
 }
 
+/// How the only request there was came to its end: who closed it, and to what.
+#[track_caller]
+fn closed(host: &Host) -> [&str; 2] {
+    let closed: Vec<_> = host.told.iter().filter(|told| told["method"] == "request_closed").collect();
+    assert_eq!(closed.len(), 1, "{closed:?}");
+    ["by", "outcome"].map(|key| closed[0]["params"][key].as_str().unwrap())
+}
+
+#[test]
+fn a_request_that_nobody_answers_in_time_is_refused_once() {
+    let mut policy = all_to_host();
+    policy["requests"]["timeout"] = json!(1);
+    let wait_too_long = |way: Way, prompt: &str, outcome: &str, said: &str, ending: &str| {
+        let mut host = Host::started(way, &[], json!({"policy": policy}));
+        host.call("prompt", json!({"text": prompt}));
+        let asked = host.told("request", json!({"to": "host"}));
+        assert_eq!(host.told("turn", json!({"state": "ended"}))["ending"], ending, "{prompt} {way:?}");
+        assert_eq!(host.refused("answer", json!({"request": asked["request"]})), "closed", "{prompt} {way:?}");
+        assert_eq!(closed(&host), ["timeout", outcome], "{prompt} {way:?}");
+        assert!(words(&host.told).contains(said), "{prompt} {way:?}");
+    };
+    let answer_at = |after: Duration| {
+        let mut host = Host::started(Way::Headless, &[], json!({"policy": policy}));
+        host.call("prompt", json!({"text": "permit"}));
+        let asked = host.told("request", json!({}));
+        std::thread::sleep(after);
+        let answered = host.call("answer", json!({"request": asked["request"], "option": "yes"}));
+        host.told("turn", json!({"ending": "finished"}));
+        let is_in_time = answered == json!({});
+        assert!(is_in_time || answered["data"]["reason"] == "closed", "{answered}");
+        let (expected, chosen) = if is_in_time { (["host", "allowed"], "yes") } else { (["timeout", "refused"], "no") };
+        std::thread::sleep(Duration::from_millis(1200).saturating_sub(after));
+        assert_eq!(host.call("find", json!({"key": "none"})), json!({"state": "unknown"}));
+        assert_eq!((closed(&host), &*words(&host.told)), (expected, &*format!("Chose \"{chosen}\"")), "{after:?}");
+    };
+    std::thread::scope(|scope| {
+        let (wait_too_long, answer_at) = (&wait_too_long, &answer_at);
+        for way in BOTH {
+            scope.spawn(move || wait_too_long(way, "permit", "refused", r#"Chose "no""#, "finished"));
+            scope.spawn(move || wait_too_long(way, "permit or never", "cancelled", "", "cancelled"));
+            scope.spawn(move || wait_too_long(way, "question", "declined", r#""action":"decline""#, "finished"));
+        }
+        // Long before, and as the time is just up.
+        for after in [0, 994, 996, 998, 1000, 1002] {
+            scope.spawn(move || answer_at(Duration::from_millis(after)));
+        }
+    });
+}
+
+#[test]
+fn a_session_that_nobody_signs_in_for_in_time_does_not_begin() {
+    let policy = json!({"requests": {"sign_in": "host", "timeout": 1}});
+    let agent = json!({"command": fake_agent(), "args": ["--auth"]});
+    let params = json!({"protocol": 1, "agent": agent, "cwd": folder(), "policy": policy});
+    let start = json!({"jsonrpc": "2.0", "id": "start", "method": "start", "params": params}).to_string();
+    for way in BOTH {
+        let mut host = Host::begin(way);
+        host.write(&start);
+        let answer = loop {
+            let said = host.next().expect("it is answered");
+            if said["id"] == "start" {
+                break said;
+            }
+            host.told.push(said);
+        };
+        assert_eq!((closed(&host), &answer["error"]["data"]["reason"]), (["timeout", "declined"], &json!("failed")));
+        assert_eq!(answer["error"]["message"], "Authentication required");
+        let (code, told) = host.ended();
+        assert_eq!((code, &told.last().unwrap()["method"]), (1, &json!("ended")), "{way:?}");
+    }
+}
+
+#[test]
+fn a_prompt_with_a_key_is_sent_once_and_what_came_of_it_is_told() {
+    let folder = std::env::temp_dir().join(format!("cadenza-keys-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), "BEFORE").unwrap();
+    let wire = Wire::of("keys");
+    let takes = r#"{"promptCapabilities": {"embeddedContext": true}}"#;
+    let mut host = Host::begin(Way::Headless);
+    host.start(&["--log", wire.path(), "--capabilities", takes], json!({"cwd": folder}));
+    let hello = json!({"text": "hello", "key": "a"});
+    assert_eq!(host.refused("prompt", hello.clone()), "held");
+    assert_eq!(host.call("find", json!({"key": "a"})), json!({"state": "unknown"}), "it was not taken");
+    host.call("release", json!({}));
+
+    let wait = json!({"text": "wait", "key": "w"});
+    let turn = host.call("prompt", wait.clone())["turn"].clone();
+    let under_way = json!({"turn": turn, "state": "began"});
+    assert_eq!(host.call("prompt", wait.clone()), under_way);
+    assert_eq!(host.call("find", json!({"key": "w"})), under_way);
+    assert_eq!(host.refused("prompt", hello.clone()), "busy");
+    assert_eq!(host.call("find", json!({"key": "a"})), json!({"state": "unknown"}), "busy takes nothing");
+    host.told("tool", json!({"title": "sleep"}));
+    host.call("cancel", json!({}));
+    host.told("turn", json!({"state": "ended"}));
+    let ended = json!({"turn": turn, "state": "ended", "ending": "cancelled"});
+    assert_eq!([host.call("prompt", wait), host.call("find", json!({"key": "w"}))], [ended.clone(), ended]);
+
+    // The same words are another prompt under another key, and with none.
+    let mut turns = vec![host.call("prompt", hello.clone())["turn"].as_u64()];
+    host.told("turn", json!({"state": "ended"}));
+    for again in [json!({"text": "hello", "key": "b"}), json!({"text": "hello"}), json!({"text": "hello"})] {
+        turns.push(host.call("prompt", again)["turn"].as_u64());
+        host.told("turn", json!({"state": "ended"}));
+    }
+    assert!(turns.is_sorted_by(|one, next| one < next), "{turns:?}");
+
+    // A file is known by its path. What is in it may be the agent's work by now.
+    let with_file = |field: &str| json!({"text": "Look", "key": field, field: ["a.txt"]});
+    for field in ["files", "embed"] {
+        let missing = json!({"text": "Look", "key": field, field: ["none.txt"]});
+        assert_eq!(host.refused("prompt", missing), "invalid");
+        let turn = host.call("prompt", with_file(field))["turn"].clone();
+        host.told("turn", json!({"turn": turn, "state": "ended"}));
+        std::fs::write(folder.join("a.txt"), "AFTER").unwrap();
+        let ended = json!({"turn": turn, "state": "ended", "ending": "finished"});
+        assert_eq!(host.call("prompt", with_file(field)), ended, "{field}");
+    }
+    let mut other = with_file("files");
+    other["embed"] = json!(["a.txt"]);
+    for conflict in [json!({"text": "bye", "key": "a"}), json!({"text": "Look", "key": "embed"}), other] {
+        assert_eq!(host.refused("prompt", conflict), "conflict");
+    }
+    assert_eq!(wire.prompts().len(), 7, "{:?}", wire.prompts());
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_host_that_comes_back_learns_what_became_of_its_prompt_and_it_is_not_sent_again() {
+    for way in [Way::HeadlessAt, Way::Beside] {
+        let wire = Wire::of(&format!("back-{way:?}"));
+        let policy = json!({"policy": {"requests": {"permissions": "host"}, "on_disconnect": {"wait": 20}}});
+        let mut host = Host::started(way, &["--log", wire.path()], policy);
+        let session = json!("sess/root:1");
+
+        // It is gone before it hears that its prompt was taken, and the agent asks when it is not there.
+        let permit = json!({"text": "permit late", "key": "a"});
+        host.write(&json!({"jsonrpc": "2.0", "id": 9, "method": "prompt", "params": permit}).to_string());
+        host.leave();
+        std::thread::sleep(Duration::from_millis(700));
+        host.listen();
+        let back = host.told("reconnected", json!({}));
+        assert_eq!((&back["session"], &back["requests"][0]["tool"]["title"]), (&session, &json!("cargo publish")));
+        assert!(back["applied"].is_array() && back["settings"].is_array(), "all that `start` was answered with");
+        host.told("state", json!({}));
+        let turn = json!({"turn": back["turn"], "state": "began"});
+        assert_eq!([host.call("prompt", permit.clone()), host.call("find", json!({"key": "a"}))], [turn.clone(), turn]);
+        host.call("answer", json!({"request": back["requests"][0]["request"], "option": "yes"}));
+        host.told("message", json!({"text": r#"Chose "yes""#}));
+        host.told("turn", json!({"turn": back["turn"], "ending": "finished"}));
+
+        // Nothing more is asked of the agent until the host lets it.
+        assert_eq!(host.refused("prompt", json!({"text": "hello", "key": "b"})), "held");
+        host.call("release", json!({}));
+        let begun = host.call("prompt", json!({"text": "hello", "key": "b"}))["turn"].clone();
+        host.told("turn", json!({"turn": begun, "state": "ended"}));
+
+        // Away and back once more, with nothing under way.
+        host.leave();
+        host.listen();
+        let back = host.told("reconnected", json!({}));
+        assert_eq!((&back["turn"], &back["requests"]), (&json!(null), &json!([])));
+        let ended = json!({"turn": begun, "state": "ended", "ending": "finished"});
+        assert_eq!(host.call("prompt", json!({"text": "hello", "key": "b"})), ended);
+        assert_eq!(wire.prompts().len(), 2, "{way:?}");
+        host.call("close", json!({}));
+        assert_eq!(host.ended().0, 0, "{way:?}");
+    }
+}
+
+#[test]
+fn a_host_that_does_not_come_back_leaves_nothing_behind() {
+    for way in [Way::HeadlessAt, Way::Beside] {
+        let wire = Wire::of(&format!("not-back-{way:?}"));
+        let policy = json!({"policy": {"requests": {"permissions": "host"}, "on_disconnect": {"wait": 1}}});
+        let mut host = Host::started(way, &["--log", wire.path()], policy);
+        host.call("prompt", json!({"text": "permit"}));
+        host.told("request", json!({}));
+        host.leave();
+        let left = Instant::now();
+        assert_eq!(host.ended().0, 0, "{way:?}");
+        assert!(left.elapsed() >= Duration::from_secs(1), "it waits as long as it is to");
+        assert_eq!((wire.prompts().len(), is_running(wire.path())), (1, false), "{way:?}");
+    }
+
+    // One that can be reached and says nothing is not back.
+    let policy = json!({"policy": {"on_disconnect": {"wait": 1}}});
+    let mut host = Host::started(Way::HeadlessAt, &[], policy.clone());
+    host.leave();
+    host.listen();
+    let (code, told) = host.ended();
+    let told: Vec<_> = told.iter().filter_map(|told| told["method"].as_str()).collect();
+    assert_eq!((code, told), (0, vec!["reconnected", "state", "ended"]));
+
+    // Without a socket there is nowhere to come back to, nor by a path from a folder that it leaves.
+    let mut host = Host::begin(Way::Headless);
+    assert_eq!(host.start(&[], policy.clone())["data"]["reason"], "invalid");
+    assert_eq!(host.ended().0, 2);
+    let listener = Listener::new();
+    let name = listener.1.file_name().unwrap().to_str().unwrap().to_owned();
+    let client = headless(&["--host", &name], &[]).current_dir(std::env::temp_dir()).spawn().unwrap();
+    let mut host = Host::at(listener, Program::Headless(Process(client)));
+    let refused = host.start(&[], policy);
+    assert!(refused["message"].as_str().unwrap().contains("by its whole path"), "{refused}");
+    assert_eq!(host.ended().0, 2);
+}
+
+#[test]
+fn a_client_that_is_started_anew_says_that_it_does_not_know_a_prompt() {
+    let [before, after] = ["before", "after"].map(|name| Wire::of(&format!("anew-{name}")));
+    let session = json!({"session": {"id": "calm-otter"}});
+    let mut host = Host::started(Way::Headless, &["--log", before.path()], session.clone());
+    let prompt = json!({"text": "Thanks", "key": "a"});
+    host.write(&json!({"jsonrpc": "2.0", "id": 9, "method": "prompt", "params": prompt}).to_string());
+    host.told("turn", json!({"state": "began"}));
+    let Program::Headless(Process(client)) = &mut host.program else { panic!("it has no terminal") };
+    client.kill().unwrap();
+    host.leave();
+
+    let mut host = Host::started(Way::Headless, &["--log", after.path()], session);
+    assert_eq!(host.call("find", json!({"key": "a"})), json!({"state": "unknown"}));
+    assert_eq!((before.prompts().len(), after.prompts().len()), (1, 0), "to ask for it sends nothing");
+    // What the agent has kept of the session is what there is to go by.
+    let said = |told: &&Value| told["params"]["by"] == "person" && told["params"]["history"] == true;
+    assert!(host.told.iter().filter(said).any(|told| told["params"]["text"] == "Thanks"));
+}
+
+#[test]
+fn tools_are_not_approved_while_the_host_is_away() {
+    let policy = json!({"approve": {"tools": {"docs": ["read"]}}, "on_disconnect": {"wait": 20},
+        "requests": {"permissions": "host"}});
+    let args = [&CLAUDE[..], &["--capabilities", "{}"]].concat();
+    let (mut host, _, config) = with_docs_at(Way::HeadlessAt, "claude", &args, &policy);
+    let accept = json!({"accept": ["servers"]});
+    host.call("release", accept.clone());
+    let read = json!({"call": claudes("mcp__docs__read"), "after": 400});
+    assert_eq!(asked_for(&mut host, read.clone()).0["to"], "approve");
+
+    host.call("prompt", json!({"text": format!("ask {read}")}));
+    host.leave();
+    std::thread::sleep(Duration::from_millis(700));
+    host.listen();
+    let back = host.told("reconnected", json!({}));
+    let asked = &back["requests"][0];
+    assert_eq!((&asked["to"], &asked["tool"]["name"]), (&json!("host"), &json!("read")), "it waits for the host");
+    host.call("answer", json!({"request": asked["request"], "option": "1 reject_once"}));
+    host.told("turn", json!({"state": "ended"}));
+    host.call("release", accept);
+    assert_eq!(asked_for(&mut host, read).0["to"], "approve", "the host is back, and has let it go on");
+    host.call("close", json!({}));
+    host.ended();
+    std::fs::remove_dir_all(config).unwrap();
+}
+
 #[test]
 fn once_the_host_is_gone_nothing_is_left_behind() {
     for (at, way) in BOTH.into_iter().flat_map(|way| ["idle", "wait", "permit"].map(|at| (at, way))) {
@@ -809,13 +1140,17 @@ fn a_test_that_fails_shows_no_key_of_whoever_runs_it() {
 
 /// A program that drives the agent known as `name`, which is the fake one with `args`, and its folder.
 fn known_as(name: &str, args: &[&str]) -> (Host, PathBuf) {
+    known_at(Way::Headless, name, args)
+}
+
+fn known_at(way: Way, name: &str, args: &[&str]) -> (Host, PathBuf) {
     // Two tests at the same time are not to share it.
     let test = std::thread::current().name().unwrap_or(name).to_owned();
     let config = std::env::temp_dir().join(format!("cadenza-config-{test}-{}", std::process::id()));
     std::fs::create_dir_all(config.join("cadenza")).unwrap();
     let agents = json!({"agents": {name: {"command": fake_agent(), "args": args}}});
     std::fs::write(config.join("cadenza/agents.json"), agents.to_string()).unwrap();
-    (Host::begin_with(Way::Headless, &[("XDG_CONFIG_HOME", config.to_str().unwrap())]), config)
+    (Host::begin_with(way, &[("XDG_CONFIG_HOME", config.to_str().unwrap())]), config)
 }
 
 #[test]
@@ -1160,7 +1495,11 @@ fn each_function_that_is_turned_off_is_reported_by_itself() {
 
 /// The agent known as `name`, under `policy`, with the servers `docs` and `other`.
 fn with_docs(name: &str, args: &[&str], policy: &Value) -> (Host, Value, PathBuf) {
-    let (mut host, config) = known_as(name, args);
+    with_docs_at(Way::Headless, name, args, policy)
+}
+
+fn with_docs_at(way: Way, name: &str, args: &[&str], policy: &Value) -> (Host, Value, PathBuf) {
+    let (mut host, config) = known_at(way, name, args);
     let server = json!({"command": "/usr/bin/true"});
     let servers = json!({"docs": server, "other": server});
     let start = json!({"protocol": 1, "agent": {"name": name}, "cwd": folder(), "servers": servers, "policy": policy});
@@ -1173,6 +1512,13 @@ const CLAUDE: [&str; 4] = ["--named", "@agentclientprotocol/claude-agent-acp", "
 /// As Claude says which tool it is.
 fn claudes(name: &str) -> Value {
     json!({"name": name, "_meta": {"claudeCode": {"toolName": name}}})
+}
+
+/// As Claude says it when it asks: with the server's own name, and where it has that server from.
+fn claude_asks(name: &str, server: &str, source: &str) -> Value {
+    let mut said = claudes(name);
+    said["_meta"]["claudeCode"]["mcpServer"] = json!({"name": server, "source": source});
+    said
 }
 
 /// Has the agent ask for a tool, as `said` has it. Gives what the host is told of the question, who closed
@@ -1206,12 +1552,16 @@ fn a_tool_to_approve_runs_whenever_it_is_asked_for_and_no_other_does() {
     }
     let always = json!(["reject_always", "allow_always", "allow_once"]);
     assert_eq!(asked_for(&mut host, json!({"call": read, "options": always})).2, "2 allow_once", "never for good");
+    let given = claude_asks("mcp__docs__read", "docs", "dynamic");
+    assert_eq!(asked_for(&mut host, json!({"call": read, "ask": given})).2, "0 allow_once", "the session's");
     assert_eq!(asked_for(&mut host, json!({"call": read, "session": "child:1"})).2, "0 allow_once", "a subagent's too");
 
     for (why, said) in [
         ("another tool", json!({"call": claudes("mcp__docs__write")})),
         ("another server", json!({"call": claudes("mcp__other__read")})),
         ("its own", json!({"call": claudes("read")})),
+        ("a server of the person's", json!({"call": read, "ask": claude_asks("mcp__docs__read", "docs", "user")})),
+        ("one written the same", json!({"call": read, "ask": claude_asks("mcp__docs__read", "do/cs", "dynamic")})),
         ("not said whose", json!({"call": {"name": "mcp__docs__read"}})),
         ("only a title", json!({"call": {"rawInput": {"a": 1}}, "ask": {"title": "mcp__docs__read"}})),
         ("another by now", json!({"call": read, "ask": claudes("mcp__other__read")})),
@@ -1268,6 +1618,13 @@ fn a_host_is_told_whose_a_tool_is_and_which_subagent_calls_it() {
     let opencode = json!({"name": "bash", "_meta": {"opencode/child-session": {"id": "ses_2", "title": "Helper"}}});
     for (call, name, origin, server, subagent) in [
         (claudes("mcp__docs__fetch"), json!("fetch"), "server", json!("docs"), json!(null)),
+        (
+            claude_asks("mcp__my_docs__fetch", "my docs", "user"),
+            json!("fetch"),
+            "other_server",
+            json!("my docs"),
+            json!(null),
+        ),
         (claudes("Bash"), json!("Bash"), "agent", json!(null), json!(null)),
         (grok, json!("run_terminal_command"), "agent", json!(null), json!("child:9")),
         (opencode, json!("bash"), "unknown", json!(null), json!("ses_2")),

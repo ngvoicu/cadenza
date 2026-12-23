@@ -15,6 +15,7 @@ pub enum Method {
     Start(Box<Start>),
     Release(Release),
     Prompt(Prompt),
+    Find(Find),
     Cancel,
     Answer(Answer),
     Set(Set),
@@ -68,7 +69,7 @@ pub struct Release {
     pub accept: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Prompt {
     pub text: String,
@@ -78,6 +79,14 @@ pub struct Prompt {
     /// Files whose whole text goes along.
     #[serde(default)]
     pub embed: Vec<PathBuf>,
+    /// What tells it from any other prompt, so that saying it again does not send it again.
+    pub key: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Find {
+    pub key: String,
 }
 
 #[derive(Deserialize)]
@@ -126,6 +135,7 @@ fn to_method(method: &str, params: Json) -> Result<Method, Failure> {
         "start" => Method::Start(of(params)?),
         "release" => Method::Release(of(params)?),
         "prompt" => Method::Prompt(of(params)?),
+        "find" => Method::Find(of(params)?),
         "cancel" => of(params).map(|Nothing {}| Method::Cancel)?,
         "answer" => Method::Answer(of(params)?),
         "set" => Method::Set(of(params)?),

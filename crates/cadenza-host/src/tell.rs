@@ -1,7 +1,7 @@
 //! What the host is told, in JSON.
 
 use cadenza_core::agent::{Build, Doing, Effect, Ending, Level, Speaker, StepStatus, Update};
-use cadenza_core::engine::{By, Drive, Engine, Happening, Reason, Request, Requested};
+use cadenza_core::engine::{By, Drive, Engine, Happening, Outcome, Reason, Request, Requested};
 use cadenza_core::form::{self, Field, Form, Holds, Input};
 use cadenza_core::policy::{Applied, Need, To};
 use cadenza_core::settings::{About, Setting, Value};
@@ -39,6 +39,21 @@ pub fn begun(engine: &Engine) -> Json {
         "fingerprint": drive.map(Drive::fingerprint),
         "settings": settings(engine.settings()),
     }))
+}
+
+/// How things stand, for a host that has come back or is there in the place of the one before.
+pub fn reconnected(engine: &Engine) -> Json {
+    let mut standing = begun(engine);
+    standing["turn"] = json!(engine.turn());
+    standing["requests"] = engine.requests_for_host().into_iter().map(|asked| said(request(asked))).collect();
+    said(standing)
+}
+
+/// How far a turn is: it is under way until it has an ending.
+pub fn turn(turn: u64, ending: Option<Ending>) -> Json {
+    let state = if ending.is_some() { "ended" } else { "began" };
+    let (ending, why) = ending.map(self::ending).unzip();
+    said(json!({"turn": turn, "state": state, "ending": ending, "why": why.flatten()}))
 }
 
 pub fn applied(Applied { part, need, source, why }: &Applied) -> Json {
@@ -104,12 +119,11 @@ pub fn records(records: &Records) -> Json {
 pub fn happening(happening: Happening, is_history: bool) -> Option<(&'static str, Json)> {
     let (method, params) = match happening {
         Happening::TurnBegan { turn, by, text } => {
-            ("turn", json!({"turn": turn, "state": "began", "by": name(by), "text": text}))
+            let mut began = self::turn(turn, None);
+            (began["by"], began["text"]) = (json!(name(by)), json!(text));
+            ("turn", began)
         }
-        Happening::TurnEnded { turn, ending } => {
-            let (ending, why) = self::ending(ending);
-            ("turn", json!({"turn": turn, "state": "ended", "ending": ending, "why": why}))
-        }
+        Happening::TurnEnded { turn, ending } => ("turn", self::turn(turn, Some(ending))),
         Happening::Told { session, turn, update } => {
             let (method, mut params) = self::update(update)?;
             params["session"] = json!(session.to_string());
@@ -120,7 +134,9 @@ pub fn happening(happening: Happening, is_history: bool) -> Option<(&'static str
             (method, params)
         }
         Happening::Asked(request) => ("request", self::request(request)),
-        Happening::Closed { id, by } => ("request_closed", json!({"request": number(id), "by": name(by)})),
+        Happening::Closed { id, by, outcome } => {
+            ("request_closed", json!({"request": number(id), "by": name(by), "outcome": self::outcome(outcome)}))
+        }
         Happening::Drifted { part, wanted, found, is_held } => {
             ("drift", json!({"requirement": part.name(), "wanted": wanted, "found": found, "held": is_held}))
         }
@@ -337,6 +353,19 @@ fn name(by: By) -> &'static str {
         By::Host => "host",
         By::Agent => "agent",
         By::Policy => "policy",
+        By::Timeout => "timeout",
+    }
+}
+
+fn outcome(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Allowed => "allowed",
+        Outcome::Refused => "refused",
+        Outcome::Answered => "answered",
+        Outcome::Declined => "declined",
+        Outcome::SignedIn => "signed_in",
+        Outcome::Failed => "failed",
+        Outcome::Cancelled => "cancelled",
     }
 }
 

@@ -287,14 +287,69 @@ ACP has a field for a tool's name, but none for whose it is. Each agent says it 
   subagent called a tool in this test.
 - **The same server name in the user's settings.** Antigravity, Claude, Grok, Qwen and Vibe called the host's server, and
   Codex the user's. Nothing in Codex's messages tells them apart.
+- **Almost the same name:** `my_docs` from the host, and `my docs` or `my.docs` in the user's settings. Claude writes all
+  of them as `my_docs` in the tool's name, and sometimes called the user's server. It does say which one it is when it
+  asks, in `_meta.claudeCode.mcpServer`. At first Cadenza did not read that and approved the wrong one; a review of the
+  code found it, and now only a server that the session was given is approved. Antigravity, Codex, Grok and Qwen give the
+  exact name. Vibe does not start with two such names.
 - **A rule of the user's in Claude:** with `deny` the tool was not there, with `allow` there was no question, and with
   `ask` nothing in the question showed that it came from a rule.
 
+- **Codex with `approve` required, and the user's server of the same name.** `release` failed with `unmet` until the host
+  accepted `approve`, and the prompt with `held`. The host's server was never asked for its tools, and the user's was. So
+  the host could see it, did not accept, and the model was asked nothing. Without the user's server, the host's was
+  asked for its tools before the first prompt; after `release` the tool was approved and ran.
+
 With the simulated agent, tests also go through a name without a server, a name only in the title, a call that becomes
-another tool's by the time it is asked for, a question with only permanent answers, a new session, and the host going away.
-Seven faults put into the code on purpose were all noticed. [`verify.py`](COMPATIBILITY.md#checking-a-new-version)
+another tool's by the time it is asked for, a question with only permanent answers, a session that is still held, a new
+session, and the host going away.
+Nine faults put into the code on purpose were all noticed. [`verify.py`](COMPATIBILITY.md#checking-a-new-version)
 checks `approve` on new versions too: a Claude made to leave out whose a tool is, and one made to name another server, both
 failed it.
+
+### A request that nobody answers
+
+23 December, simulated model, no terminal. The model called a tool of the host's server, and the host answered nothing,
+with a [`timeout`](crates/cadenza-host/README.md#a-request-that-nobody-answers) of 4 seconds. Agents in the mode that
+[asks](COMPATIBILITY.md#what-runs-without-a-question).
+
+| Agent | `request_closed` | The tool | The turn |
+|---|---|---|---|
+| Antigravity 1.6.3, Claude 0.119.2, Codex 2.17.0, Kimi 2.10.2, Qwen 0.21.10 and 0.31.0, Vibe 3.2.7 | `timeout`, `refused` | did not run | went on and `finished` |
+| Grok 2.0.25 | `timeout`, `refused` | did not run | ended, `cancelled` |
+| OpenCode 2.6.7 | none: it did not ask | ran | `finished` |
+
+With the simulated agent, tests also go through a permission without `reject_once`, a form, a sign-in before `start` is
+answered, and answers sent 6 milliseconds before the time is up to 2 after. Each request was closed once, and an answer
+that came too late got `closed`.
+
+Four agents were also started without any sign-in, network or account. Codex, Kimi and Qwen in both versions asked for
+one before the session began: it was closed as `declined` in time, and `start` failed with “Authentication required”.
+Claude opened a session, and asked after the first prompt. No form of a real agent was left to run out of time.
+
+### A host that goes away
+
+23 December, simulated model, a socket and no terminal. The host sent a prompt with a
+[`key`](crates/cadenza-host/README.md#sending-a-prompt-only-once) and closed the channel without reading the response.
+It listened on the socket again 3 seconds later. The eight agents above, Qwen in both versions:
+
+- **The session was the same,** and the turn had gone on. The request for the tool was waiting in `reconnected`. With
+  OpenCode, which does not ask, the tool had run and the turn had ended.
+- **`find` and the repeated prompt** gave the same turn. The agent received one `session/prompt`, and the tool ran once.
+- **A new prompt** was `held` until `release`.
+
+Then Cadenza was killed while a tool waited for its answer, and a new one resumed the session. `find` said `unknown` for
+that prompt and for one that had finished, and nothing was sent. With each of them the history had both prompts, also
+the one that was cut off. Devin and Muse were not tried: they need a real account.
+
+With the simulated agent, tests also go through a running turn, `busy`, the same text under two keys, another call under
+the same key, a file that has changed since, tools to approve while the host is away, and a host that does not come back:
+the session then ends and leaves no process.
+
+An independent review found three bugs, since fixed: a `release` sent just before the host went away could still let
+tools be approved without it; the time to come back did not run out while something only listened on the socket; and
+with a relative path Cadenza could look for the socket in the wrong place. To check the tests, nineteen faults were put
+into the code on purpose, one at a time. Each made a test fail.
 
 ### Strict policy
 
