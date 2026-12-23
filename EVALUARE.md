@@ -380,8 +380,10 @@ Prin `cadenza-acp --headless`, într-un folder de probă.
 Ajutorul lui Muse explică lipsa întrebărilor: are un model care aprobă apelurile
 (`--approval-judge`, pornit implicit). `muse acp` nu acceptă opțiunea care îl oprește.
 
-Grok 2.0.25 a deschis sesiunea și a pornit serverul de test, dar contul atinsese limita
-de utilizare. Fiecare tură s-a încheiat cu `failed` și cu motivul lui Grok.
+Grok 2.0.25, cu `grok-4.7`, a deschis sesiunea și a pornit serverul de test, dar contul
+atinsese limita de utilizare. La o nouă încercare, o tură a trecut: a rulat `touch` fără să
+întrebe și a creat fișierul. Celelalte s-au încheiat cu `failed` și cu motivul lui Grok.
+Pornit direct, fără Cadenza, a dat același mesaj.
 
 ### Conduși din alt program, 23 decembrie
 
@@ -397,7 +399,7 @@ agenții au avut profil izolat și furnizor local simulat.
 | Devin 3000.18.2, SWE-2.1, cont real | da | da, pentru un instrument MCP al gazdei | da |
 | Muse 1.5.4, cont real | da | nu, Muse [aprobă singur](#muse-și-grok-cu-conturi-reale-23-decembrie) | da |
 | Grok 2.0.25, furnizor simulat | da | da, pentru un instrument MCP al gazdei | neîncercată |
-| Grok 2.0.25, cont real | nu, limita contului era atinsă | nu | nu |
+| Grok 2.0.25, cont real | una singură, restul au atins limita contului | nu, a rulat `touch` fără să întrebe | nu |
 
 Fiecăruia i-am cerut și ceva ce nu poate îndeplini. Pornirea s-a oprit cu motivul exact,
 înaintea oricărui prompt.
