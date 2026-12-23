@@ -250,7 +250,7 @@ mod tests {
     #[test]
     fn it_is_laid_out_again_when_the_width_or_what_there_is_changes() {
         let (mut conversation, mut transcript) = (Conversation::new(true), begun());
-        transcript.person("one two three and a word");
+        transcript.person("one two three and a word", None);
         assert_eq!(shown(&mut conversation, &transcript, 100), ["one two three and a word"]);
         assert_eq!(shown(&mut conversation, &transcript, 12), ["one two", "three and", "a word"]);
 
@@ -264,7 +264,7 @@ mod tests {
 
         // All of another one is there before the next frame.
         transcript.begin("agent", Vec::new());
-        transcript.person("Another");
+        transcript.person("Another", None);
         transcript.error("Broken");
         assert_eq!(shown(&mut conversation, &transcript, 100), ["Another", "Broken"]);
     }

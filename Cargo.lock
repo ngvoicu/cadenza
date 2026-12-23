@@ -371,6 +371,7 @@ dependencies = [
  "base64 0.23.1",
  "cadenza-acp-v1",
  "cadenza-core",
+ "cadenza-host",
  "cadenza-osc7501",
  "ignore",
  "png",
@@ -408,6 +409,16 @@ version = "0.1.0"
 dependencies = [
  "cadenza-osc7501",
  "pulldown-cmark",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "cadenza-host"
+version = "0.1.0"
+dependencies = [
+ "cadenza-core",
+ "cadenza-osc7501",
  "serde",
  "serde_json",
 ]

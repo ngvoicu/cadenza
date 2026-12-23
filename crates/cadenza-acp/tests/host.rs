@@ -1,0 +1,585 @@
+//! The client as a program that drives it sees it: the real program without a terminal, or beside
+//! one, with an agent that does what it is told.
+
+#![allow(clippy::expect_used, clippy::unwrap_used, reason = "a failure here is the test's answer")]
+
+#[allow(dead_code, reason = "the tests of the terminal use the rest")]
+mod support;
+
+use std::io::{BufRead as _, BufReader, Read, Write};
+use std::net::Shutdown;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use support::{FULL_REPLY, Terminal, Wire, fake_agent};
+
+const PATIENCE: Duration = Duration::from_secs(8);
+const DOWN: &str = "\x1b[B";
+const ENTER: &str = "\r";
+const TAB: &str = "\t";
+
+/// Without a terminal, or beside one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Headless,
+    Beside,
+}
+
+const BOTH: [Way; 2] = [Way::Headless, Way::Beside];
+
+/// The program that drives the client. It knows nothing of it but what is written.
+struct Host {
+    program: Program,
+    /// None once it is gone.
+    input: Option<Box<dyn Write>>,
+    socket: Option<UnixStream>,
+    lines: Receiver<Value>,
+    /// All it was told besides answers, and how much of that was looked at.
+    told: Vec<Value>,
+    seen: usize,
+    calls: u64,
+}
+
+enum Program {
+    Headless(Child),
+    Beside(Terminal),
+}
+
+impl Host {
+    fn begin(way: Way) -> Self {
+        Self::begin_with(way, "/nowhere")
+    }
+
+    /// With what the person has set up in `config`.
+    fn begin_with(way: Way, config: &str) -> Self {
+        let mut socket = None;
+        let (program, output, input): (_, Box<dyn Read + Send>, Box<dyn Write>) = match way {
+            Way::Headless => {
+                let mut command = Command::new(env!("CARGO_BIN_EXE_cadenza-acp"));
+                command.arg("--headless").env("XDG_CONFIG_HOME", config);
+                let pipes = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+                let mut child = pipes.spawn().unwrap();
+                let (output, input) = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
+                (Program::Headless(child), Box::new(output), Box::new(input))
+            }
+            Way::Beside => {
+                let name = format!("cadenza-host-{:?}-{}", std::thread::current().id(), std::process::id());
+                let path = std::env::temp_dir().join(name.replace(['(', ')'], ""));
+                let listener = UnixListener::bind(&path).unwrap();
+                let args = ["--host", path.to_str().unwrap()];
+                let terminal = Terminal::run_client(&args, &[("XDG_CONFIG_HOME", config)], Some(FULL_REPLY), "");
+                let (stream, _) = listener.accept().unwrap();
+                std::fs::remove_file(&path).unwrap();
+                socket = Some(stream.try_clone().unwrap());
+                (Program::Beside(terminal), Box::new(stream.try_clone().unwrap()), Box::new(stream))
+            }
+        };
+        let (sender, lines) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                sender.send(serde_json::from_str(&line).expect("a message a line")).ok();
+            }
+        });
+        Self { program, input: Some(input), socket, lines, told: Vec::new(), seen: 0, calls: 0 }
+    }
+
+    /// Starts a session with the fake agent, that has these `args`, as `more` has it besides.
+    fn start(&mut self, args: &[&str], more: Value) -> Value {
+        let mut params = json!({"protocol": 1, "agent": {"command": fake_agent(), "args": args}, "cwd": folder()});
+        params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        self.call("start", params)
+    }
+
+    /// One that is let go on right away.
+    fn started(way: Way, args: &[&str], more: Value) -> Self {
+        let mut host = Self::begin(way);
+        host.start(args, more);
+        host.call("release", json!({}));
+        host
+    }
+
+    fn write(&mut self, line: &str) {
+        writeln!(self.input.as_mut().expect("it is there"), "{line}").expect("it is read");
+    }
+
+    /// What was answered: the result, or the error.
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        self.calls += 1;
+        let id = self.calls;
+        self.write(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string());
+        loop {
+            let mut said = self.next().unwrap_or_else(|| panic!("no answer to {method}: {:#?}", self.told));
+            if said["id"] == id {
+                assert!(said["result"].is_null() != said["error"].is_null(), "{said}");
+                return if said["error"].is_null() { said["result"].take() } else { said["error"].take() };
+            }
+            self.told.push(said);
+        }
+    }
+
+    /// Why a call came to nothing, in a word.
+    fn refused(&mut self, method: &str, params: Value) -> String {
+        let answer = self.call(method, params);
+        answer["data"]["reason"].as_str().unwrap_or_else(|| panic!("{method} went through: {answer}")).to_owned()
+    }
+
+    fn next(&self) -> Option<Value> {
+        self.lines.recv_timeout(PATIENCE).ok()
+    }
+
+    /// The next thing it is told by `method` that has all of `like` in it.
+    #[track_caller]
+    fn told(&mut self, method: &str, like: Value) -> Value {
+        loop {
+            while self.seen < self.told.len() {
+                let told = &self.told[self.seen];
+                self.seen += 1;
+                let has_all = like.as_object().unwrap().iter().all(|(key, value)| told["params"][key] == *value);
+                if told["method"] == method && has_all {
+                    return told["params"].clone();
+                }
+            }
+            match self.next() {
+                Some(told) => self.told.push(told),
+                None => panic!("not told of {method} {like}: {:#?}", self.told),
+            }
+        }
+    }
+
+    /// Has the agent do `prompt` to its end. Gives how that was.
+    #[track_caller]
+    fn turn(&mut self, prompt: &str) -> String {
+        let turn = self.call("prompt", json!({"text": prompt}))["turn"].clone();
+        let ended = self.told("turn", json!({"turn": turn, "state": "ended"}));
+        ended["ending"].as_str().unwrap().to_owned()
+    }
+
+    fn terminal(&mut self) -> &mut Terminal {
+        match &mut self.program {
+            Program::Beside(terminal) => terminal,
+            Program::Headless(_) => panic!("there is none"),
+        }
+    }
+
+    /// Goes away without a word.
+    fn leave(&mut self) {
+        self.input = None;
+        // The thread that reads would hold it open.
+        self.socket.take().map(|socket| socket.shutdown(Shutdown::Both));
+    }
+
+    /// Waits for the client to end. Gives its exit code, and all that was told until then.
+    fn ended(mut self) -> (u32, Vec<Value>) {
+        while let Ok(told) = self.lines.recv_timeout(PATIENCE) {
+            self.told.push(told);
+        }
+        let code = match self.program {
+            Program::Headless(mut child) => {
+                let started = Instant::now();
+                while child.try_wait().unwrap().is_none() {
+                    assert!(started.elapsed() < PATIENCE, "it does not end");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                u32::try_from(child.wait().unwrap().code().expect("not by a signal")).unwrap()
+            }
+            Program::Beside(terminal) => terminal.ended().0,
+        };
+        (code, self.told)
+    }
+}
+
+fn folder() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Everything goes to the host, whether there is a terminal or not.
+fn all_to_host() -> Value {
+    json!({"requests": {"permissions": "host", "forms": "host", "sign_in": "host"}})
+}
+
+/// All that the agent said to `told`, in one.
+fn words(told: &[Value]) -> String {
+    let said = told.iter().filter(|it| it["method"] == "message" && it["params"]["by"] == "agent");
+    said.filter_map(|it| it["params"]["text"].as_str()).collect()
+}
+
+#[test]
+fn a_session_is_driven_in_the_same_words_with_a_terminal_and_without() {
+    let [headless, beside] = BOTH.map(|way| {
+        let mut host = Host::begin(way);
+        let begun = host.start(&[], json!({"policy": all_to_host()}));
+        assert_eq!((&begun["session"], &begun["agent"]["name"]), (&json!("sess/root:1"), &json!("fake-agent")));
+        assert_eq!((&begun["applied"], &begun["settings"][0]["value"]), (&json!([]), &json!("fake-1")));
+        assert_eq!(host.refused("prompt", json!({"text": "work"})), "held");
+        assert_eq!(host.call("release", json!({})), json!({}));
+
+        assert_eq!(host.turn("work"), "finished");
+        let turn = host.call("prompt", json!({"text": "wait"}))["turn"].clone();
+        host.told("tool", json!({"turn": turn, "title": "sleep", "status": "running"}));
+        assert_eq!(host.refused("prompt", json!({"text": "more"})), "busy");
+        host.call("cancel", json!({}));
+        host.told("turn", json!({"turn": turn, "ending": "cancelled"}));
+
+        host.call("prompt", json!({"text": "permit"}));
+        let asked = host.told("request", json!({"kind": "permission", "to": "host"}));
+        assert_eq!(asked["tool"]["input"]["command"], "cargo publish --token \"$TOKEN\"");
+        assert_eq!(asked["options"][0], json!({"id": "yes", "name": "Allow once", "effect": "allow_once"}));
+        let answer = json!({"request": asked["request"], "option": "yes"});
+        assert_eq!(host.refused("answer", json!({"request": asked["request"], "option": "maybe"})), "invalid");
+        assert_eq!(host.call("answer", answer.clone()), json!({}));
+        assert_eq!(host.refused("answer", answer), "closed");
+        host.told("turn", json!({"ending": "finished"}));
+
+        host.call("prompt", json!({"text": "question"}));
+        let asked = host.told("request", json!({"kind": "form"}));
+        assert_eq!(asked["fields"][0], json!({"name": "branch", "label": "Branch", "required": true, "takes": "text"}));
+        let answer = |content: Value| json!({"request": asked["request"], "content": content});
+        assert_eq!(host.refused("answer", answer(json!({"push": true}))), "invalid");
+        host.call("answer", answer(json!({"branch": "main", "push": true})));
+        host.told("turn", json!({"ending": "finished"}));
+
+        assert_eq!(host.call("set", json!({"setting": "model", "value": "fake-2-mini"})), json!({}));
+        assert_eq!(host.refused("set", json!({"setting": "model", "value": "locked"})), "refused");
+        assert_eq!(host.refused("set", json!({"setting": "model", "value": "none"})), "invalid");
+        host.call("close", json!({}));
+        let (code, told) = host.ended();
+        assert_eq!(code, 0, "{way:?}");
+        told
+    });
+    assert_eq!(headless, beside);
+    let said = words(&headless);
+    for expected in ["Mended.\nIt was a typo.", r#"Chose "yes""#, r#""branch":"main","push":true"#] {
+        assert!(said.contains(expected), "{expected:?} is not in {said:?}");
+    }
+    assert_eq!(headless.last().unwrap()["method"], "ended");
+}
+
+#[test]
+fn a_session_that_cannot_be_as_it_has_to_is_not_begun() {
+    for way in BOTH {
+        let wire = Wire::of(&format!("unmet-{way:?}"));
+        let of = |mode: &str, need: &str| {
+            json!({"policy": {"system_prompt": {"mode": mode, "text": "Be brief", "need": need},
+                "effort": {"value": "none", "need": "preferred"}}})
+        };
+        let args = |capabilities| ["--log", wire.path(), "--capabilities", capabilities];
+        let appends = r#"{"sessionCapabilities": {"systemPrompt": {}}}"#;
+
+        let mut host = Host::begin(way);
+        let unmet = host.start(&args(appends), of("override", "required"));
+        assert_eq!(unmet["data"]["reason"], "unmet");
+        assert_eq!(unmet["data"]["unmet"][0]["requirement"], "system_prompt");
+        assert_eq!(unmet["message"], "system_prompt: fake_agent takes no system prompt in place of its own");
+        assert_eq!((host.ended().0, wire.methods()), (1, vec!["initialize".to_owned()]));
+
+        let mut host = Host::begin(way);
+        let met = host.start(&args(appends), of("append", "required"));
+        let sources: Vec<_> =
+            met["applied"].as_array().unwrap().iter().map(|it| it["source"].as_str().unwrap()).collect();
+        assert_eq!(sources, ["agent", "none"], "{met}");
+        assert_eq!((host.call("release", json!({})), host.turn("hello")), (json!({}), "finished".to_owned()));
+        assert_eq!(wire.sent("session/new")[0]["systemPrompt"]["content"][0]["text"], "Be brief");
+        host.call("close", json!({}));
+        assert_eq!(host.ended().0, 0);
+    }
+}
+
+#[test]
+fn what_is_wrong_with_a_start_is_said_before_the_agent_is_started() {
+    let wire = Wire::of("wrong");
+    let args = ["--log", wire.path()];
+    let wrong = [
+        (json!({"policy": {"sistem_prompt": 1}}), "unknown field `sistem_prompt`"),
+        (json!({"protocol": 2}), "protocol 2 is not known"),
+        (json!({"cwd": "here"}), "cwd: it has to be the whole path"),
+        (json!({"agent": {"name": "nobody"}}), "there is no \"nobody\", but agy, claude"),
+        (json!({"servers": {"a": {"command": "sh", "trust": true}}}), "unknown field `trust` in \"a\""),
+        (json!({"policy": {"requests": {"permissions": "terminal"}}}), "no terminal here to ask in"),
+        (json!({"policy": {"tools": {"allow": {"a": ["b"]}}}}), "there is no server \"a\""),
+    ];
+    for (more, why) in wrong {
+        let mut host = Host::begin(Way::Headless);
+        let answer = host.start(&args, more);
+        assert!(answer["message"].as_str().unwrap().contains(why), "{answer}");
+        assert_eq!(host.ended().0, 2);
+    }
+    let mut host = Host::begin(Way::Headless);
+    host.write("{");
+    assert_eq!(host.next().unwrap()["error"]["data"]["reason"], "parse");
+    let mut host = Host::begin(Way::Headless);
+    assert_eq!(host.refused("prompt", json!({"text": "a"})), "not_started");
+    let mut host = Host::begin(Way::Headless);
+    host.leave();
+    assert_eq!(host.ended().0, 2, "it is gone before it said anything");
+    assert_eq!(wire.methods(), Vec::<String>::new());
+}
+
+#[test]
+fn an_agent_that_fails_at_its_start_is_told_of() {
+    for way in BOTH {
+        let mut host = Host::begin(way);
+        let answer = host.start(&[], json!({"agent": {"command": "/no/such-agent"}}));
+        assert_eq!(answer["data"]["reason"], "failed", "{answer}");
+        let (code, told) = host.ended();
+        assert_eq!((code, &told.last().unwrap()["method"]), (1, &json!("ended")));
+        assert!(told.last().unwrap()["params"]["failure"].is_string());
+    }
+}
+
+#[test]
+fn a_request_is_answered_where_it_goes_and_nowhere_else() {
+    let policy = json!({"policy": {"requests": {"permissions": "host", "forms": "terminal"}}});
+    let mut host = Host::started(Way::Beside, &[], policy);
+    host.call("prompt", json!({"text": "permit"}));
+    let asked = host.told("request", json!({"to": "host"}));
+    host.terminal().wait_root("blocked permission cargo publish");
+    host.terminal().wait_screen("not here, but where it was started from");
+    host.terminal().press(&format!("{TAB}{DOWN}{ENTER}"));
+    host.terminal().press("mine");
+    host.terminal().wait_screen("mine");
+    host.call("answer", json!({"request": asked["request"], "option": "no"}));
+    host.told("request_closed", json!({"request": asked["request"], "by": "host"}));
+    host.told("turn", json!({"ending": "finished"}));
+    // What is typed and what the host says come by two ways, in no order.
+    host.terminal().press("\x03");
+    host.terminal().wait("the draft to be gone", |held| !held.shows("mine"));
+
+    host.call("prompt", json!({"text": "question"}));
+    let asked = host.told("request", json!({"kind": "form", "to": "terminal"}));
+    let answer = json!({"request": asked["request"], "content": {"branch": "main"}});
+    assert_eq!(host.refused("answer", answer), "not_yours");
+    host.terminal().wait_screen("enter confirm");
+    host.terminal().press(&format!("dev{}{ENTER}", DOWN.repeat(2)));
+    host.told("request_closed", json!({"by": "person"}));
+    host.told("turn", json!({"ending": "finished"}));
+    assert!(words(&host.told).contains(r#""branch":"dev""#));
+
+    let mut host = Host::started(Way::Headless, &[], json!({"policy": {"requests": {"permissions": "refuse"}}}));
+    host.call("prompt", json!({"text": "permit"}));
+    host.told("request", json!({"to": "refuse"}));
+    host.told("request_closed", json!({"by": "policy"}));
+    host.told("message", json!({"text": r#"Chose "no""#}));
+}
+
+#[test]
+fn the_person_takes_part_once_the_host_lets_them() {
+    let mut host = Host::begin(Way::Beside);
+    host.start(
+        &[],
+        json!({"policy": {"model": {"value": "fake-1", "locked": true}, "commands": {"allow": ["compact"]}}}),
+    );
+    host.terminal().wait_root("idle");
+    host.terminal().press(&format!("hello{ENTER}"));
+    host.terminal().wait_screen("Nothing can be asked yet");
+    host.call("release", json!({}));
+    host.terminal().press(ENTER);
+    let turn = host.told("turn", json!({"state": "began"}));
+    assert_eq!((&turn["by"], &turn["text"]), (&json!("person"), &json!("hello")));
+    host.told("turn", json!({"state": "ended"}));
+
+    assert_eq!(host.turn("from afar"), "finished");
+    host.terminal().wait_screen("You said: from afar");
+    host.terminal().press(&format!("/plan it{ENTER}"));
+    host.terminal().wait_screen("leaves this command out");
+    host.terminal().press(&format!("\x03/new{ENTER}"));
+    host.terminal().wait_screen("no other can be opened here");
+    host.terminal().press(&format!("/model fake-2-mini{ENTER}"));
+    host.terminal().wait_screen("keeps it as it is");
+    host.terminal().press("\x03\x03");
+    let (code, told) = host.ended();
+    assert_eq!((code, &told.last().unwrap()["method"]), (0, &json!("ended")));
+}
+
+#[test]
+fn a_session_is_signed_in_for_before_it_begins() {
+    let mut host = Host::begin(Way::Headless);
+    host.write(
+        &json!({"jsonrpc": "2.0", "id": "a", "method": "start", "params":
+            {"protocol": 1, "agent": {"command": fake_agent(), "args": ["--auth"]}, "cwd": folder()}})
+        .to_string(),
+    );
+    let asked = host.told("request", json!({"kind": "sign_in"}));
+    assert_eq!(asked["ways"], json!([{"id": "browser", "name": "Sign in with a browser", "needs_terminal": false}]));
+    host.told("state", json!({"records": [{"state": "blocked", "kind": "auth", "message": "Sign in to fake_agent"}]}));
+    host.call("answer", json!({"request": "sign_in", "way": "browser"}));
+    let begun = std::iter::from_fn(|| host.next()).find(|told| told["id"] == "a").unwrap();
+    assert_eq!(begun["result"]["session"], "sess/root:1");
+}
+
+#[test]
+fn once_the_host_is_gone_nothing_is_left_behind() {
+    for (at, way) in BOTH.into_iter().flat_map(|way| ["idle", "wait", "permit"].map(|at| (at, way))) {
+        let wire = Wire::of(&format!("gone-{at}-{way:?}"));
+        let mut host = Host::started(way, &["--log", wire.path()], json!({"policy": all_to_host()}));
+        if at != "idle" {
+            host.call("prompt", json!({"text": at}));
+            host.told(if at == "wait" { "tool" } else { "request" }, json!({}));
+        }
+        let said = wire.prompts().len();
+        host.leave();
+        let (code, _) = host.ended();
+        assert_eq!((code, wire.prompts().len()), (0, said), "{at} {way:?}");
+        assert!(!is_running(wire.path()), "{at} {way:?}");
+    }
+}
+
+/// Whether anything runs that has `argument` in its command.
+fn is_running(argument: &str) -> bool {
+    let all = Command::new("ps").args(["-A", "-o", "command"]).output().unwrap().stdout;
+    String::from_utf8_lossy(&all).contains(argument)
+}
+
+#[test]
+fn the_person_goes_on_without_the_host_where_it_says_so() {
+    let mut policy = all_to_host();
+    policy["on_disconnect"] = json!("refuse");
+    let mut host = Host::started(Way::Beside, &[], json!({"policy": policy}));
+    host.call("prompt", json!({"text": "permit"}));
+    host.told("request", json!({}));
+    host.leave();
+    let Program::Beside(mut terminal) = host.program else { panic!("there is a terminal") };
+    terminal.wait_screen(r#"Chose "no""#);
+    terminal.press(&format!("hello{ENTER}"));
+    terminal.wait_screen("You said: hello");
+    assert_eq!(terminal.leave().0, 0);
+}
+
+#[test]
+fn work_stops_when_a_setting_does_not_stay_as_it_has_to() {
+    for (way, need) in BOTH.into_iter().flat_map(|way| ["required", "preferred"].map(|need| (way, need))) {
+        let locked = json!({"policy": {"model": {"value": "fake-1", "locked": true, "need": need}}});
+        let mut host = Host::started(way, &[], locked);
+        host.call("prompt", json!({"text": "take another model"}));
+        let drift = host.told("drift", json!({"requirement": "model", "wanted": "fake-1", "found": "fake-2-mini"}));
+        assert_eq!(drift["held"], need == "required");
+        if need == "preferred" {
+            host.call("cancel", json!({}));
+            host.told("turn", json!({"ending": "cancelled"}));
+            assert_eq!(host.turn("hello"), "finished");
+            continue;
+        }
+        host.told("turn", json!({"ending": "cancelled"}));
+        assert_eq!(host.refused("prompt", json!({"text": "hello"})), "held");
+        assert_eq!(host.refused("release", json!({})), "unmet");
+        host.call("set", json!({"setting": "model", "value": "fake-1"}));
+        assert_eq!((host.call("release", json!({})), host.turn("hello")), (json!({}), "finished".to_owned()));
+    }
+}
+
+#[test]
+fn a_session_of_before_is_gone_on_with_under_the_policy_it_was_made_under() {
+    let policy = json!({"system_prompt": {"mode": "append", "text": "Be brief"}});
+    let can = r#"{"loadSession": true, "sessionCapabilities": {"systemPrompt": {}}}"#;
+    let args = ["--capabilities", can];
+    let mut first = Host::begin(Way::Headless);
+    let fingerprint = first.start(&args, json!({"policy": policy}))["fingerprint"].clone();
+    for (fingerprint, is_met) in [(fingerprint, true), (json!("0123456789abcdef"), false), (Value::Null, false)] {
+        let mut host = Host::begin(Way::Headless);
+        let session = json!({"id": "calm-otter", "fingerprint": fingerprint});
+        let answer = host.start(&args, json!({"policy": policy, "session": session}));
+        if !is_met {
+            assert_eq!(answer["data"]["unmet"][0]["requirement"], "session", "{answer}");
+            continue;
+        }
+        let history = host.told("message", json!({"by": "agent"}));
+        assert_eq!((&history["text"], &history["history"]), (&json!("It is **mended**."), &json!(true)));
+        assert_eq!(host.refused("release", json!({})), "unmet");
+        assert_eq!(host.call("release", json!({"accept": ["session"]})), json!({}));
+        assert_eq!(host.turn("Go on"), "finished");
+        assert_eq!(host.told.last().unwrap()["params"]["history"], Value::Null);
+    }
+}
+
+#[test]
+fn a_server_of_the_host_is_not_taken_to_work_until_the_host_says_so() {
+    let wire = Wire::of("given");
+    let mut host = Host::begin(Way::Headless);
+    let servers = json!({"host": {"command": "sh", "args": ["-c", "exit 1"], "env": {"KEY": "a"}}});
+    let begun = host.start(&["--log", wire.path()], json!({"servers": servers}));
+    assert_eq!(
+        (&begun["applied"][0]["requirement"], &begun["applied"][0]["source"]),
+        (&json!("servers"), &json!("given"))
+    );
+    let unmet = host.call("release", json!({}));
+    assert_eq!(unmet["data"]["unmet"][0]["requirement"], "servers");
+    assert_eq!(host.refused("prompt", json!({"text": "servers"})), "held");
+    assert_eq!(host.refused("release", json!({"accept": ["server"]})), "invalid");
+    host.call("release", json!({"accept": ["servers"]}));
+    assert_eq!((host.turn("servers"), wire.prompts().len()), ("finished".to_owned(), 1));
+    assert!(words(&host.told).contains("/bin/sh"));
+}
+
+#[test]
+fn what_the_person_has_set_up_is_there_only_as_the_policy_has_it() {
+    let config = std::env::temp_dir().join(format!("cadenza-config-{}", std::process::id()));
+    std::fs::create_dir_all(config.join("cadenza")).unwrap();
+    let write = |name: &str, what: Value| std::fs::write(config.join("cadenza").join(name), what.to_string()).unwrap();
+    write("agents.json", json!({"agents": {"opencode": {"command": fake_agent()}}}));
+    write(
+        "mcp.json",
+        json!({"mcpServers": {"both": {"command": "/usr/bin/false"}, "own": {"command": "/usr/bin/false"}}}),
+    );
+
+    let of_host = r#""both" "/usr/bin/true" [] []"#;
+    let with_own = format!(r#""own" "/usr/bin/false" [] [], {of_host}"#);
+    for (policy, servers) in [(json!({}), &*with_own), (json!({"inherit": {"need": "preferred"}}), of_host)] {
+        let mut host = Host::begin_with(Way::Headless, config.to_str().unwrap());
+        let is_empty = policy != json!({});
+        let start = json!({"protocol": 1, "agent": {"name": "opencode"}, "cwd": folder(), "policy": policy,
+            "servers": {"both": {"command": "/usr/bin/true"}}});
+        let begun = host.call("start", start);
+        let parts: Vec<_> = begun["applied"].as_array().unwrap().iter().map(|it| it["requirement"].clone()).collect();
+        host.call("release", json!({"accept": parts}));
+
+        host.turn("servers");
+        assert_eq!(words(&host.told), format!("Given: {servers}"));
+
+        host.told.clear();
+        host.seen = 0;
+        host.turn("environment");
+        let environment: Value = serde_json::from_str(&words(&host.told)).unwrap();
+        let empty = environment["OPENCODE_CONFIG_DIR"].as_str().map(PathBuf::from);
+        assert_eq!(empty.is_some(), is_empty, "{environment}");
+        if let Some(empty) = &empty {
+            assert_eq!(std::fs::read_dir(empty).unwrap().count(), 0);
+        }
+        host.call("close", json!({}));
+        assert_eq!(host.ended().0, 0);
+        assert!(empty.is_none_or(|empty| !empty.exists()), "it stays behind");
+    }
+    std::fs::remove_dir_all(config).unwrap();
+}
+
+/// The one that is written down for others to go by.
+#[test]
+fn the_example_of_a_host_drives_a_session() {
+    let example = folder().join("examples/host.py");
+    let agent = fake_agent();
+    let args = [example.to_str().unwrap(), "--cadenza", env!("CARGO_BIN_EXE_cadenza-acp"), "--command", "--allow"];
+    let asks = ["--fill", r#"{"branch": "main"}"#, "--limit", "1", &agent, "permit", "question", "wait"];
+    let expected = [
+        r#"Chose "yes""#,
+        "[finished]",
+        r#"Answer: {"action":"accept","content":{"branch":"main"}}"#,
+        "[finished]",
+        "",
+        "[cancelled]",
+    ];
+
+    let mut command = Command::new("python3");
+    command.args([&args[..], &asks].concat()).env("XDG_CONFIG_HOME", "/nowhere");
+    let output = command.output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().collect::<Vec<_>>(), expected);
+
+    let mut terminal = Terminal::run_program("python3", &[&args[..], &["--beside"], &asks].concat());
+    // Only once the client has given the terminal back.
+    terminal.wait_screen("[cancelled]");
+    for line in expected {
+        terminal.wait_screen(line);
+    }
+    assert_eq!(terminal.ended().0, 1, "a turn did not finish");
+}

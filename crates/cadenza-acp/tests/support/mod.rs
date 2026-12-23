@@ -85,25 +85,35 @@ impl Wire {
 
     /// The same, with the work in `folder`.
     pub fn start_in(&self, folder: &Path, args: &[&str], capabilities: &str) -> Terminal {
-        let (agent, log) = (fake_agent(), self.0.to_str().expect("a path in UTF-8"));
+        let (agent, log) = (fake_agent(), self.path());
         let agent = ["--", &agent, "--log", log, "--capabilities", capabilities];
-        Terminal::run_client_in(folder, &[args, &agent].concat(), &[], Some(FULL_REPLY), "")
+        Terminal::run_in(folder, CLIENT, &[args, &agent].concat(), &[], Some(FULL_REPLY), "")
+    }
+
+    /// Where it writes that down.
+    pub fn path(&self) -> &str {
+        self.0.to_str().expect("a path in UTF-8")
     }
 
     /// What was in every prompt, in order.
     pub fn prompts(&self) -> Vec<Value> {
-        let sent = self.sent().into_iter().filter(|message| message["method"] == "session/prompt");
-        sent.map(|mut message| message["params"]["prompt"].take()).collect()
+        self.sent("session/prompt").into_iter().map(|mut sent| sent["prompt"].take()).collect()
     }
 
-    fn sent(&self) -> Vec<Value> {
+    /// What was given with every call of `method`, in order.
+    pub fn sent(&self, method: &str) -> Vec<Value> {
+        let sent = self.all().into_iter().filter(|message| message["method"] == method);
+        sent.map(|mut message| message["params"].take()).collect()
+    }
+
+    fn all(&self) -> Vec<Value> {
         let log = std::fs::read_to_string(&self.0).unwrap_or_default();
         log.split_inclusive('\n').map_while(|line| serde_json::from_str(line).ok()).collect()
     }
 
     /// Every method that was called, in order.
     pub fn methods(&self) -> Vec<String> {
-        self.sent().iter().filter_map(|message| Some(message["method"].as_str()?.to_owned())).collect()
+        self.all().iter().filter_map(|message| Some(message["method"].as_str()?.to_owned())).collect()
     }
 
     /// Every response there was, in order: which request it is to, and what it says.
@@ -114,7 +124,7 @@ impl Wire {
             let said = said.into_iter().find_map(Value::as_str).map_or_else(|| message.to_string(), str::to_owned);
             message["method"].is_null().then(|| Some((message["id"].as_u64()?, said)))?
         };
-        self.sent().iter().filter_map(answer).collect()
+        self.all().iter().filter_map(answer).collect()
     }
 }
 
@@ -144,17 +154,24 @@ impl Terminal {
 
     /// Runs the client as `args` say, with `env` besides what is around.
     pub fn run_client(args: &[&str], env: &[(&str, &str)], reply: Option<&'static str>, typed: &str) -> Self {
-        Self::run_client_in(Path::new(HERE), args, env, reply, typed)
+        Self::run_in(Path::new(HERE), CLIENT, args, env, reply, typed)
     }
 
-    fn run_client_in(
+    /// Runs another program that starts the client.
+    #[allow(dead_code, reason = "only the tests of the channel to a host use it")]
+    pub fn run_program(program: &str, args: &[&str]) -> Self {
+        Self::run_in(Path::new(HERE), program, args, &[], Some(FULL_REPLY), "")
+    }
+
+    fn run_in(
         folder: &Path,
+        program: &str,
         args: &[&str],
         env: &[(&str, &str)],
         reply: Option<&'static str>,
         typed: &str,
     ) -> Self {
-        let mut command = CommandBuilder::new(CLIENT);
+        let mut command = CommandBuilder::new(program);
         command.args(args);
         command.cwd(folder);
         command.env("TERM", "xterm-256color");

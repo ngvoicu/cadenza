@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 cadenza-acp-v1 = { path = "crates/cadenza-acp-v1" }
 cadenza-core = { path = "crates/cadenza-core" }
+cadenza-host = { path = "crates/cadenza-host" }
 cadenza-osc7501 = { path = "crates/cadenza-osc7501" }
 
 agent-client-protocol = { version = "5.10", features = ["process"] }

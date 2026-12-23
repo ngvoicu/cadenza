@@ -1,7 +1,6 @@
 //! The client in a terminal: what is on the screen, and what the keys do.
 
 mod app;
-mod attached;
 mod choose;
 mod code;
 mod conversation;
@@ -24,8 +23,8 @@ use std::sync::mpsc::RecvTimeoutError;
 
 use cadenza_core::agent::SessionId;
 use cadenza_core::config::{AgentProfile, McpServer};
-use cadenza_core::engine::Engine;
 use cadenza_core::text;
+use cadenza_host::Host;
 use cadenza_osc7501::{AppName, Records, Reporter, State};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste, Event as Input};
@@ -34,7 +33,8 @@ use ratatui::crossterm::terminal::SetTitle;
 
 use crate::clipboard::System;
 use crate::files::Files;
-use crate::launch::Launch;
+use crate::host::{Heard, Hosted};
+use crate::launch::{Launch, Setup};
 use crate::platform;
 use app::{App, SPIN};
 use events::{Event, Events};
@@ -53,16 +53,23 @@ pub struct Ended {
     pub resume: Option<String>,
 }
 
-/// Runs one of `agents` until the person leaves, the one they choose when there are more. It is
-/// given `servers`.
-pub fn run(agents: Vec<Launch>, servers: Vec<McpServer>) -> io::Result<Ended> {
+/// Which session it is to be.
+pub enum Session {
+    /// One of the person's own, with one of `agents`: the one they choose when there are more.
+    Own { agents: Vec<Launch>, servers: Vec<McpServer> },
+    /// One that another program drives, and the person takes part in.
+    Hosted(Box<Hosted>),
+}
+
+/// Runs `session` until the person leaves, or the program that drives it ends it.
+pub fn run(session: Session) -> io::Result<Ended> {
     let mut terminal = ratatui::init();
-    let ended = run_in(&mut terminal, agents, servers);
+    let ended = run_in(&mut terminal, session);
     ratatui::restore();
     ended
 }
 
-fn run_in(terminal: &mut DefaultTerminal, mut agents: Vec<Launch>, servers: Vec<McpServer>) -> io::Result<Ended> {
+fn run_in(terminal: &mut DefaultTerminal, session: Session) -> io::Result<Ended> {
     // Before the keys are read: the terminal's answer comes in with them.
     let mut answer = platform::ask_terminal()?;
     let mut reporter = Reporter::new(APP, answer.support);
@@ -70,13 +77,29 @@ fn run_in(terminal: &mut DefaultTerminal, mut agents: Vec<Launch>, servers: Vec<
     let (sender, events) = events::watch()?;
     let cwd = std::env::current_dir()?;
     let footer = Footer::new(cwd.clone());
-    if agents.len() > 1 {
-        let typed = std::mem::take(&mut answer.typed);
-        agents = choose::agent(terminal, &events, agents, &footer, &typed)?.into_iter().collect();
-    }
-    let Some(launch) = agents.pop() else { return Ok(Ended::default()) };
+    let mut launch = None;
+    let mut host = None;
+    let setup = match session {
+        Session::Own { mut agents, servers } => {
+            if agents.len() > 1 {
+                let typed = std::mem::take(&mut answer.typed);
+                agents = choose::agent(terminal, &events, agents, &footer, &typed)?.into_iter().collect();
+            }
+            let Some(chosen) = agents.pop() else { return Ok(Ended::default()) };
+            let chosen = launch.insert(chosen);
+            let session = chosen.resume.as_deref().map(SessionId::from);
+            Setup { agent: chosen.agent.clone(), servers, session, drive: None, empty: None }
+        }
+        Session::Hosted(hosted) => {
+            let hears = sender.clone();
+            let (setup, driving) = hosted.begin(move |heard| hears.send(Event::Host(heard)).is_ok());
+            host = Some(driving);
+            setup
+        }
+    };
 
-    let name = &launch.agent.name;
+    let agent = setup.agent.clone();
+    let name = &agent.name;
     let title = cwd.file_name().map_or_else(|| cwd.display().to_string(), |name| name.to_string_lossy().into_owned());
     execute!(terminal.backend_mut(), EnableBracketedPaste, SetTitle(text::line(&format!("{name} · {title}"))))?;
 
@@ -84,20 +107,22 @@ fn run_in(terminal: &mut DefaultTerminal, mut agents: Vec<Launch>, servers: Vec<
     let files = sender.clone();
     let files = Files::new(cwd.clone(), move |found| drop(files.send(Event::Files(found))));
     let tell = move |event| drop(sender.send(Event::Agent(Box::new(event))));
-    let (agent, thread) = cadenza_acp_v1::start(launch.agent.clone(), cwd, tell);
-    let session = launch.resume.as_deref().map(SessionId::from);
-    let engine = Engine::new(name.clone(), servers, session, agent);
+    let (engine, process) = setup.begin(cwd, tell);
     let mut app = App::new(engine, footer, files, System::default(), &answer.typed);
-    let ended = follow(terminal, &events, &launch.agent, &mut app, &mut reporter);
+    let ended = follow(terminal, &events, &agent, &mut app, &mut host, &mut reporter);
 
     // A terminal that is gone takes neither, and there is nothing more to do about it.
     reporter.sync(&Records::new(), terminal.backend_mut()).ok();
     execute!(terminal.backend_mut(), DisableBracketedPaste, SetTitle("")).ok();
-    let failure = app.engine.failure().map(str::to_owned);
-    let resume = app.engine.resumable().map(|session| launch.resuming(&session.to_string()));
+    let failure = host.as_ref().and_then(Host::failure).or(app.engine.failure()).map(str::to_owned);
+    let session = app.engine.resumable().map(ToString::to_string);
+    let resume = launch.zip(session).map(|(launch, session)| launch.resuming(&session));
     // With the app goes the way to the agent, which ends its process.
     drop(app);
-    thread.join().ok();
+    process.wait();
+    if let Some(host) = host {
+        host.end(failure.as_deref());
+    }
     ended.map(|()| Ended { failure, resume })
 }
 
@@ -108,6 +133,7 @@ fn follow(
     events: &Events,
     agent: &AgentProfile,
     app: &mut App,
+    host: &mut Option<Host>,
     reporter: &mut Reporter,
 ) -> io::Result<()> {
     const MAX_PER_FRAME: usize = 256;
@@ -133,7 +159,22 @@ fn follow(
                 Event::Terminal(_) => {}
                 Event::Agent(event) => app.agent(*event),
                 Event::Files(files) => app.files(files),
+                Event::Host(Heard::Line(line)) => {
+                    if let Some(host) = host {
+                        host.hear(&mut app.engine, &line);
+                    }
+                    app.settle();
+                }
+                Event::Host(Heard::Gone) => {
+                    *host = None;
+                    app.leaving = !app.engine.host_left();
+                    app.settle();
+                }
                 Event::End => app.leaving = true,
+            }
+            if let Some(host) = host {
+                host.tell(&mut app.engine);
+                app.leaving |= host.is_over();
             }
             if app.leaving {
                 break;

@@ -1,6 +1,6 @@
 # Cadenza · Evaluarea clienților și agenților ACP
 
-20 decembrie 2026, actualizat pe 22 decembrie · macOS arm64 · [Folosire și cod](README.md)
+20 decembrie 2026, actualizat pe 23 decembrie · macOS arm64 · [Folosire și cod](README.md)
 
 **Verdict.** Am ales un client propriu în Rust, [`cadenza-acp`](README.md).
 Același client duce fluxul complet cu trei agenți, Devin, Vibe și OpenCode:
@@ -8,8 +8,11 @@ ture, permisiuni, același browser, oprire și reluare. La OpenCode, permisiunil
 pentru instrumentele MCP trebuie [cerute din configurația lui](#opencode-267-22-decembrie),
 iar subagenții nu apar separat.
 Alți cinci agenți, Antigravity, Claude Code, Codex, Kimi și Qwen, au trecut
-același flux [cu furnizori simulați](#cinci-agenți-noi-cu-furnizor-simulat-22-decembrie),
-fără conturi reale.
+același flux [cu furnizori simulați](#cinci-agenți-noi-cu-furnizor-simulat-22-decembrie).
+Dintre ei, Antigravity, Claude Code și Codex au dus și
+[câte o tură pe un cont real](#trei-dintre-ei-cu-conturi-reale-23-decembrie).
+Un alt program poate conduce aceleași sesiuni, iar la OpenCode poate
+[hotărî promptul și uneltele](#conduși-din-alt-program-23-decembrie).
 Măsurătorile din 20 decembrie, făcute înaintea alegerii, rămân ca reper.
 
 ## 1. Ce putem refolosi
@@ -184,8 +187,9 @@ coloane conțin numai ce a declarat agentul despre instrumentele lui.
 Am cerut și deschiderea unei sesiuni cu un server MCP de test, fără niciun
 prompt. În 6 secunde, Vibe și Grok i-au cerut lista de instrumente, Devin
 l-a inițializat, iar Muse nu l-a pornit. La primul prompt, Muse a spus că nu
-are instrumentul, și când l-am dat prin opțiunea lui `--config`. Un server dat
-prin adresă web nu a fost contactat la deschiderea sesiunii.
+are instrumentul, și când l-am dat prin opțiunea lui `--config`. Cauza, găsită
+pe 23 decembrie, este [încrederea în folder](#muse-și-grok-cu-conturi-reale-23-decembrie).
+Un server dat prin adresă web nu a fost contactat la deschiderea sesiunii.
 
 Apoi `cadenza-acp` a dat lui Devin, lui Vibe și lui OpenCode serverul de browser
 `@playwright/mcp` 0.0.88, din `cadenza/mcp.json`. Toți trei au deschis
@@ -227,8 +231,6 @@ modul și înapoi: `Plan` la Devin, Grok și OpenCode, `Ask` la Vibe.
   apelurile. Clientul nu primește nicio întrebare. Pornirea cu
   `--permission-mode default` nu a schimbat asta, iar regulile dintr-un folder
   care nu este de încredere pentru Grok nu sunt citite.
-
-Reluarea unei sesiuni cu ture nu este încă verificată la Muse.
 
 ### OpenCode 2.6.7, 22 decembrie
 
@@ -337,9 +339,93 @@ Autentificarea prin comandă a primit terminalul la Antigravity și Kimi, iar
 Ctrl+C sau eșecul a readus panoul. O autentificare reușită este verificată numai
 cu agentul simulat.
 
-**Neverificate la toți cinci:** conturi și modele reale, autentificarea dusă
-până la capăt sau expirată, o valoare de model ori efort respinsă de agent,
-browserul, serverele MCP prin adresă, fișierele și imaginile, Linux.
+### Trei dintre ei cu conturi reale, 23 decembrie
+
+Câte o singură tură, prin `cadenza-acp`, cu autentificarea și configurația
+personală deja existente. Modelul a primit cererea să folosească o dată un
+instrument al serverului MCP de test și să răspundă numai cu valoarea lui.
+
+| Agent și model | Mod ales | Permisiune | Apeluri | `done` | Reluare în proces nou |
+|---|---|---|---|---|---|
+| Antigravity CLI 1.6.3, Gemini Neon High | `Default` | cerută, acordată o dată | 1 | numai valoarea | valoarea în istoric, niciun apel nou |
+| Claude Code 2.1.355, prin adaptorul 0.119.2, Haiku 5.5 | `Manual` | cerută, acordată o dată | 1 | numai valoarea | la fel |
+| Codex 0.179.0, prin adaptorul 2.17.0, 6.3 Astra Low | `Workspace access` | cerută, acordată o dată | 1 | numai valoarea | la fel |
+
+La reluare, Codex a revenit la modul din configurația personală, `Full access`,
+deși sesiunea fusese trecută în `Workspace access`. Claude a păstrat `Manual`.
+
+Kimi 2.10.2, fără cont, și Qwen 0.21.10, cu autentificarea expirată, au cerut
+autentificarea la pornire (`blocked`, `kind=auth`), cu motivul agentului. Nu avem
+conturi pentru ei, deci rămân verificați numai cu furnizor simulat.
+
+**Neverificate cu conturi reale:** Kimi și Qwen, refuzul, oprirea și restul
+probelor de mai sus, care rămân cu furnizor simulat. **Neverificate deloc la cei
+cinci:** autentificarea dusă până la capăt, o valoare de model ori efort respinsă
+de agent, browserul, serverele MCP prin adresă, fișierele și imaginile, Linux.
+
+### Muse și Grok cu conturi reale, 23 decembrie
+
+Prin `cadenza-acp --headless`, într-un folder de probă.
+
+| Probă | Muse Code 1.5.4, `muse-wonder-1.0` |
+|---|---|
+| Tură fără instrumente · oprire | da · da |
+| Instrument al serverului MCP de test, folder obișnuit | serverul nu este pornit |
+| Același instrument, cu `muse acp --trust-workspace` | un apel, valoarea corectă |
+| Cerere de permisiune, în modul „Ask before unmatched actions” | niciuna: a creat și a șters fișiere fără să întrebe |
+| Aceeași ștergere, în modul „Deny unmatched actions” | refuzată de Muse, fișierul a rămas |
+| Reluare în proces nou | istoricul întreg, numele din prima cerere, nicio comandă rulată din nou |
+
+Ajutorul lui Muse explică lipsa întrebărilor: are un model care aprobă apelurile
+(`--approval-judge`, pornit implicit). `muse acp` nu acceptă opțiunea care îl oprește.
+
+Grok 2.0.25 a deschis sesiunea și a pornit serverul de test, dar contul atinsese limita
+de utilizare. Fiecare tură s-a încheiat cu `failed` și cu motivul lui Grok.
+
+### Conduși din alt program, 23 decembrie
+
+Un program Python a pornit `cadenza-acp --headless` și a condus sesiunea prin
+[Host API](crates/cadenza-host/README.md), fără politică. În afară de Devin, Muse și Grok,
+agenții au avut profil izolat și furnizor local simulat.
+
+| Agent | Tură | Permisiune cerută și acordată o dată | Oprire |
+|---|---|---|---|
+| Antigravity 1.6.3, Claude (adaptor 0.119.2), Codex (adaptor 2.17.0), Kimi 2.10.2, Qwen 0.21.10 și 0.31.0 | da | da, pentru un instrument MCP al gazdei | da |
+| Vibe 3.2.7 | da | da, pentru `bash` | da |
+| OpenCode 2.6.7 | da | da, cu regula `ask` din politică | neîncercată prin canal |
+| Devin 3000.18.2, SWE-2.1, cont real | da | da, pentru un instrument MCP al gazdei | da |
+| Muse 1.5.4, cont real | da | nu, Muse [aprobă singur](#muse-și-grok-cu-conturi-reale-23-decembrie) | da |
+| Grok 2.0.25, cont real | nu, limita contului era atinsă | nu | nu |
+
+Fiecăruia i-am cerut și ceva ce nu poate îndeplini. Pornirea s-a oprit cu motivul exact,
+înaintea oricărui prompt.
+
+- **Qwen 0.21.10** deschide sesiunea înainte să se lege de servere. Un prompt trimis
+  imediat a plecat fără uneltele lor, iar după o secundă ele existau.
+- **Vibe** a cerut lista de unelte a serverului, dar nu le oferă modelului direct, ci prin
+  `run_typescript`. Se poartă la fel și în terminal.
+
+**Politica strictă, OpenCode 2.6.7.** Gazda a cerut promptul ei în locul celui propriu, o
+singură unealtă și nimic moștenit:
+
+| Probă | Rezultat |
+|---|---|
+| Toate cererile către model, și la `/compact`, și după reluare | promptul gazdei și numai unealta ei |
+| Prompt înainte de `release` | `held`, nicio cerere către model |
+| Unealtă din `ask`, aprobată, apoi refuzată | un apel pentru fiecare aprobare, niciunul după refuz |
+| Server al gazdei care nu pornește | `given`, iar prompturile așteaptă acceptul gazdei |
+| Reguli personale și ale proiectului, skill-uri din trei locuri, un fișier dat prin `OPENCODE_CONFIG` | niciunul în cereri. În proba de control, fără politică, au apărut toate. |
+| O cheie sintetică salvată cu `opencode auth login` | a ajuns la furnizor, deci autentificarea se păstrează |
+
+Skill-urile din `~/.agents/skills` au trecut de folderul de configurație gol, așa că
+profilul oprește unealta `skill` cu totul.
+
+**Promptul gazdei la Claude și Codex**, prin ACP: prezent în fiecare cerere cu unelte și la
+compactare. Lipsește din cererile scurte pe care le fac singuri. Codex nu acceptă
+înlocuirea instrucțiunilor proprii.
+
+**Neverificate:** o politică pe un cont real, un server al gazdei prin adresă, formularele
+unui agent real prin canal, Linux.
 
 ### Fișiere și imagini, 22 decembrie
 

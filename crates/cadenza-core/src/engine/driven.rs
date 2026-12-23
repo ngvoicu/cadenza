@@ -1,0 +1,969 @@
+//! A session that another program drives: it begins only as its policy has it, and what happens in
+//! it is told.
+
+use std::collections::VecDeque;
+
+use cadenza_osc7501::Kind;
+
+use crate::agent::{Build, Ending, Permission, SessionId, SignIn, Update};
+use crate::config::{McpServer, ServerAt};
+use crate::form::Form;
+use crate::policy::{Applied, Fixed, Need, OnDisconnect, Part, Policy, PromptMode, Source, SystemPrompt, To};
+use crate::profile::Native;
+use crate::settings::{self, About, Setting, SettingId};
+use crate::text;
+use crate::tool::ToolCall;
+
+use super::{By, Engine, Set};
+
+/// What another program wants of a session it starts.
+pub struct Wants {
+    /// Which agent it is for, by the name it is known here.
+    pub agent: String,
+    pub policy: Policy,
+    /// How that agent was told of the policy besides the protocol.
+    pub native: Native,
+    /// The servers that are given by the program, and not by the person, by name.
+    pub servers: Vec<String>,
+    /// Whose a request is that the policy says nothing of.
+    pub otherwise: To,
+    pub made_with: Option<MadeWith>,
+}
+
+/// What is said of the session to go on with.
+pub struct MadeWith {
+    /// The fingerprint of the policy it was made under.
+    pub fingerprint: Option<String>,
+    /// Whether it has to be the one of the policy now.
+    pub need: Need,
+}
+
+/// What the program that drives the session wants of it, and how far that is.
+pub struct Drive {
+    wants: Wants,
+    fingerprint: String,
+    build: Build,
+    /// What each part of the policy came to, so far.
+    applied: Vec<Applied>,
+    /// What is still to be set before the session begins.
+    to_set: VecDeque<(About, Part, Fixed)>,
+    /// What the settings are to stay, once they were so.
+    kept: Vec<Kept>,
+    has_begun: bool,
+    /// What is asked goes to the agent.
+    pub(super) is_released: bool,
+    pub(super) happened: Vec<Happening>,
+}
+
+struct Kept {
+    about: About,
+    part: Part,
+    value: String,
+    need: Need,
+    /// What it was found to be instead, once that was told.
+    drifted: Option<Option<String>>,
+}
+
+/// Something that happened, for the program that drives the session.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Happening {
+    /// The session is open, and set up as far as can be.
+    Begun,
+    /// It is not, and why. The parts of the policy it was for are said where it was for them.
+    NotBegun(String, Vec<Applied>),
+    TurnBegan {
+        turn: u64,
+        by: By,
+        text: String,
+    },
+    TurnEnded {
+        turn: u64,
+        ending: Ending,
+    },
+    /// The agent told this, in this turn if one was under way.
+    Told {
+        session: SessionId,
+        turn: Option<u64>,
+        update: Update,
+    },
+    Asked(Request),
+    /// A request is over: `by` answered it, or took it back.
+    Closed {
+        id: Option<u64>,
+        by: By,
+    },
+    /// What was to be set for the program under this number is so, or why it is not.
+    Set(u64, Result<(), String>),
+    /// The session is set up in another way than before.
+    SettingsChanged,
+    /// A setting that is to stay as it was is another now.
+    Drifted {
+        part: Part,
+        wanted: String,
+        found: Option<String>,
+        is_held: bool,
+    },
+}
+
+/// Something the agent waits for an answer to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Request {
+    /// Its number; none for signing in.
+    pub id: Option<u64>,
+    pub to: To,
+    pub session: Option<SessionId>,
+    pub title: String,
+    pub what: Requested,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Requested {
+    Permission { call: Option<ToolCall>, options: Vec<Permission> },
+    Form { message: String, form: Form },
+    SignIn { why: String, ways: Vec<SignIn> },
+}
+
+impl Drive {
+    pub fn new(wants: Wants) -> Self {
+        let fixed = wants.policy.fixed().into_iter();
+        Self {
+            to_set: fixed.filter_map(|(about, part, fixed)| Some((about, part, fixed?.clone()))).collect(),
+            fingerprint: wants.policy.fingerprint(&wants.agent),
+            wants,
+            build: Build::default(),
+            applied: Vec::new(),
+            kept: Vec::new(),
+            has_begun: false,
+            is_released: false,
+            happened: Vec::new(),
+        }
+    }
+
+    pub fn build(&self) -> &Build {
+        &self.build
+    }
+
+    pub fn applied(&self) -> &[Applied] {
+        &self.applied
+    }
+
+    /// What says later that a session was made under this policy.
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    /// The system prompt the agent is given by the protocol.
+    pub(super) fn system_prompt(&self) -> Option<SystemPrompt> {
+        let is_met = |applied: &&Applied| applied.part == Part::SystemPrompt && applied.source == Source::Agent;
+        self.applied.iter().find(is_met).and(self.wants.policy.system_prompt.clone())
+    }
+
+    pub(super) fn allows(&self, command: &str) -> bool {
+        self.wants
+            .policy
+            .commands
+            .as_ref()
+            .is_none_or(|commands| commands.allow.iter().any(|allowed| allowed == command))
+    }
+
+    /// Whether a tool that was allowed once is to be asked for again.
+    pub(super) fn asks_each_time(&self) -> bool {
+        self.wants.policy.tools.is_some()
+    }
+
+    pub(super) fn whose(&self, kind: Kind) -> To {
+        let said = match kind {
+            Kind::Permission => self.wants.policy.permissions(),
+            Kind::Question => self.wants.policy.requests.forms,
+            Kind::Auth => self.wants.policy.requests.sign_in,
+        };
+        said.unwrap_or(self.wants.otherwise)
+    }
+
+    fn came_to(&mut self, part: Part, need: Need, source: Source, why: impl Into<String>) {
+        self.applied.push(Applied { part, need, source, why: why.into() });
+    }
+
+    /// How far the agent's own way is known to do `part`, when it is what sees to it.
+    fn by_native(&self, part: Part) -> Option<(Source, String)> {
+        let remark = self.wants.native.remark(part)?;
+        let (name, version) = self.wants.native.tested;
+        let Build { name: told, version: runs } = &self.build;
+        Some(match told == name && runs == version {
+            true => (Source::Profile, remark.to_owned()),
+            false => (Source::None, format!("known to work in {name} {version}, and this is {told} {runs}")),
+        })
+    }
+
+    fn unmet(&self) -> Vec<Applied> {
+        self.applied.iter().filter(|applied| applied.is_unmet()).cloned().collect()
+    }
+}
+
+/// The value that `about` has now, by the agent's own name for it.
+fn current(engine: &Engine, about: About) -> Option<String> {
+    let setting = settings::of(&engine.settings, about)?;
+    setting.choices.iter().find(|choice| choice.is_current).map(|choice| choice.value.to_string())
+}
+
+impl Engine {
+    /// Tells the program that drives the session, if one does.
+    pub(super) fn happened(&mut self, what: impl FnOnce() -> Happening) {
+        if let Some(drive) = &mut self.drive {
+            drive.happened.push(what());
+        }
+    }
+
+    /// All that happened since this was last asked, in order.
+    pub fn take_happened(&mut self) -> Vec<Happening> {
+        self.drive.as_mut().map(|drive| std::mem::take(&mut drive.happened)).unwrap_or_default()
+    }
+
+    pub fn drive(&self) -> Option<&Drive> {
+        self.drive.as_ref()
+    }
+
+    /// Sees what the policy comes to with the agent there is, before a session is opened. False
+    /// when it cannot come to what it has to.
+    pub(super) fn take_stock(&mut self, build: Build) -> bool {
+        let (can, name) = (self.can, self.name.clone());
+        let Some(drive) = &mut self.drive else { return true };
+        drive.build = build;
+        let policy = drive.wants.policy.clone();
+
+        if let Some(prompt) = &policy.system_prompt {
+            let is_taken = match prompt.mode {
+                PromptMode::Append => can.be_told,
+                PromptMode::Override => can.be_told_anew,
+            };
+            let mode = if prompt.mode == PromptMode::Append { "beside its own" } else { "in place of its own" };
+            let (source, why) = drive.by_native(Part::SystemPrompt).unwrap_or_else(|| match is_taken {
+                true => (Source::Agent, String::new()),
+                false => (Source::None, format!("{name} takes no system prompt {mode}")),
+            });
+            drive.came_to(Part::SystemPrompt, prompt.need, source, why);
+        }
+        let inherit = policy.inherit;
+        let left_out = |is_kept: bool, need: Need| (!is_kept).then_some(need);
+        for (part, need, what) in [
+            (Part::Tools, policy.tools.as_ref().map(|tools| tools.need), "be kept to a list of tools"),
+            (
+                Part::Settings,
+                inherit.and_then(|it| left_out(it.settings, it.need)),
+                "be started without the person's own settings for it",
+            ),
+            (
+                Part::Project,
+                inherit.and_then(|it| left_out(it.project, it.need)),
+                "be started without the settings and rules in the project",
+            ),
+        ] {
+            let Some(need) = need else { continue };
+            let unknown = || (Source::None, format!("{name} cannot {what} by any way that is known here"));
+            let (source, why) = drive.by_native(part).unwrap_or_else(unknown);
+            drive.came_to(part, need, source, why);
+        }
+        if policy.commands.is_some() {
+            drive.came_to(Part::Commands, Need::Required, Source::Cadenza, "");
+        }
+        if let Some(need) = inherit.and_then(|it| left_out(it.servers, it.need)) {
+            drive.came_to(Part::OwnServers, need, Source::Cadenza, "");
+        }
+        if !drive.wants.servers.is_empty() {
+            let is_far = |server: &&McpServer| {
+                matches!(server.at, ServerAt::Address { .. }) && drive.wants.servers.contains(&server.name)
+            };
+            let far = self.servers.iter().find(is_far).filter(|_| !can.reach);
+            let (source, why) = match far {
+                Some(far) => (Source::None, format!("{name} cannot use {}: it takes no server by address", far.name)),
+                None => (Source::Given, "agents do not say when a server did not start".to_owned()),
+            };
+            drive.came_to(Part::Servers, Need::Required, source, why);
+        }
+        if let Some(MadeWith { fingerprint, need }) = &drive.wants.made_with
+            && drive.wants.policy.shapes_a_session()
+        {
+            let need = *need;
+            let (source, why) = match fingerprint {
+                Some(fingerprint) if *fingerprint == drive.fingerprint => (Source::Given, "as its fingerprint has it"),
+                Some(_) => {
+                    (Source::None, "it was made under another policy, and may still have in it what this leaves out")
+                }
+                None => (Source::None, "without a fingerprint nothing tells the policy it was made under"),
+            };
+            drive.came_to(Part::Session, need, source, why);
+        }
+        self.meets_all()
+    }
+
+    /// Goes on with what is to be set, now that the session is open, and then says that it begins.
+    pub(super) fn set_up(&mut self) {
+        let modes = settings::of(&self.settings, About::Mode).map(|setting| &*setting.choices).unwrap_or_default();
+        let Some(drive) = &mut self.drive else { return };
+        if let Some(only) = drive.wants.native.only_mode
+            && !matches!(modes, [mode] if mode.value.to_string() == only)
+        {
+            for applied in &mut drive.applied {
+                if drive.wants.native.remark(applied.part).is_some() {
+                    applied.source = Source::None;
+                    "the agent did not take in what it was started with".clone_into(&mut applied.why);
+                }
+            }
+        }
+        while let Some((about, part, fixed)) = self.drive.as_mut().and_then(|drive| drive.to_set.pop_front()) {
+            let Some(setting) = settings::of(&self.settings, about) else {
+                self.came_to(about, part, &fixed, Err("the agent has no such setting".to_owned()));
+                continue;
+            };
+            let Some(choice) = setting.choices.iter().find(|choice| choice.value.to_string() == fixed.value) else {
+                let all: Vec<_> = setting.choices.iter().map(|choice| choice.value.to_string()).collect();
+                let why = format!("the agent has no \"{}\", but {}", fixed.value, all.join(", "));
+                self.came_to(about, part, &fixed, Err(why));
+                continue;
+            };
+            if choice.is_current {
+                self.came_to(about, part, &fixed, Ok(()));
+                continue;
+            }
+            let (id, value) = (setting.id.clone(), choice.value.clone());
+            // Its answer goes on from here.
+            if let Some(drive) = &mut self.drive {
+                drive.to_set.push_front((about, part, fixed));
+            }
+            if let Err(why) = self.set(By::Policy, id, value) {
+                self.not_begun(&why.said);
+            }
+            return;
+        }
+        self.look_again();
+        if self.meets_all()
+            && let Some(drive) = &mut self.drive
+        {
+            drive.has_begun = true;
+            drive.happened.push(Happening::Begun);
+        }
+    }
+
+    /// Sees that what was set first is so still: one setting may change another.
+    fn look_again(&mut self) {
+        let found = [About::Mode, About::Model, About::Effort].map(|about| current(self, about));
+        let Some(drive) = &mut self.drive else { return };
+        for ((_, part, fixed), found) in drive.wants.policy.fixed().into_iter().zip(found) {
+            let is_it = |applied: &&mut Applied| applied.part == part && applied.source == Source::Agent;
+            if let (Some(fixed), Some(applied)) = (fixed, drive.applied.iter_mut().find(is_it))
+                && found.as_ref() != Some(&fixed.value)
+            {
+                (applied.source, applied.why) = (Source::None, "it did not stay so once the rest was set".to_owned());
+            }
+        }
+    }
+
+    /// Whether all that has to be so is. When not, the session does not begin.
+    fn meets_all(&mut self) -> bool {
+        let unmet = self.drive.as_ref().map(Drive::unmet).unwrap_or_default();
+        let is_met = unmet.is_empty();
+        if !is_met {
+            let words: Vec<_> = unmet.iter().map(|it| format!("{}: {}", it.part.name(), it.why)).collect();
+            self.happened(|| Happening::NotBegun(words.join("; "), unmet));
+        }
+        is_met
+    }
+
+    fn came_to(&mut self, about: About, part: Part, fixed: &Fixed, outcome: Result<(), String>) {
+        let Some(drive) = &mut self.drive else { return };
+        match outcome {
+            Ok(()) => {
+                drive.came_to(part, fixed.need, Source::Agent, "");
+                if fixed.locked {
+                    let value = fixed.value.clone();
+                    drive.kept.push(Kept { about, part, value, need: fixed.need, drifted: None });
+                }
+            }
+            Err(why) => drive.came_to(part, fixed.need, Source::None, why),
+        }
+    }
+
+    /// Takes in what became of what was to be set.
+    pub(super) fn configured(&mut self, id: u64, set: Option<Set>, outcome: Result<Vec<Setting>, String>) {
+        let is_set = match outcome {
+            Ok(settings) => {
+                self.settings = settings;
+                self.notice = None;
+                Ok(())
+            }
+            Err(why) => {
+                self.notify(text::line(&why));
+                Err(why)
+            }
+        };
+        match set {
+            Some(Set { by: By::Policy, .. }) => return self.go_on_setting_up(is_set),
+            Some(Set { by: By::Host, setting, value }) => {
+                let about = self.about(&setting);
+                if let (Ok(()), Some(drive)) = (&is_set, &mut self.drive) {
+                    for kept in drive.kept.iter_mut().filter(|kept| Some(kept.about) == about) {
+                        (kept.value, kept.drifted) = (value.to_string(), None);
+                    }
+                }
+                self.happened(|| Happening::Set(id, is_set.clone()));
+            }
+            _ => {}
+        }
+        if is_set.is_ok() {
+            self.settings_changed();
+        }
+    }
+
+    /// Takes in what became of the first that is to be set, and goes on with the next.
+    fn go_on_setting_up(&mut self, is_set: Result<(), String>) {
+        if let Some((about, part, fixed)) = self.drive.as_mut().and_then(|drive| drive.to_set.pop_front()) {
+            let outcome = is_set.and_then(|()| match current(self, about) {
+                Some(found) if found == fixed.value => Ok(()),
+                Some(found) => Err(format!("the agent made it \"{found}\" instead")),
+                None => Err("the agent does not say what it is now".to_owned()),
+            });
+            self.came_to(about, part, &fixed, outcome);
+        }
+        self.set_up();
+    }
+
+    fn about(&self, setting: &SettingId) -> Option<About> {
+        self.settings.iter().find(|known| known.id == *setting).map(|known| known.about)
+    }
+
+    /// The agent has told how the session is set up: what is to stay as it was is looked at.
+    pub(super) fn settings_changed(&mut self) {
+        if !self.drive.as_ref().is_some_and(|drive| drive.has_begun) {
+            return;
+        }
+        self.happened(|| Happening::SettingsChanged);
+        let is_being_set = |about: About| {
+            let known = settings::of(&self.settings, about);
+            known.is_some_and(|setting| self.sets.values().any(|set| set.setting == setting.id))
+        };
+        let found =
+            [About::Mode, About::Model, About::Effort].map(|about| (about, is_being_set(about), current(self, about)));
+        let Some(drive) = &mut self.drive else { return };
+        let mut is_stopped = false;
+        for (about, _, found) in found.into_iter().filter(|(_, is_being_set, _)| !is_being_set) {
+            for kept in drive.kept.iter_mut().filter(|kept| kept.about == about) {
+                let drifted = (found.as_ref() != Some(&kept.value)).then(|| found.clone());
+                if drifted.is_some() && kept.drifted != drifted {
+                    let is_held = kept.need == Need::Required;
+                    is_stopped |= is_held;
+                    let (part, wanted, found) = (kept.part, kept.value.clone(), found.clone());
+                    drive.happened.push(Happening::Drifted { part, wanted, found, is_held });
+                }
+                kept.drifted = drifted;
+            }
+        }
+        if is_stopped {
+            drive.is_released = false;
+            self.cancel(By::Policy);
+        }
+    }
+
+    pub(super) fn is_locked(&self, setting: &SettingId) -> bool {
+        let about = self.about(setting);
+        let mut fixed = self.drive.as_ref().map(|drive| drive.wants.policy.fixed()).into_iter().flatten();
+        fixed.any(|(fixed, _, to)| Some(fixed) == about && to.is_some_and(|to| to.locked))
+    }
+
+    /// Lets what is asked go to the agent. What is only given has to be among `accepted`: whoever
+    /// drives the session has seen to it. When not, what is in the way.
+    pub fn release(&mut self, accepted: &[Part]) -> Result<(), Vec<Applied>> {
+        let Some(drive) = &mut self.drive else { return Ok(()) };
+        let is_open = |applied: &&Applied| {
+            applied.need == Need::Required && applied.source == Source::Given && !accepted.contains(&applied.part)
+        };
+        let mut unmet: Vec<Applied> = drive.applied.iter().filter(is_open).cloned().collect();
+        for kept in drive.kept.iter().filter(|kept| kept.need == Need::Required) {
+            if let Some(found) = &kept.drifted {
+                let found = found.as_deref().unwrap_or("nothing the agent says");
+                let why = format!("it is {found} now, and not {}", kept.value);
+                unmet.push(Applied { part: kept.part, need: kept.need, source: Source::None, why });
+            }
+        }
+        drive.is_released = unmet.is_empty();
+        if unmet.is_empty() { Ok(()) } else { Err(unmet) }
+    }
+
+    /// It has begun, and the program that drives the session has been told so.
+    pub fn has_begun(&self) -> bool {
+        self.drive.as_ref().is_none_or(|drive| drive.has_begun)
+    }
+
+    /// The session does not begin, unless it has already.
+    pub(super) fn not_begun(&mut self, why: &str) {
+        if !self.has_begun() {
+            self.happened(|| Happening::NotBegun(why.to_owned(), Vec::new()));
+        }
+    }
+
+    /// The program that drives the session is gone. False when the session is to end with it.
+    pub fn host_left(&mut self) -> bool {
+        let Some(drive) = &mut self.drive else { return true };
+        if drive.wants.policy.on_disconnect == OnDisconnect::End || !drive.is_released {
+            return false;
+        }
+        let requests = &mut drive.wants.policy.requests;
+        for route in [&mut requests.permissions, &mut requests.forms, &mut requests.sign_in] {
+            let to = route.unwrap_or(drive.wants.otherwise);
+            *route = Some(if to == To::Host { To::Refuse } else { to });
+        }
+        self.refuse_for_host();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::{self, TryRecvError};
+
+    use serde_json::json;
+
+    use super::super::tests::{ALL, Told, permission, root, why};
+    use super::super::{HostAnswer, Reason, Unanswered};
+    use super::*;
+    use crate::agent::{Answer, Ask, Asked, Can, Command, Event, Terms};
+    use crate::form::{Content, Field, Holds, Input, Value as Filled};
+    use crate::key::Key;
+    use crate::settings::{Choice, Value};
+
+    /// Of a policy written as the program writes it, that goes to the program where it says nothing.
+    fn wants(policy: serde_json::Value) -> Wants {
+        Wants {
+            agent: "fake".to_owned(),
+            policy: serde_json::from_value(policy).unwrap(),
+            native: Native::default(),
+            servers: Vec::new(),
+            otherwise: To::Host,
+            made_with: None,
+        }
+    }
+
+    fn engine(wants: Wants, servers: Vec<McpServer>) -> (Engine, Told) {
+        let told = Told::default();
+        (Engine::new("fake".to_owned(), servers, None, told.clone()).driven(Drive::new(wants)), told)
+    }
+
+    fn connected(can: Can) -> Event {
+        let build = Build { name: "Fake".to_owned(), version: "1".to_owned() };
+        let sign_ins = vec![SignIn { id: "browser".into(), name: "A browser".to_owned(), command: None }];
+        Event::Connected { sign_ins, can, build }
+    }
+
+    /// The model "a" or "b", as `model` has it, and the effort and the mode that there are.
+    fn settings(model: &str, effort: &str) -> Vec<Setting> {
+        let setting = |about: About, id: &str, all: &[&str], current: &str| {
+            let choice = |name: &&str| Choice {
+                value: Value::Named((*name).to_owned()),
+                name: name.to_uppercase(),
+                detail: String::new(),
+                is_current: *name == current,
+            };
+            Setting { id: id.into(), name: id.to_owned(), about, choices: all.iter().map(choice).collect() }
+        };
+        vec![
+            setting(About::Mode, "m", &["ask", "code"], "ask"),
+            setting(About::Model, "llm", &["a", "b"], model),
+            setting(About::Effort, "e", &["low", "high"], effort),
+        ]
+    }
+
+    /// With the session "s" open and nothing in the way.
+    fn released(policy: serde_json::Value) -> (Engine, Told) {
+        let (mut engine, told) = engine(wants(policy), Vec::new());
+        engine.hear(connected(ALL));
+        engine.hear(Event::Opened("s".into(), settings("a", "low")));
+        assert_eq!(engine.take_happened(), [Happening::Begun]);
+        assert_eq!(engine.release(&[]), Ok(()));
+        told.take();
+        (engine, told)
+    }
+
+    fn sources(engine: &Engine) -> Vec<(Part, Source)> {
+        let applied = engine.drive().map(Drive::applied).unwrap_or_default();
+        applied.iter().map(|applied| (applied.part, applied.source)).collect()
+    }
+
+    /// Why it did not begin.
+    fn not_begun(engine: &mut Engine) -> String {
+        match engine.take_happened().pop() {
+            Some(Happening::NotBegun(why, _)) => why,
+            other => format!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn nothing_is_asked_of_the_agent_before_it_is_let() {
+        let (mut engine, told) = engine(wants(json!({})), Vec::new());
+        engine.hear(connected(ALL));
+        engine.hear(Event::Opened("s".into(), Vec::new()));
+        assert_eq!(told.take(), [Command::Open(None, Terms::default())]);
+        for by in [By::Person, By::Host] {
+            assert_eq!(engine.say(by, "Go", Vec::new()).unwrap_err().reason, Reason::Held);
+        }
+        assert_eq!((told.take(), engine.release(&[])), (vec![], Ok(())));
+
+        let turn = engine.say(By::Host, "Go", Vec::new()).unwrap();
+        assert_eq!(engine.say(By::Person, "Me too", Vec::new()).unwrap_err().reason, Reason::Working);
+        engine.hear(Event::TurnEnded(Ending::Finished));
+        let began = Happening::TurnBegan { turn, by: By::Host, text: "Go".to_owned() };
+        let ended = Happening::TurnEnded { turn, ending: Ending::Finished };
+        assert_eq!(engine.take_happened(), [Happening::Begun, began, ended]);
+        assert_eq!(engine.transcript().entries().last().and_then(|entry| entry.of.as_deref()), Some("host"));
+
+        assert!(engine.say(By::Person, "Me too", Vec::new()).unwrap() > turn);
+        assert!(matches!(engine.take_happened()[..], [Happening::TurnBegan { by: By::Person, .. }]));
+        engine.hear(Event::TurnEnded(Ending::Finished));
+        assert_eq!(engine.open(None).unwrap_err().reason, Reason::Driven);
+    }
+
+    #[test]
+    fn a_system_prompt_goes_to_an_agent_that_takes_it_and_no_other_is_started() {
+        let of =
+            |mode: &str, need: &str| wants(json!({"system_prompt": {"mode": mode, "text": "Be brief", "need": need}}));
+        let appends = Can { be_told_anew: false, ..ALL };
+        let (mut met, told) = engine(of("append", "required"), Vec::new());
+        met.hear(connected(appends));
+        let given = SystemPrompt { mode: PromptMode::Append, text: "Be brief".to_owned(), need: Need::Required };
+        assert_eq!(told.take(), [Command::Open(None, Terms { servers: Vec::new(), system_prompt: Some(given) })]);
+        assert_eq!(sources(&met), [(Part::SystemPrompt, Source::Agent)]);
+
+        let (mut unmet, told) = engine(of("override", "required"), Vec::new());
+        unmet.hear(connected(appends));
+        assert_eq!(not_begun(&mut unmet), "system_prompt: fake takes no system prompt in place of its own");
+        assert_eq!(told.take(), [], "no session is opened");
+
+        let (mut preferred, told) = engine(of("override", "preferred"), Vec::new());
+        preferred.hear(connected(appends));
+        assert_eq!(told.take(), [Command::Open(None, Terms::default())]);
+        preferred.hear(Event::Opened("s".into(), Vec::new()));
+        assert_eq!((preferred.take_happened(), preferred.release(&[])), (vec![Happening::Begun], Ok(())));
+        assert_eq!(sources(&preferred), [(Part::SystemPrompt, Source::None)]);
+    }
+
+    #[test]
+    fn settings_are_made_so_one_after_the_other_and_looked_at() {
+        let begin = |policy: serde_json::Value| {
+            let (mut engine, told) = engine(wants(policy), Vec::new());
+            engine.hear(connected(ALL));
+            told.take();
+            engine.hear(Event::Opened("s".into(), settings("a", "low")));
+            (engine, told)
+        };
+        let id_of = |told: &Told, setting: &str| match &told.take()[..] {
+            [Command::Set(id, _, it, _)] if it.to_string() == setting => *id,
+            other => panic!("{other:?}"),
+        };
+
+        let (mut engine, told) = begin(json!({"model": {"value": "b"}, "mode": {"value": "ask"},
+            "effort": {"value": "high", "need": "preferred"}}));
+        let id = id_of(&told, "llm");
+        // What the agent tells in between is of no account.
+        engine.hear(Event::Update("s".into(), Update::Settings(settings("a", "high"))));
+        engine.hear(Event::Configured(id, "s".into(), Ok(settings("b", "low"))));
+        assert!(!engine.has_begun());
+        let id = id_of(&told, "e");
+        engine.hear(Event::Configured(id, "s".into(), Err("no such effort".to_owned())));
+        assert_eq!(engine.take_happened().last(), Some(&Happening::Begun));
+        let expected = [(Part::Mode, Source::Agent), (Part::Model, Source::Agent), (Part::Effort, Source::None)];
+        assert_eq!(sources(&engine), expected);
+
+        let (mut engine, _) = begin(json!({"model": {"value": "c"}}));
+        assert_eq!(not_begun(&mut engine), "model: the agent has no \"c\", but a, b");
+        let (mut engine, told) = begin(json!({"model": {"value": "b"}}));
+        engine.hear(Event::Configured(id_of(&told, "llm"), "s".into(), Ok(settings("a", "low"))));
+        assert_eq!(not_begun(&mut engine), "model: the agent made it \"a\" instead");
+
+        // One that takes another back.
+        let (mut engine, told) = begin(json!({"model": {"value": "b"}, "effort": {"value": "high"}}));
+        engine.hear(Event::Configured(id_of(&told, "llm"), "s".into(), Ok(settings("b", "low"))));
+        engine.hear(Event::Configured(id_of(&told, "e"), "s".into(), Ok(settings("a", "high"))));
+        assert_eq!(not_begun(&mut engine), "model: it did not stay so once the rest was set");
+    }
+
+    #[test]
+    fn a_setting_that_does_not_stay_as_it_was_stops_the_work() {
+        let (mut engine, told) = released(json!({"model": {"value": "a", "locked": true},
+            "effort": {"value": "low", "locked": true, "need": "preferred"}}));
+        let to = |value: &str| Value::Named(value.to_owned());
+        assert_eq!(engine.set(By::Person, "llm".into(), to("b")).unwrap_err().reason, Reason::Locked);
+        assert!(engine.set(By::Person, "m".into(), to("code")).is_ok());
+        told.take();
+
+        engine.say(By::Host, "Go", Vec::new()).unwrap();
+        engine.take_happened();
+        engine.hear(Event::Update("s".into(), Update::Settings(settings("a", "high"))));
+        let drifted = |part, wanted: &str, found: &str, is_held| Happening::Drifted {
+            part,
+            wanted: wanted.to_owned(),
+            found: Some(found.to_owned()),
+            is_held,
+        };
+        assert_eq!(engine.take_happened().last(), Some(&drifted(Part::Effort, "low", "high", false)));
+        assert!(!told.take().contains(&Command::Cancel("s".into())), "it was only preferred");
+
+        engine.hear(Event::Update("s".into(), Update::Settings(settings("b", "high"))));
+        engine.hear(Event::Update("s".into(), Update::Settings(settings("b", "high"))));
+        let happened = engine.take_happened();
+        let of_model = drifted(Part::Model, "a", "b", true);
+        assert_eq!(
+            happened.iter().filter(|it| matches!(it, Happening::Drifted { .. })).collect::<Vec<_>>(),
+            [&of_model]
+        );
+        assert_eq!(told.take(), [Command::Cancel("s".into())]);
+        engine.hear(Event::TurnEnded(Ending::Cancelled));
+        assert_eq!(engine.say(By::Host, "Go", Vec::new()).unwrap_err().reason, Reason::Held);
+        assert_eq!(engine.release(&[]).unwrap_err()[0].why, "it is b now, and not a");
+
+        // The program may change it, and what it is then is what it is to stay.
+        let id = engine.set(By::Host, "llm".into(), to("b")).unwrap();
+        engine.hear(Event::Configured(id, "s".into(), Ok(settings("b", "high"))));
+        assert!(engine.take_happened().contains(&Happening::Set(id, Ok(()))));
+        assert_eq!((engine.release(&[]), engine.say(By::Host, "Go", Vec::new()).is_ok()), (Ok(()), true));
+    }
+
+    #[test]
+    fn a_request_is_answered_only_where_it_goes_and_once() {
+        let (mut engine, _) = released(json!({"requests": {"permissions": "host", "forms": "terminal"}}));
+        engine.say(By::Host, "Go", Vec::new()).unwrap();
+        engine.take_happened();
+        let (ask, answered) = permission(1, "s");
+        engine.hear(ask);
+        assert_eq!((engine.is_asking(), root(&engine)), (false, "blocked rm a".to_owned()));
+        [Key::Down, Key::Confirm].into_iter().for_each(|key| engine.answer(key));
+        assert!(!engine.leave_question());
+        assert_eq!(answered.try_recv(), Err(TryRecvError::Empty), "not from the terminal");
+        let invalid = engine.answer_for_host(Some(1), HostAnswer::Option("maybe".into()));
+        assert_eq!(invalid, Err(Unanswered::Invalid("maybe: there is no such option".to_owned())));
+        assert_eq!(engine.answer_for_host(Some(1), HostAnswer::Option("yes".into())), Ok(()));
+        assert_eq!(engine.answer_for_host(Some(1), HostAnswer::Option("yes".into())), Err(Unanswered::Closed));
+        assert_eq!(answered.try_recv(), Ok("yes".into()));
+
+        let (sender, answered) = mpsc::channel();
+        let field = Field::new("a", "A", true, Input::text(None, Holds::Text { least: 0, most: 9 }));
+        let what = Asked::Question {
+            session: Some("s".into()),
+            message: "Which?".to_owned(),
+            form: Some(Form::new(vec![field])),
+            answer: Answer::new(move |answer| drop(sender.send(answer))),
+        };
+        engine.hear(Event::Ask(Ask { id: 2, what }));
+        let filled = HostAnswer::Content([("a".to_owned(), json!("x"))].into_iter().collect());
+        assert_eq!(engine.answer_for_host(Some(2), filled), Err(Unanswered::NotYours));
+        engine.paste("y");
+        [Key::Confirm, Key::Confirm].into_iter().for_each(|key| engine.answer(key));
+        assert_eq!(answered.try_recv(), Ok(Some(Content::from([("a".to_owned(), Filled::Text("y".to_owned()))]))));
+
+        let told: Vec<_> = engine
+            .take_happened()
+            .into_iter()
+            .map(|it| match it {
+                Happening::Asked(request) => (request.id, None, Some(request.to)),
+                Happening::Closed { id, by } => (id, Some(by), None),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let expected = [
+            (Some(1), None, Some(To::Host)),
+            (Some(1), Some(By::Host), None),
+            (Some(2), None, Some(To::Terminal)),
+            (Some(2), Some(By::Person), None),
+        ];
+        assert_eq!(told, expected);
+    }
+
+    #[test]
+    fn what_is_nobodys_to_allow_is_refused_in_the_agents_words() {
+        let (mut engine, _) = released(json!({"tools": {"need": "preferred"}, "requests": {"sign_in": "refuse"}}));
+        engine.say(By::Person, "Go", Vec::new()).unwrap();
+        engine.take_happened();
+        let (ask, answered) = permission(1, "s");
+        engine.hear(ask);
+        assert_eq!((answered.try_recv(), root(&engine)), (Ok("no".into()), "working".to_owned()));
+        assert!(matches!(engine.take_happened()[..], [Happening::Asked(_), Happening::Closed { by: By::Policy, .. }]));
+
+        engine.hear(Event::SignInNeeded("Expired".to_owned()));
+        assert_eq!(root(&engine), "idle");
+        assert_eq!(engine.answer_for_host(None, HostAnswer::Nothing), Err(Unanswered::Closed));
+        let ending = Ending::Failed("Expired".to_owned());
+        assert!(matches!(&engine.take_happened()[0], Happening::TurnEnded { ending: it, .. } if *it == ending));
+    }
+
+    #[test]
+    fn a_tool_that_is_asked_for_each_time_cannot_be_allowed_for_good() {
+        use crate::agent::Effect;
+        for (tools, count) in [(json!(null), 3), (json!({"ask": {"host": ["rm"]}, "need": "preferred"}), 2)] {
+            let (mut engine, _) = released(json!({"tools": tools}));
+            engine.say(By::Host, "Go", Vec::new()).unwrap();
+            let (Event::Ask(Ask { id, what: Asked::Permission { session, call, change, mut options, answer } }), _) =
+                permission(1, "s")
+            else {
+                panic!("it is a request for permission")
+            };
+            options.push(Permission { id: "ever".into(), name: "Always".to_owned(), effect: Effect::AllowAlways });
+            engine.hear(Event::Ask(Ask { id, what: Asked::Permission { session, call, change, options, answer } }));
+            let Some(Happening::Asked(Request { what: Requested::Permission { call, options }, .. })) =
+                engine.take_happened().pop()
+            else {
+                panic!("it is asked for")
+            };
+            assert_eq!((options.len(), call.map(|call| call.title)), (count, Some("rm a".to_owned())));
+        }
+    }
+
+    #[test]
+    fn a_session_is_signed_in_for_by_the_program_or_not_begun() {
+        let (mut engine, told) = engine(wants(json!({})), Vec::new());
+        engine.hear(connected(ALL));
+        told.take();
+        engine.hear(Event::SignInNeeded("Who?".to_owned()));
+        assert_eq!(
+            engine.answer_for_host(None, HostAnswer::Way("x".into())),
+            Err(Unanswered::Invalid("x: there is no such way to sign in".to_owned()))
+        );
+        assert_eq!(engine.answer_for_host(None, HostAnswer::Way("browser".into())), Ok(()));
+        assert!(matches!(engine.answer_for_host(None, HostAnswer::Way("browser".into())), Err(Unanswered::Invalid(_))));
+        assert_eq!(told.take(), [Command::SignIn("browser".into())]);
+        engine.hear(Event::SignedIn);
+        assert_eq!(told.take(), [Command::Open(None, Terms::default())]);
+
+        for to in ["refuse", "host"] {
+            let (mut engine, _) = self::engine(wants(json!({"requests": {"sign_in": to}})), Vec::new());
+            engine.hear(connected(ALL));
+            engine.hear(Event::SignInNeeded("Who?".to_owned()));
+            if to == "host" {
+                engine.answer_for_host(None, HostAnswer::Nothing).unwrap();
+            }
+            assert_eq!(not_begun(&mut engine), "Who?");
+        }
+    }
+
+    #[test]
+    fn a_command_that_is_left_out_is_not_there_and_not_taken() {
+        use crate::agent::AgentCommand;
+        let (mut engine, told) = released(json!({"commands": {"allow": ["compact"]}}));
+        let command = |name: &str| AgentCommand { name: name.to_owned(), about: String::new(), takes: None };
+        engine.hear(Event::Update("s".into(), Update::Commands(vec![command("compact"), command("init")])));
+        assert_eq!(engine.commands(), [command("compact")]);
+        assert_eq!(engine.say(By::Person, "/init now", Vec::new()).unwrap_err().reason, Reason::Command);
+        assert_eq!(told.take(), []);
+        for fine in ["/usr/bin is a folder", "/ is the root", "/compact"] {
+            assert!(engine.say(By::Host, fine, Vec::new()).is_ok(), "{fine}");
+            engine.hear(Event::TurnEnded(Ending::Finished));
+        }
+    }
+
+    #[test]
+    fn servers_of_the_program_are_only_given_and_the_persons_are_no_concern_of_it() {
+        let server = |name: &str, is_far: bool| McpServer {
+            name: name.to_owned(),
+            at: match is_far {
+                true => ServerAt::Address { url: "http://127.0.0.1:1".to_owned(), headers: [].into() },
+                false => ServerAt::Program { program: "/bin/sh".into(), args: Vec::new(), env: [].into() },
+            },
+        };
+        let near = Can { reach: false, ..ALL };
+        let given = |servers: &[&str]| Wants {
+            servers: servers.iter().map(|&name| name.to_owned()).collect(),
+            ..wants(json!({}))
+        };
+        let (mut unmet, told) = engine(given(&["host"]), vec![server("host", true)]);
+        unmet.hear(connected(near));
+        assert_eq!(not_begun(&mut unmet), "servers: fake cannot use host: it takes no server by address");
+        assert_eq!(told.take(), []);
+
+        let (mut met, told) = engine(given(&["host"]), vec![server("host", false), server("own", true)]);
+        met.hear(connected(near));
+        let terms = Terms { servers: vec![server("host", false)], system_prompt: None };
+        assert_eq!((told.take(), met.notice()), (vec![Command::Open(None, terms)], Some("fake cannot use own.")));
+        met.hear(Event::Opened("s".into(), Vec::new()));
+        let open = met.release(&[]).unwrap_err();
+        assert_eq!(open.iter().map(|it| (it.part, it.source)).collect::<Vec<_>>(), [(Part::Servers, Source::Given)]);
+        assert_eq!(met.say(By::Host, "Go", Vec::new()).unwrap_err().reason, Reason::Held);
+        assert_eq!(met.release(&[Part::Servers]), Ok(()));
+    }
+
+    #[test]
+    fn a_session_made_under_another_policy_does_not_pass_for_one_made_under_this() {
+        let policy = json!({"system_prompt": {"mode": "append", "text": "a"}});
+        let print = Drive::new(wants(policy.clone())).fingerprint().to_owned();
+        for (fingerprint, need, expected) in [
+            (Some(print.clone()), Need::Required, Some(Source::Given)),
+            (Some("other".to_owned()), Need::Required, None),
+            (None, Need::Required, None),
+            (None, Need::Preferred, Some(Source::None)),
+        ] {
+            let made_with = Some(MadeWith { fingerprint, need });
+            let (mut engine, _) = engine(Wants { made_with, ..wants(policy.clone()) }, Vec::new());
+            engine.hear(connected(ALL));
+            match expected {
+                Some(source) => assert!(sources(&engine).contains(&(Part::Session, source))),
+                None => assert!(not_begun(&mut engine).starts_with("session: ")),
+            }
+        }
+        // Where nothing shapes the session it is as any other.
+        let made_with = Some(MadeWith { fingerprint: None, need: Need::Required });
+        let (mut engine, _) = engine(Wants { made_with, ..wants(json!({})) }, Vec::new());
+        engine.hear(connected(ALL));
+        assert_eq!(sources(&engine), []);
+    }
+
+    #[test]
+    fn what_an_agent_is_told_in_its_own_way_is_known_to_work_only_as_it_was_tried() {
+        let native = |version, only_mode| Native {
+            parts: vec![(Part::Tools, "")],
+            tested: ("Fake", version),
+            only_mode,
+            ..Native::default()
+        };
+        let policy = json!({"tools": {}});
+        let (mut met, _) = engine(Wants { native: native("1", None), ..wants(policy.clone()) }, Vec::new());
+        met.hear(connected(ALL));
+        met.hear(Event::Opened("s".into(), settings("a", "low")));
+        assert_eq!(met.release(&[]), Ok(()));
+
+        let (mut untried, told) = engine(Wants { native: native("2", None), ..wants(policy.clone()) }, Vec::new());
+        untried.hear(connected(ALL));
+        assert_eq!(not_begun(&mut untried), "tools: known to work in Fake 2, and this is Fake 1");
+        assert_eq!(told.take(), [], "no session was opened");
+
+        let (mut unread, told) = engine(Wants { native: native("1", Some("host")), ..wants(policy) }, Vec::new());
+        unread.hear(connected(ALL));
+        unread.hear(Event::Opened("s".into(), settings("a", "low")));
+        assert_eq!(not_begun(&mut unread), "tools: the agent did not take in what it was started with");
+        assert_eq!(told.take().len(), 1, "nothing was set or asked");
+
+        let (mut plain, _) = engine(wants(json!({"tools": {}, "inherit": {"settings": true}})), Vec::new());
+        plain.hear(connected(ALL));
+        let why = not_begun(&mut plain);
+        assert!(
+            why.contains("tools: fake cannot be kept to a list of tools") && why.contains("inherit.project: "),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn once_the_program_is_gone_the_session_ends_or_goes_on_without_it() {
+        let (mut engine, _) = released(json!({}));
+        assert!(!engine.host_left());
+
+        let (mut engine, _) = self::engine(wants(json!({"on_disconnect": "refuse"})), Vec::new());
+        engine.hear(connected(ALL));
+        engine.hear(Event::Opened("s".into(), Vec::new()));
+        assert!(!engine.host_left(), "nothing was let begin");
+
+        let (mut engine, _) = released(json!({"on_disconnect": "refuse"}));
+        engine.say(By::Host, "Go", Vec::new()).unwrap();
+        let [first, second] = [1, 2].map(|id| permission(id, "s"));
+        engine.hear(first.0);
+        assert!(engine.host_left());
+        assert_eq!(first.1.try_recv(), Ok("no".into()));
+        engine.hear(second.0);
+        assert_eq!((second.1.try_recv(), root(&engine)), (Ok("no".into()), "working".to_owned()));
+        engine.hear(Event::TurnEnded(Ending::Finished));
+        assert_eq!(why(engine.say(By::Person, "Go on", Vec::new())), "");
+    }
+}

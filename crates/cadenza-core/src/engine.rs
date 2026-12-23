@@ -5,16 +5,21 @@ use std::collections::{HashMap, VecDeque};
 use cadenza_osc7501::{Kind, Records};
 
 use crate::agent::{
-    AgentCommand, AgentHandle, Answer, Ask, Asked, Attachment, Can, Command, Doing, Earlier, Ending, Event, Permission,
-    PermissionId, SessionId, SignIn, SignInCommand, Update, Usage,
+    AgentCommand, AgentHandle, Answer, Ask, Asked, Attachment, Can, Command, Doing, Earlier, Effect, Ending, Event,
+    Permission, PermissionId, SessionId, SignIn, SignInCommand, SignInId, Terms, Update, Usage,
 };
 use crate::config::{McpServer, ServerAt};
 use crate::form::{Content, Form, Outcome, Row};
 use crate::key::Key;
+use crate::policy::To;
 use crate::session::{Session, Wait};
 use crate::settings::{Setting, SettingId, Value};
 use crate::text;
 use crate::transcript::Transcript;
+
+mod driven;
+
+pub use driven::{Drive, Happening, MadeWith, Request, Requested, Wants};
 
 pub struct Engine {
     /// What the agent is called here.
@@ -28,10 +33,12 @@ pub struct Engine {
     /// talked to there. The agent may go on in them, which has no part in what is open now.
     left: HashMap<SessionId, SessionId>,
     settings: Vec<Setting>,
+    /// What was asked to be set and is not answered yet, by its number.
+    sets: HashMap<u64, Set>,
     commands: Vec<AgentCommand>,
     transcript: Transcript,
     usage: Option<Usage>,
-    /// What waits for the person, the one shown first.
+    /// What waits for an answer, in the order it was asked.
     prompts: VecDeque<Prompt>,
     sign_ins: Vec<SignIn>,
     /// What the person chose to sign in with, until it is run.
@@ -39,7 +46,84 @@ pub struct Engine {
     notice: Option<String>,
     /// Why the agent is gone or opened no session, when it failed.
     failure: Option<String>,
+    /// The turn under way, and who began it.
+    turn: Option<(u64, By)>,
+    /// How many times anything was begun that has a number.
+    count: u64,
+    /// What another program that drives the session wants of it, if one does.
+    drive: Option<Drive>,
     agent: Box<dyn AgentHandle>,
+}
+
+/// Who did something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum By {
+    /// The person who has the terminal.
+    Person,
+    /// The program that drives the session.
+    Host,
+    Agent,
+    /// This client, as the policy has it.
+    Policy,
+}
+
+/// Something that is to be set.
+struct Set {
+    setting: SettingId,
+    value: Value,
+    by: By,
+}
+
+/// Why something cannot be done now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    /// The agent is gone.
+    Gone,
+    SignIn,
+    NotReady,
+    Working,
+    NoSession,
+    /// The agent cannot go on with a session of before.
+    NoResume,
+    NoImages,
+    /// The program that drives the session has not let anything be asked yet.
+    Held,
+    /// It is for the program that drives the session to do.
+    Driven,
+    Locked,
+    /// The policy leaves this command out.
+    Command,
+}
+
+/// The same, in words too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub reason: Reason,
+    pub said: String,
+}
+
+/// How the program that drives the session answers a request.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HostAnswer {
+    /// To one for permission.
+    Option(PermissionId),
+    /// To a form: what is filled in, by the names of its fields.
+    Content(serde_json::Map<String, serde_json::Value>),
+    /// To one to sign in: the way to do it.
+    Way(SignInId),
+    /// It cancels the one for permission, declines the form, and does not sign in.
+    Nothing,
+}
+
+/// Why a request was not answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unanswered {
+    /// It is not open, or not any more.
+    Closed,
+    /// It is another's to answer.
+    NotYours,
+    /// It has no such answer, and why.
+    Invalid(String),
 }
 
 /// What an event asks for besides being shown.
@@ -56,6 +140,8 @@ pub enum News {
 
 struct Prompt {
     wait: Wait,
+    /// Whose it is to answer. One to refuse is never kept.
+    to: To,
     panel: Panel,
 }
 
@@ -89,6 +175,8 @@ pub struct Shown<'a> {
     pub call: Option<usize>,
     pub rows: Vec<Row>,
     pub problem: Option<&'a str>,
+    /// The person can answer it here.
+    pub is_yours: bool,
 }
 
 impl Engine {
@@ -107,6 +195,7 @@ impl Engine {
             session: Session::new(session),
             left: HashMap::new(),
             settings: Vec::new(),
+            sets: HashMap::new(),
             commands: Vec::new(),
             transcript: Transcript::default(),
             usage: None,
@@ -115,10 +204,18 @@ impl Engine {
             sign_in: None,
             notice: None,
             failure: None,
+            turn: None,
+            count: 0,
+            drive: None,
             agent: Box::new(agent),
         };
         engine.begin();
         engine
+    }
+
+    /// The same for another program, that wants of it what `drive` has.
+    pub fn driven(self, drive: Drive) -> Self {
+        Self { drive: Some(drive), ..self }
     }
 
     pub fn name(&self) -> &str {
@@ -167,17 +264,23 @@ impl Engine {
         self.session.records(&self.prompts.iter().map(|prompt| &prompt.wait).collect::<Vec<_>>())
     }
 
-    /// Something waits for the person.
+    /// Something waits for the person who has the terminal.
     pub fn is_asking(&self) -> bool {
-        !self.prompts.is_empty()
+        self.first().is_some()
     }
 
-    /// What waits for the person first, if anything does.
+    /// Where the first one is that is the person's to answer in the terminal.
+    fn first(&self) -> Option<usize> {
+        self.prompts.iter().position(|prompt| prompt.to == To::Terminal)
+    }
+
+    /// What waits for the person first, or else for the program that drives the session.
     pub fn prompt(&self) -> Option<Shown<'_>> {
-        let prompt = self.prompts.front()?;
+        let prompt = self.prompts.get(self.first().unwrap_or(0))?;
+        let is_yours = prompt.to == To::Terminal;
         let of = prompt.wait.session.as_ref().and_then(|session| self.session.title_of(session));
         let who = of.map_or_else(|| self.name.clone(), |of| format!("{} › {of}", self.name));
-        let more = match self.prompts.len() - 1 {
+        let more = match self.prompts.iter().filter(|other| other.to == prompt.to).count() - 1 {
             0 => String::new(),
             more => format!(" (+{more} more)"),
         };
@@ -198,7 +301,11 @@ impl Engine {
                 ("needs you to sign in", &**why, None, rows, None)
             }
         };
-        Some(Shown { heading: format!("{who} {asks}{more}"), said, call, rows, problem })
+        if is_yours {
+            return Some(Shown { heading: format!("{who} {asks}{more}"), said, call, rows, problem, is_yours });
+        }
+        let heading = format!("{who} {asks}{more} · not here, but where it was started from");
+        Some(Shown { heading, said, call, rows: Vec::new(), problem: None, is_yours })
     }
 
     /// The person is here, and has seen what there was to see.
@@ -214,26 +321,30 @@ impl Engine {
 
     pub fn hear(&mut self, event: Event) -> Option<News> {
         match event {
-            Event::Connected { sign_ins, can } => {
+            Event::Connected { sign_ins, can, build } => {
                 (self.is_connected, self.sign_ins, self.can) = (true, sign_ins, can);
+                if !self.take_stock(build) {
+                    return None;
+                }
                 self.leave_out_servers();
                 match self.cannot_open(self.session.id()) {
-                    Some(why) => self.not_opened(why),
-                    None => self.send(Command::Open(self.session.id().cloned(), self.servers.clone())),
+                    Some(why) => self.not_opened(why.said),
+                    None => self.send_open(),
                 }
             }
             Event::Opened(session, settings) => {
-                self.signed_in();
+                self.signed_in(By::Agent);
                 self.come_back_to(&session);
                 self.session.opened(session);
                 self.settings = settings;
                 self.failure = None;
+                self.set_up();
             }
             Event::NotOpened(why) => self.not_opened(why),
-            Event::Configured(session, settings) => {
+            Event::Configured(id, session, outcome) => {
+                let set = self.sets.remove(&id);
                 if self.session.id() == Some(&session) {
-                    self.settings = settings;
-                    self.notice = None;
+                    self.configured(id, set, outcome);
                 }
             }
             Event::Sessions(mut sessions) => {
@@ -244,23 +355,24 @@ impl Engine {
             }
             Event::Refused(why) => self.notice = Some(text::line(&why)),
             Event::SignInNeeded(why) => {
-                let was_asked = self.session.is_working();
+                let turn = self.turn;
                 self.notice = None;
-                if was_asked {
+                if self.session.is_working() {
                     self.session.turn_ended(Ending::Cancelled);
+                    self.end_turn(Ending::Failed(why.clone()));
                 }
                 self.need_sign_in(&why);
-                return was_asked.then_some(News::NotTaken);
+                return turn.filter(|(_, by)| *by == By::Person).map(|_| News::NotTaken);
             }
             Event::SignedIn => {
-                self.signed_in();
+                self.signed_in(By::Agent);
                 if !self.session.is_open() {
-                    self.send(Command::Open(self.session.id().cloned(), self.servers.clone()));
+                    self.send_open();
                 }
             }
             Event::Update(session, update) => return self.update(&session, update),
             Event::Ask(ask) => self.ask(ask),
-            Event::Withdrawn(id) => self.prompts.retain(|prompt| prompt.wait.id != Some(id)),
+            Event::Withdrawn(id) => self.close(By::Agent, |prompt, _| prompt.wait.id == Some(id)),
             Event::TurnEnded(ending) => {
                 self.turn_ended(ending);
                 return Some(News::TurnEnded);
@@ -271,10 +383,12 @@ impl Engine {
                     Some(why) if self.is_connected => format!("{} has stopped: {why}", self.name),
                     Some(why) => format!("{} did not start: {why}", self.name),
                 };
-                self.prompts.clear();
+                self.close(By::Agent, |_, _| true);
                 self.transcript.error(&said);
-                self.session.lost(said);
+                self.session.lost(said.clone());
                 self.failure = why;
+                self.end_turn(Ending::Failed(said.clone()));
+                self.not_begun(&said);
             }
         }
         None
@@ -282,11 +396,18 @@ impl Engine {
 
     /// Why `session` cannot be opened, when the agent has said that it cannot. No other one is
     /// opened in its place: that is for the person to do.
-    fn cannot_open(&self, session: Option<&SessionId>) -> Option<String> {
-        session.filter(|_| !self.can.load).map(|_| format!("{} cannot go on with earlier sessions.", self.name))
+    fn cannot_open(&self, session: Option<&SessionId>) -> Option<Refusal> {
+        session.filter(|_| !self.can.load).map(|_| self.refuse(Reason::NoResume))
+    }
+
+    fn send_open(&self) {
+        let system_prompt = self.drive.as_ref().and_then(Drive::system_prompt);
+        let terms = Terms { servers: self.servers.clone(), system_prompt };
+        self.send(Command::Open(self.session.id().cloned(), terms));
     }
 
     fn not_opened(&mut self, why: String) {
+        self.not_begun(&why);
         let again = match self.session.id() {
             Some(session) if self.can.load => {
                 format!("/resume {} tries again, /new starts another session.", text::line(&session.to_string()))
@@ -306,6 +427,8 @@ impl Engine {
             }
             return None;
         }
+        let turn = self.turn.map(|(turn, _)| turn);
+        self.happened(|| Happening::Told { session: session.clone(), turn, update: update.clone() });
         // What is told of a session before it is open has happened long ago: it is shown, and
         // changes nothing of what is so now.
         if self.session.is_open() {
@@ -314,15 +437,19 @@ impl Engine {
         self.transcript.apply(session, &self.session, &update);
         // What it asked before it was stopped is answered as cancelled, by being dropped.
         if let Update::Subagent { session: child, doing: Some(Doing::Ended(Ending::Cancelled)), .. } = &update {
-            self.prompts.retain(|prompt| prompt.wait.session.as_ref() != Some(child));
+            self.close(By::Agent, |prompt, _| prompt.wait.session.as_ref() == Some(child));
         }
         if self.session.id().is_some_and(|own| own != session) {
             return None;
         }
         match update {
-            Update::Settings(settings) => self.settings = settings,
+            Update::Settings(settings) => {
+                self.settings = settings;
+                self.settings_changed();
+            }
             Update::Usage(usage) => self.usage = Some(usage),
-            Update::Commands(commands) => {
+            Update::Commands(mut commands) => {
+                commands.retain(|command| self.drive.as_ref().is_none_or(|drive| drive.allows(&command.name)));
                 self.commands = commands;
                 return Some(News::Commands);
             }
@@ -331,22 +458,20 @@ impl Engine {
         None
     }
 
-    /// Leaves the session, and goes on with another or with a new one. False when it cannot be now.
-    pub fn open(&mut self, session: Option<SessionId>) -> bool {
-        if let Some(why) = self.refusal().or_else(|| self.cannot_open(session.as_ref())) {
-            self.notice = Some(why);
-            return false;
-        }
-        self.prompts.clear();
+    /// Leaves the session, and goes on with another or with a new one.
+    pub fn open(&mut self, session: Option<SessionId>) -> Result<(), Refusal> {
+        let is_driven = self.drive.as_ref().map(|_| self.refuse(Reason::Driven));
+        let refusal = is_driven.or_else(|| self.refusal()).or_else(|| self.cannot_open(session.as_ref()));
+        refusal.map_or(Ok(()), Err)?;
         self.leave();
         if let Some(session) = &session {
             self.come_back_to(session);
         }
-        self.session = Session::new(session.clone());
+        self.session = Session::new(session);
         (self.settings, self.commands, self.usage) = (Vec::new(), Vec::new(), None);
         self.begin();
-        self.send(Command::Open(session, self.servers.clone()));
-        true
+        self.send_open();
+        Ok(())
     }
 
     fn leave(&mut self) {
@@ -370,59 +495,98 @@ impl Engine {
         self.notify("Looking for sessions…");
     }
 
-    /// Asks for a setting to be another. What it comes to is what the agent answers.
-    pub fn set(&mut self, setting: SettingId, value: Value) {
-        let notice = match self.open_session() {
-            Ok(session) => {
-                self.send(Command::Set(session.clone(), setting, value));
-                "Changing it…".to_owned()
-            }
-            Err(why) => why,
-        };
-        self.notice = Some(notice);
+    /// Asks for a setting to be another. What it comes to is what the agent answers, with the number
+    /// this gives.
+    pub fn set(&mut self, by: By, setting: SettingId, value: Value) -> Result<u64, Refusal> {
+        let session = self.open_session()?.clone();
+        if by == By::Person && self.is_locked(&setting) {
+            return Err(self.refuse(Reason::Locked));
+        }
+        let id = self.next();
+        self.send(Command::Set(id, session, setting.clone(), value.clone()));
+        self.sets.insert(id, Set { setting, value, by });
+        self.notify("Changing it…");
+        Ok(id)
     }
 
-    /// Tells the agent what the person wants of it, all of it or nothing. False when it cannot be
-    /// now.
-    pub fn say(&mut self, text: &str, attached: Vec<Attachment>) -> bool {
-        let session = match self.refusal().map_or_else(|| self.open_session(), Err) {
-            Ok(session) => session.clone(),
-            Err(why) => {
-                self.notice = Some(why);
-                return false;
+    /// Tells the agent what is wanted of it, all of it or nothing. Gives the number of the turn.
+    pub fn say(&mut self, by: By, text: &str, attached: Vec<Attachment>) -> Result<u64, Refusal> {
+        if let Some(refusal) = self.refusal() {
+            return Err(refusal);
+        }
+        let session = self.open_session()?.clone();
+        if let Some(drive) = &self.drive {
+            if !drive.is_released {
+                return Err(self.refuse(Reason::Held));
             }
-        };
+            if command_in(text).is_some_and(|command| !drive.allows(command)) {
+                return Err(self.refuse(Reason::Command));
+            }
+        }
         let image = attached.iter().find_map(|attached| match attached {
             Attachment::Image { name, .. } => Some(name),
             Attachment::File(_) => None,
         });
         if let Some(name) = image.filter(|_| !self.can.see) {
-            self.notice = Some(format!("Not sent: {} takes no images. Erase {name} to send the rest.", self.name));
-            return false;
+            let said = format!("Not sent: {} takes no images. Erase {name} to send the rest.", self.name);
+            return Err(Refusal { reason: Reason::NoImages, said });
         }
         self.send(Command::Prompt(session, text.to_owned(), attached));
-        self.transcript.person(text);
+        self.transcript.person(text, (by == By::Host).then_some("host"));
         self.session.turn_began();
-        true
+        let turn = self.next();
+        self.turn = Some((turn, by));
+        self.happened(|| Happening::TurnBegan { turn, by, text: text.to_owned() });
+        Ok(turn)
+    }
+
+    fn next(&mut self) -> u64 {
+        self.count += 1;
+        self.count
+    }
+
+    fn end_turn(&mut self, ending: Ending) {
+        if let Some((turn, _)) = self.turn.take() {
+            self.happened(|| Happening::TurnEnded { turn, ending });
+        }
     }
 
     /// Stops the work under way. What it asked is answered as cancelled, by being dropped. What a
     /// subagent asked stands: it may go on, and the agent says so when it does not.
-    pub fn cancel(&mut self) {
+    pub fn cancel(&mut self, by: By) {
         let asks = self.prompts.iter().any(|prompt| prompt.wait.id.is_some());
         if let Some(session) = self.session.id().filter(|_| self.session.is_working() || asks) {
             self.send(Command::Cancel(session.clone()));
             self.notify("Stopping…");
         }
-        let is_of_subagent = |prompt: &Prompt| prompt.wait.session.as_ref().is_some_and(|it| self.session.has(it));
-        self.prompts.retain(|prompt| prompt.wait.id.is_none() || is_of_subagent(prompt));
+        self.close(by, |prompt, session| {
+            let is_of_subagent = prompt.wait.session.as_ref().is_some_and(|it| session.has(it));
+            prompt.wait.id.is_some() && !is_of_subagent
+        });
+    }
+
+    /// Closes what waits and is one of these, without an answer: dropping it cancels it.
+    fn close(&mut self, by: By, is_it: impl Fn(&Prompt, &Session) -> bool) {
+        let all = std::mem::take(&mut self.prompts).into_iter();
+        let (closed, kept): (VecDeque<_>, _) = all.partition(|prompt| is_it(prompt, &self.session));
+        self.prompts = kept;
+        for prompt in closed {
+            self.happened(|| Happening::Closed { id: prompt.wait.id, by });
+        }
+    }
+
+    /// Takes the one at `at` out, for `by` to answer it.
+    fn take(&mut self, at: usize, by: By) -> Option<Panel> {
+        let prompt = self.prompts.remove(at)?;
+        self.happened(|| Happening::Closed { id: prompt.wait.id, by });
+        Some(prompt.panel)
     }
 
     /// Leaves the question that is shown without an answer, and the work to go on. False when none
     /// is shown.
     pub fn leave_question(&mut self) -> bool {
-        let is_question = matches!(self.prompts.front(), Some(Prompt { panel: Panel::Question { .. }, .. }));
-        is_question && self.prompts.pop_front().is_some()
+        let is_question = |at: &usize| matches!(self.prompts[*at].panel, Panel::Question { .. });
+        self.first().filter(is_question).is_some_and(|at| self.take(at, By::Person).is_some())
     }
 
     /// The session to go on with another time, when there is something in it to go on with.
@@ -448,36 +612,59 @@ impl Engine {
 
     /// The session, or why there is none to do anything in. An agent may tell of one before it is
     /// open.
-    fn open_session(&self) -> Result<&SessionId, String> {
+    fn open_session(&self) -> Result<&SessionId, Refusal> {
         match self.session.id().filter(|_| self.session.is_open()) {
             Some(session) => Ok(session),
-            None if self.session.is_opening() => Err(format!("{} is not ready yet.", self.name)),
-            None => Err("No session is open: /new starts one.".to_owned()),
+            None if self.session.is_opening() => Err(self.refuse(Reason::NotReady)),
+            None => Err(self.refuse(Reason::NoSession)),
         }
     }
 
     /// Why nothing new can be begun now.
-    fn refusal(&self) -> Option<String> {
-        if self.session.is_lost() {
-            Some(format!("{} is gone. Ctrl+C twice to leave.", self.name))
+    fn refusal(&self) -> Option<Refusal> {
+        let reason = if self.session.is_lost() {
+            Reason::Gone
         } else if self.prompts.iter().any(|prompt| prompt.wait.id.is_none()) {
-            Some("Sign in first.".to_owned())
+            Reason::SignIn
         } else if self.session.is_opening() {
-            Some(format!("{} is not ready yet.", self.name))
+            Reason::NotReady
         } else {
-            self.session.is_working().then(|| format!("{} is working. Esc stops it.", self.name))
-        }
+            self.session.is_working().then_some(Reason::Working)?
+        };
+        Some(self.refuse(reason))
+    }
+
+    fn refuse(&self, reason: Reason) -> Refusal {
+        let name = &self.name;
+        let said = match reason {
+            Reason::Gone => format!("{name} is gone. Ctrl+C twice to leave."),
+            Reason::SignIn => "Sign in first.".to_owned(),
+            Reason::NotReady => format!("{name} is not ready yet."),
+            Reason::Working => format!("{name} is working. Esc stops it."),
+            Reason::NoSession => "No session is open: /new starts one.".to_owned(),
+            Reason::NoResume => format!("{name} cannot go on with earlier sessions."),
+            Reason::NoImages => format!("{name} takes no images."),
+            Reason::Held => "Nothing can be asked yet: this session was started by another program.".to_owned(),
+            Reason::Driven => {
+                "This session was started by another program, and no other can be opened here.".to_owned()
+            }
+            Reason::Locked => "The program that started this session keeps it as it is.".to_owned(),
+            Reason::Command => "The program that started this session leaves this command out.".to_owned(),
+        };
+        Refusal { reason, said }
     }
 
     fn turn_ended(&mut self, ending: Ending) {
         // The turn's own prompts end with it. A subagent may go on, and its prompts with it.
-        let session = self.session.id();
-        self.prompts.retain(|prompt| prompt.wait.id.is_none() || prompt.wait.session.as_ref() != session);
+        self.close(By::Agent, |prompt, session| {
+            prompt.wait.id.is_some() && prompt.wait.session.as_ref() == session.id()
+        });
         self.notice = None;
         if let Ending::Failed(why) = &ending {
             self.transcript.error(why);
         }
-        self.session.turn_ended(ending);
+        self.session.turn_ended(ending.clone());
+        self.end_turn(ending);
     }
 
     fn ask(&mut self, Ask { id, what }: Ask) {
@@ -490,39 +677,92 @@ impl Engine {
             return;
         }
         let prompt = match what {
-            Asked::Permission { session, call, change, options, answer } => {
+            Asked::Permission { session, call, change, mut options, answer } => {
                 let line = self.transcript.ask(&session, &self.session, &call, change);
                 let call = self.transcript.place_of(&session, &call);
                 let wait = Wait { id: Some(id), session: Some(session), kind: Kind::Permission, line };
-                Prompt { wait, panel: Panel::Permission { call, options, chosen: None, answer } }
+                if self.drive.as_ref().is_some_and(Drive::asks_each_time) {
+                    options.retain(|option| option.effect != Effect::AllowAlways);
+                }
+                let panel = Panel::Permission { call, options, chosen: None, answer };
+                Prompt { to: self.whose(Kind::Permission), wait, panel }
             }
             Asked::Question { session, message, form: Some(form), answer } => {
                 let wait = Wait { id: Some(id), session, kind: Kind::Question, line: text::line(&message) };
-                Prompt { wait, panel: Panel::Question { message: text::block(&message), form, answer } }
+                let panel = Panel::Question { message: text::block(&message), form, answer };
+                Prompt { to: self.whose(Kind::Question), wait, panel }
             }
             Asked::Question { form: None, .. } => {
                 self.transcript.error(&format!("{} asked something this client has no form for.", self.name));
                 return;
             }
         };
+        self.wait_for(prompt);
+    }
+
+    /// Whose a request of this kind is to answer.
+    fn whose(&self, kind: Kind) -> To {
+        self.drive.as_ref().map_or(To::Terminal, |drive| drive.whose(kind))
+    }
+
+    fn wait_for(&mut self, prompt: Prompt) {
+        self.happened_to(&prompt);
+        let is_refused = prompt.to == To::Refuse;
         self.prompts.push_back(prompt);
+        if is_refused {
+            self.say_no(self.prompts.len() - 1, By::Policy);
+        }
+    }
+
+    /// Tells the program that drives the session of what is asked.
+    fn happened_to(&mut self, Prompt { wait, to, panel }: &Prompt) {
+        let transcript = &self.transcript;
+        let sign_ins = &self.sign_ins;
+        let Some(drive) = &mut self.drive else { return };
+        let what = match panel {
+            Panel::Permission { call, options, .. } => Requested::Permission {
+                call: call.and_then(|at| transcript.call(at)).cloned(),
+                options: options.clone(),
+            },
+            Panel::Question { message, form, .. } => Requested::Form { message: message.clone(), form: form.clone() },
+            Panel::SignIn { why, .. } => Requested::SignIn { why: why.clone(), ways: sign_ins.clone() },
+        };
+        let (id, session) = (wait.id, wait.session.clone());
+        drive.happened.push(Happening::Asked(Request { id, to: *to, session, title: wait.line.clone(), what }));
+    }
+
+    /// Answers the one at `at` as nobody's to allow.
+    fn say_no(&mut self, at: usize, by: By) {
+        match self.take(at, by) {
+            Some(Panel::Permission { options, answer, .. }) => {
+                let no = [Effect::RejectOnce, Effect::RejectAlways];
+                let no = no.iter().find_map(|no| options.iter().find(|option| option.effect == *no));
+                // Where there is no such answer it is dropped, which cancels it.
+                if let Some(no) = no {
+                    answer.give(no.id.clone());
+                }
+            }
+            Some(Panel::Question { answer, .. }) => answer.give(None),
+            Some(Panel::SignIn { why, .. }) if !self.session.is_open() => self.not_opened(why),
+            Some(Panel::SignIn { .. }) | None => {}
+        }
     }
 
     fn need_sign_in(&mut self, why: &str) {
-        self.signed_in();
+        self.signed_in(By::Agent);
         let wait = Wait { id: None, session: None, kind: Kind::Auth, line: format!("Sign in to {}", self.name) };
         let panel = Panel::SignIn { why: text::line(why), chosen: None, under_way: false };
-        self.prompts.push_back(Prompt { wait, panel });
+        self.wait_for(Prompt { to: self.whose(Kind::Auth), wait, panel });
     }
 
-    fn signed_in(&mut self) {
-        self.prompts.retain(|prompt| prompt.wait.id.is_some());
+    fn signed_in(&mut self, by: By) {
+        self.close(by, |prompt, _| prompt.wait.id.is_none());
     }
 
     /// Takes a key for the prompt that is shown.
     pub fn answer(&mut self, key: Key) {
-        let Some(prompt) = self.prompts.front_mut() else { return };
-        match &mut prompt.panel {
+        let Some(at) = self.first() else { return };
+        match &mut self.prompts[at].panel {
             Panel::Permission { options, chosen, .. } => match key {
                 Key::Down | Key::Up => *chosen = moved(*chosen, options.len(), key == Key::Down),
                 Key::Confirm => match chosen.and_then(|at| options.get(at)).cloned() {
@@ -548,12 +788,65 @@ impl Engine {
                         self.notify("Signing in…");
                     }
                     Some(None) => {
+                        self.signed_in(By::Person);
                         self.hear(Event::SignedIn);
                     }
                     None => self.notify(CHOOSE_FIRST),
                 },
                 _ => {}
             },
+        }
+    }
+
+    /// Answers the request `id` for the program that drives the session.
+    pub fn answer_for_host(&mut self, id: Option<u64>, answer: HostAnswer) -> Result<(), Unanswered> {
+        let invalid = |why: String| Err(Unanswered::Invalid(why));
+        let at = self.prompts.iter().position(|prompt| prompt.wait.id == id).ok_or(Unanswered::Closed)?;
+        if self.prompts[at].to != To::Host {
+            return Err(Unanswered::NotYours);
+        }
+        match (&mut self.prompts[at].panel, answer) {
+            (Panel::Permission { options, .. }, HostAnswer::Option(chosen)) => {
+                if options.iter().all(|option| option.id != chosen) {
+                    return invalid(format!("{chosen}: there is no such option"));
+                }
+                if let Some(Panel::Permission { answer, .. }) = self.take(at, By::Host) {
+                    answer.give(chosen);
+                }
+            }
+            (Panel::Permission { .. }, HostAnswer::Nothing) => drop(self.take(at, By::Host)),
+            (Panel::Question { form, .. }, HostAnswer::Content(answers)) => {
+                let content = form.filled(&answers).map_err(Unanswered::Invalid)?;
+                if let Some(Panel::Question { answer, .. }) = self.take(at, By::Host) {
+                    answer.give(Some(content));
+                }
+            }
+            (Panel::Question { .. }, HostAnswer::Nothing) => {
+                if let Some(Panel::Question { answer, .. }) = self.take(at, By::Host) {
+                    answer.give(None);
+                }
+            }
+            (Panel::SignIn { under_way, .. }, HostAnswer::Way(way)) => {
+                match self.sign_ins.iter().find(|known| known.id == way) {
+                    None => return invalid(format!("{way}: there is no such way to sign in")),
+                    Some(SignIn { command: Some(_), .. }) => return invalid(format!("{way}: it needs a terminal")),
+                    Some(_) if *under_way => return invalid("it is under way already".to_owned()),
+                    Some(_) => *under_way = true,
+                }
+                self.send(Command::SignIn(way));
+            }
+            (Panel::SignIn { .. }, HostAnswer::Nothing) => self.say_no(at, By::Host),
+            (_, HostAnswer::Option(_) | HostAnswer::Content(_) | HostAnswer::Way(_)) => {
+                return invalid("that is no answer to a request of this kind".to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses all that waits for the program that drives the session: it is gone.
+    fn refuse_for_host(&mut self) {
+        while let Some(at) = self.prompts.iter().position(|prompt| prompt.to == To::Host) {
+            self.say_no(at, By::Policy);
         }
     }
 
@@ -565,8 +858,8 @@ impl Engine {
 
     /// Takes what the person pasted for the prompt that is shown. False when it has no place for it.
     pub fn paste(&mut self, pasted: &str) -> bool {
-        match self.prompts.front_mut() {
-            Some(Prompt { panel: Panel::Question { form, .. }, .. }) => {
+        match self.first().map(|at| &mut self.prompts[at].panel) {
+            Some(Panel::Question { form, .. }) => {
                 form.paste(pasted);
                 true
             }
@@ -577,13 +870,13 @@ impl Engine {
     // An agent that no longer waits for an answer has withdrawn, and says so.
 
     fn permit(&mut self, option: PermissionId) {
-        if let Some(Prompt { panel: Panel::Permission { answer, .. }, .. }) = self.prompts.pop_front() {
+        if let Some(Panel::Permission { answer, .. }) = self.first().and_then(|at| self.take(at, By::Person)) {
             answer.give(option);
         }
     }
 
     fn reply(&mut self, content: Option<Content>) {
-        if let Some(Prompt { panel: Panel::Question { answer, .. }, .. }) = self.prompts.pop_front() {
+        if let Some(Panel::Question { answer, .. }) = self.first().and_then(|at| self.take(at, By::Person)) {
             answer.give(content);
         }
     }
@@ -591,6 +884,12 @@ impl Engine {
     fn send(&self, command: Command) {
         self.agent.send(command);
     }
+}
+
+/// The command that `text` is for the agent, if it is one: a path is none.
+fn command_in(text: &str) -> Option<&str> {
+    let name = text.trim_start().strip_prefix('/')?.split(char::is_whitespace).next()?;
+    (!name.is_empty() && !name.contains('/')).then_some(name)
 }
 
 /// None is chosen for the person: an Enter meant for something else is no answer.
@@ -621,14 +920,14 @@ mod tests {
     use cadenza_osc7501::State;
 
     use super::*;
-    use crate::agent::Speaker;
+    use crate::agent::{Build, Speaker};
     use crate::form::{Field, Holds, Input};
     use crate::settings::About;
     use crate::tool::ToolChange;
 
     /// An agent that does nothing, and what it was told.
     #[derive(Default, Clone)]
-    struct Told(Rc<RefCell<Vec<Command>>>);
+    pub struct Told(Rc<RefCell<Vec<Command>>>);
 
     impl AgentHandle for Told {
         fn send(&self, command: Command) {
@@ -637,21 +936,22 @@ mod tests {
     }
 
     impl Told {
-        fn take(&self) -> Vec<Command> {
+        pub fn take(&self) -> Vec<Command> {
             self.0.take()
         }
     }
 
-    const ALL: Can = Can { load: true, list: true, close: true, reach: true, see: true };
+    pub const ALL: Can =
+        Can { load: true, list: true, close: true, reach: true, see: true, be_told: true, be_told_anew: true };
 
     /// With the session "s" open.
     fn opened() -> (Engine, Told) {
         let told = Told::default();
         let mut engine = Engine::new("fake".to_owned(), Vec::new(), None, told.clone());
         let sign_ins = vec![SignIn { id: "browser".into(), name: "A browser".to_owned(), command: None }];
-        engine.hear(Event::Connected { sign_ins, can: ALL });
+        engine.hear(Event::Connected { sign_ins, can: ALL, build: Build::default() });
         engine.hear(Event::Opened("s".into(), Vec::new()));
-        assert_eq!(told.take(), [Command::Open(None, Vec::new())]);
+        assert_eq!(told.take(), [Command::Open(None, Terms::default())]);
         (engine, told)
     }
 
@@ -662,30 +962,37 @@ mod tests {
             vec![Attachment::File("/a.txt".into()), image]
         };
         let (mut engine, told) = opened();
-        assert!(engine.say("Look", attached()));
+        engine.say(By::Person, "Look", attached()).unwrap();
         assert_eq!(told.take(), [Command::Prompt("s".into(), "Look".to_owned(), attached())]);
         engine.hear(Event::TurnEnded(Ending::Finished));
         engine.can.see = false;
-        assert!(!engine.say("Look", attached()));
-        assert_eq!(engine.notice(), Some("Not sent: fake takes no images. Erase [image 1] to send the rest."));
+        let why = why(engine.say(By::Person, "Look", attached()));
+        assert_eq!(why, "Not sent: fake takes no images. Erase [image 1] to send the rest.");
         assert_eq!(told.take(), []);
-        assert!(engine.say("Look", vec![Attachment::File("/a.txt".into())]));
+        engine.say(By::Person, "Look", vec![Attachment::File("/a.txt".into())]).unwrap();
     }
 
-    fn permission(id: u64, session: &str) -> (Event, Receiver<PermissionId>) {
+    /// What is said of something that could not be done.
+    pub fn why<T>(outcome: Result<T, Refusal>) -> String {
+        outcome.err().map(|refusal| refusal.said).unwrap_or_default()
+    }
+
+    pub fn permission(id: u64, session: &str) -> (Event, Receiver<PermissionId>) {
         let (sender, answered) = mpsc::channel();
-        let options = [("yes", "Allow"), ("no", "Reject")];
+        let options = [("yes", "Allow", Effect::AllowOnce), ("no", "Reject", Effect::RejectOnce)];
         let what = Asked::Permission {
             session: session.into(),
             call: "t".into(),
             change: ToolChange { title: Some("rm a".to_owned()), ..ToolChange::default() },
-            options: options.map(|(id, name)| Permission { id: id.into(), name: name.to_owned() }).into(),
+            options: options
+                .map(|(id, name, effect)| Permission { id: id.into(), name: name.to_owned(), effect })
+                .into(),
             answer: Answer::new(move |answer| drop(sender.send(answer))),
         };
         (Event::Ask(Ask { id, what }), answered)
     }
 
-    fn root(engine: &Engine) -> String {
+    pub fn root(engine: &Engine) -> String {
         let records = engine.records();
         let Some(record) = records.get(&None) else { return "none".to_owned() };
         let state = match record.report.state {
@@ -707,10 +1014,10 @@ mod tests {
     fn a_turn_goes_from_what_the_person_says_to_its_end() {
         let (mut engine, told) = opened();
         assert_eq!(root(&engine), "idle");
-        assert!(engine.say("Mend it", Vec::new()));
+        engine.say(By::Person, "Mend it", Vec::new()).unwrap();
         assert_eq!(told.take(), [Command::Prompt("s".into(), "Mend it".to_owned(), Vec::new())]);
-        assert!(!engine.say("And that", Vec::new()), "one thing at a time");
-        assert_eq!(engine.notice(), Some("fake is working. Esc stops it."));
+        let second = engine.say(By::Person, "And that", Vec::new());
+        assert_eq!(why(second), "fake is working. Esc stops it.", "one thing at a time");
 
         let (ask, answered) = permission(1, "s");
         engine.hear(ask);
@@ -733,14 +1040,14 @@ mod tests {
     #[test]
     fn what_is_asked_is_cancelled_with_the_turn_and_told_of_once() {
         let (mut engine, told) = opened();
-        engine.say("Go", Vec::new());
+        engine.say(By::Person, "Go", Vec::new()).unwrap();
         let ((first, first_answer), (second, second_answer)) = (permission(1, "s"), permission(2, "s"));
         engine.hear(first);
         engine.hear(second);
         assert!(engine.prompt().unwrap().heading.ends_with("asks for permission (+1 more)"));
         engine.hear(Event::Withdrawn(1));
         assert_eq!(first_answer.try_recv(), Err(TryRecvError::Disconnected));
-        engine.cancel();
+        engine.cancel(By::Person);
         assert_eq!(second_answer.try_recv(), Err(TryRecvError::Disconnected));
         assert_eq!(told.take()[1..], [Command::Cancel("s".into())]);
         engine.hear(Event::TurnEnded(Ending::Cancelled));
@@ -754,7 +1061,7 @@ mod tests {
     #[test]
     fn what_a_subagent_asks_goes_with_the_subagent_and_not_with_the_turn() {
         let (mut engine, told) = opened();
-        engine.say("Go", Vec::new());
+        engine.say(By::Person, "Go", Vec::new()).unwrap();
         engine.hear(subagent("s", "a", Doing::Working));
         engine.hear(subagent("a", "b", Doing::Working));
         let [own, a, b] = [(1, "s"), (2, "a"), (3, "b")].map(|(id, session)| {
@@ -762,7 +1069,7 @@ mod tests {
             engine.hear(ask);
             answered
         });
-        engine.cancel();
+        engine.cancel(By::Person);
         assert_eq!(told.take()[1..], [Command::Cancel("s".into())]);
         assert_eq!(own.try_recv(), Err(TryRecvError::Disconnected));
         engine.hear(Event::TurnEnded(Ending::Cancelled));
@@ -792,7 +1099,7 @@ mod tests {
         // One that is announced, and one that is not.
         engine.hear(subagent("s", "a", Doing::Working));
         engine.hear(Event::Update("b".into(), said(Speaker::Agent, "Before")));
-        assert!(engine.open(None));
+        engine.open(None).unwrap();
         let late = |engine: &mut Engine| {
             engine.hear(subagent("a", "c", Doing::Working));
             for session in ["s", "a", "b", "c"] {
@@ -814,7 +1121,7 @@ mod tests {
         assert_eq!((words(&engine), engine.commands().len()), (vec!["Mine".to_owned(), "Helping".to_owned()], 0));
         assert_eq!((root(&engine), engine.records().len()), ("idle".to_owned(), 2));
 
-        assert!(engine.open(Some("s".into())));
+        engine.open(Some("s".into())).unwrap();
         engine.hear(Event::Update("s".into(), said(Speaker::Person, "Mend it")));
         engine.hear(Event::Update("b".into(), said(Speaker::Agent, "Before")));
         engine.hear(Event::Update("t".into(), said(Speaker::Agent, "Late")));
@@ -826,7 +1133,7 @@ mod tests {
 
         // One that was a subagent's can be gone on with by itself.
         engine.hear(Event::Withdrawn(2));
-        assert!(engine.open(Some("b".into())));
+        engine.open(Some("b".into())).unwrap();
         engine.hear(Event::Update("b".into(), said(Speaker::Agent, "Before")));
         engine.hear(Event::Opened("b".into(), Vec::new()));
         assert_eq!(words(&engine), ["Before"]);
@@ -836,12 +1143,16 @@ mod tests {
     fn an_agent_that_cannot_load_is_asked_only_for_new_sessions() {
         let told = Told::default();
         let mut engine = Engine::new("fake".to_owned(), Vec::new(), Some("s".into()), told.clone());
-        engine.hear(Event::Connected { sign_ins: Vec::new(), can: Can { load: false, ..ALL } });
+        engine.hear(Event::Connected {
+            sign_ins: Vec::new(),
+            can: Can { load: false, ..ALL },
+            build: Build::default(),
+        });
         assert_eq!((told.take(), root(&engine)), (vec![], "error fake cannot go on with earlier sessions.".to_owned()));
-        assert!(!engine.open(Some("s".into())));
-        assert_eq!((told.take(), engine.notice()), (vec![], Some("fake cannot go on with earlier sessions.")));
-        assert!(engine.open(None));
-        assert_eq!(told.take(), [Command::Open(None, Vec::new())]);
+        assert_eq!(why(engine.open(Some("s".into()))), "fake cannot go on with earlier sessions.");
+        assert_eq!(told.take(), []);
+        engine.open(None).unwrap();
+        assert_eq!(told.take(), [Command::Open(None, Terms::default())]);
     }
 
     #[test]
@@ -878,10 +1189,10 @@ mod tests {
     #[test]
     fn a_turn_that_needs_a_sign_in_was_not_taken() {
         let (mut engine, told) = opened();
-        engine.say("Go", Vec::new());
+        engine.say(By::Person, "Go", Vec::new()).unwrap();
         assert_eq!(engine.hear(Event::SignInNeeded("Expired".to_owned())), Some(News::NotTaken));
         assert_eq!(root(&engine), "blocked Sign in to fake");
-        assert!(!engine.say("Go", Vec::new()), "not before that");
+        assert_eq!(why(engine.say(By::Person, "Go", Vec::new())), "Sign in first.");
         engine.answer(Key::Confirm);
         assert_eq!((told.take().len(), engine.notice()), (1, Some(CHOOSE_FIRST)), "none is chosen for them");
         [Key::Down, Key::Confirm].into_iter().for_each(|key| engine.answer(key));
@@ -899,30 +1210,30 @@ mod tests {
         let mut engine = Engine::new("fake".to_owned(), Vec::new(), None, told.clone());
         let command = SignInCommand { args: vec!["--login".to_owned()], env: Default::default() };
         let sign_in = SignIn { id: "code".into(), name: "A code".to_owned(), command: Some(command.clone()) };
-        engine.hear(Event::Connected { sign_ins: vec![sign_in], can: ALL });
+        engine.hear(Event::Connected { sign_ins: vec![sign_in], can: ALL, build: Build::default() });
         engine.hear(Event::SignInNeeded("Who?".to_owned()));
         told.take();
         [Key::Down, Key::Confirm].into_iter().for_each(|key| engine.answer(key));
         assert_eq!((engine.sign_in(), engine.sign_in()), (Some(command), None), "once");
         assert_eq!(told.take(), [], "it is not the agent's to do");
         engine.hear(Event::SignedIn);
-        assert_eq!(told.take(), [Command::Open(None, Vec::new())]);
+        assert_eq!(told.take(), [Command::Open(None, Terms::default())]);
     }
 
     #[test]
     fn what_a_session_had_in_it_changes_nothing_of_what_is_so_now() {
         let told = Told::default();
         let mut engine = Engine::new("fake".to_owned(), Vec::new(), Some("s".into()), told.clone());
-        engine.hear(Event::Connected { sign_ins: Vec::new(), can: ALL });
+        engine.hear(Event::Connected { sign_ins: Vec::new(), can: ALL, build: Build::default() });
         engine.hear(Event::Update("s".into(), said(Speaker::Person, "Mend it")));
         engine.hear(Event::Update("s".into(), said(Speaker::Agent, "Done")));
         assert_eq!(root(&engine), "none");
-        assert!(!engine.say("Go", Vec::new()), "it is not open yet");
+        assert_eq!(why(engine.say(By::Person, "Go", Vec::new())), "fake is not ready yet.");
         engine.hear(Event::Opened("s".into(), Vec::new()));
         assert_eq!((root(&engine), engine.transcript().entries().len()), ("idle".to_owned(), 3));
 
-        assert!(engine.open(None));
-        assert_eq!(told.take()[1..], [Command::Close("s".into()), Command::Open(None, Vec::new())]);
+        engine.open(None).unwrap();
+        assert_eq!(told.take()[1..], [Command::Close("s".into()), Command::Open(None, Terms::default())]);
         assert_eq!((root(&engine), engine.transcript().entries().len()), ("none".to_owned(), 1));
     }
 
@@ -930,14 +1241,16 @@ mod tests {
     fn a_session_is_set_up_as_the_agent_says_of_it_and_not_of_another() {
         let (mut engine, told) = opened();
         let mode = Setting { id: "mode".into(), name: "Mode".to_owned(), about: About::Mode, choices: Vec::new() };
-        engine.set("mode".into(), Value::Named("plan".to_owned()));
-        assert_eq!(told.take(), [Command::Set("s".into(), "mode".into(), Value::Named("plan".to_owned()))]);
+        let id = engine.set(By::Person, "mode".into(), Value::Named("plan".to_owned())).unwrap();
+        assert_eq!(told.take(), [Command::Set(id, "s".into(), "mode".into(), Value::Named("plan".to_owned()))]);
         assert!(engine.settings().is_empty(), "it is so once the agent says it");
-        engine.hear(Event::Configured("other".into(), vec![mode.clone()]));
+        engine.hear(Event::Configured(id, "other".into(), Ok(vec![mode.clone()])));
         engine.hear(Event::Update("other".into(), Update::Settings(vec![mode.clone()])));
         assert_eq!((engine.settings().len(), engine.notice()), (0, Some("Changing it…")));
-        engine.hear(Event::Configured("s".into(), vec![mode]));
+        engine.hear(Event::Configured(id, "s".into(), Ok(vec![mode])));
         assert_eq!((engine.settings().len(), engine.notice()), (1, None));
+        engine.hear(Event::Configured(id, "s".into(), Err("not\nnow".to_owned())));
+        assert_eq!((engine.settings().len(), engine.notice()), (1, Some("not now")));
     }
 
     #[test]
@@ -949,8 +1262,11 @@ mod tests {
         for (reach, given) in [(false, 1), (true, 2)] {
             let told = Told::default();
             let mut engine = Engine::new("fake".to_owned(), servers.clone(), None, told.clone());
-            engine.hear(Event::Connected { sign_ins: Vec::new(), can: Can { reach, ..ALL } });
-            assert_eq!(told.take(), [Command::Open(None, servers[..given].to_vec())]);
+            engine.hear(Event::Connected { sign_ins: Vec::new(), can: Can { reach, ..ALL }, build: Build::default() });
+            assert_eq!(
+                told.take(),
+                [Command::Open(None, Terms { servers: servers[..given].to_vec(), system_prompt: None })]
+            );
             assert_eq!(engine.notice(), (!reach).then_some("fake cannot use far."));
         }
     }
@@ -961,7 +1277,6 @@ mod tests {
         engine.hear(Event::Exited(Some("out of luck".to_owned())));
         assert_eq!(root(&engine), "error fake has stopped: out of luck");
         assert_eq!(engine.failure(), Some("out of luck"));
-        assert!(!engine.say("Go", Vec::new()));
-        assert_eq!(engine.notice(), Some("fake is gone. Ctrl+C twice to leave."));
+        assert_eq!(why(engine.say(By::Person, "Go", Vec::new())), "fake is gone. Ctrl+C twice to leave.");
     }
 }

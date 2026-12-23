@@ -12,11 +12,12 @@ use agent_client_protocol::v1::schema::{
 };
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use cadenza_core::agent::{
-    AgentCommand, Attachment, Cost, Doing, Earlier, Ending, Level, MessageId, Permission, SessionId, SignIn,
+    AgentCommand, Attachment, Cost, Doing, Earlier, Effect, Ending, Level, MessageId, Permission, SessionId, SignIn,
     SignInCommand, Speaker, Step, StepStatus, Update, Usage,
 };
 use cadenza_core::config::{McpServer, ServerAt};
 use cadenza_core::form::{self, Field, Form, Holds, Input};
+use cadenza_core::policy::{PromptMode, SystemPrompt};
 use cadenza_core::settings::Value;
 use cadenza_core::tool::{CallId, ToolCall, ToolChange, ToolContent, ToolInput, ToolStatus};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_encode};
@@ -46,7 +47,22 @@ pub fn sign_in(method: &acp::AuthMethod) -> SignIn {
 }
 
 pub fn permission(option: acp::PermissionOption) -> Permission {
-    Permission { id: (&*option.option_id.to_string()).into(), name: option.name }
+    let effect = match option.kind {
+        acp::PermissionOptionKind::AllowOnce => Effect::AllowOnce,
+        acp::PermissionOptionKind::AllowAlways => Effect::AllowAlways,
+        acp::PermissionOptionKind::RejectOnce => Effect::RejectOnce,
+        acp::PermissionOptionKind::RejectAlways => Effect::RejectAlways,
+        _ => Effect::Unknown,
+    };
+    Permission { id: (&*option.option_id.to_string()).into(), name: option.name, effect }
+}
+
+pub fn system_prompt(prompt: SystemPrompt) -> acp::SystemPrompt {
+    let mode = match prompt.mode {
+        PromptMode::Append => acp::SystemPromptMode::Append,
+        PromptMode::Override => acp::SystemPromptMode::Override,
+    };
+    acp::SystemPrompt::new(vec![prompt.text.into()]).mode(mode)
 }
 
 pub fn earlier(info: acp::SessionInfo) -> Earlier {

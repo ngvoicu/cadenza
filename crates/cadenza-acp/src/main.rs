@@ -1,32 +1,37 @@
 //! A terminal client for one agent of the Agent Client Protocol.
 
+mod attached;
 mod clipboard;
 mod files;
 mod git;
+mod host;
 mod launch;
 mod platform;
 mod tui;
 
+use std::ffi::OsString;
 use std::io::{self, IsTerminal as _};
 use std::process::ExitCode;
 
 use cadenza_core::{config, text};
 
+use host::Channel;
 use launch::Launch;
+use tui::{Ended, Session};
+
+const NO_TERMINAL: &str = "cadenza-acp runs in a terminal";
 
 fn main() -> ExitCode {
-    let (agents, servers) = match set_up() {
-        Ok(set_up) => set_up,
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let ended = match run(&args) {
+        Ok(Ok(ended)) => ended,
+        Ok(Err(error)) => {
+            eprintln!("cadenza-acp: {error}");
+            return ExitCode::FAILURE;
+        }
         Err(why) => {
             eprintln!("{}", text::block(&why));
             return ExitCode::from(2);
-        }
-    };
-    let ended = match tui::run(agents, servers) {
-        Ok(ended) => ended,
-        Err(error) => {
-            eprintln!("cadenza-acp: {error}");
-            return ExitCode::FAILURE;
         }
     };
     if let Some(command) = ended.resume {
@@ -41,8 +46,28 @@ fn main() -> ExitCode {
     }
 }
 
+/// Runs what the arguments ask for. When it cannot be begun, why.
+fn run(args: &[OsString]) -> Result<io::Result<Ended>, String> {
+    let is_in_terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let session = match Channel::from_args(args, is_in_terminal)? {
+        Some(channel) => {
+            let has_terminal = channel.has_terminal();
+            let hosted = channel.start()?;
+            if !has_terminal {
+                return Ok(hosted.run().map(|failure| Ended { failure, resume: None }));
+            }
+            Session::Hosted(Box::new(hosted))
+        }
+        None => {
+            let (agents, servers) = set_up(args, is_in_terminal)?;
+            Session::Own { agents, servers }
+        }
+    };
+    Ok(tui::run(session))
+}
+
 /// The agents there are to start one of, and the servers it is given. When it cannot run, why.
-fn set_up() -> Result<(Vec<Launch>, Vec<config::McpServer>), String> {
+fn set_up(args: &[OsString], is_in_terminal: bool) -> Result<(Vec<Launch>, Vec<config::McpServer>), String> {
     let cwd = std::env::current_dir().map_err(|error| format!("cadenza-acp: {error}"))?;
     let path = std::env::var_os("PATH").unwrap_or_default();
     let program = |command: &str| platform::program(command, &path, &cwd);
@@ -50,9 +75,9 @@ fn set_up() -> Result<(Vec<Launch>, Vec<config::McpServer>), String> {
     let file = |name: &str| folder.as_ref().map(|folder| folder.join(name));
 
     let agents = config::agents(file("agents.json").as_deref())?;
-    let agents = Launch::all(std::env::args_os().skip(1), &agents, |command| program(command).is_some())?;
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        return Err("cadenza-acp runs in a terminal".to_owned());
+    let agents = Launch::all(args.iter().cloned(), &agents, |command| program(command).is_some())?;
+    if !is_in_terminal {
+        return Err(NO_TERMINAL.to_owned());
     }
     let servers = config::servers(file("mcp.json").as_deref(), program)?;
     Ok((agents, servers))

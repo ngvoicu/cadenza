@@ -203,7 +203,8 @@ fn menu<T>(menu: &Menu<T>, width: u16) -> Vec<Row> {
 /// can be gone through.
 fn lay_prompt(app: &mut App, width: u16, most: usize) -> (Option<Prompt>, Option<usize>) {
     let has_keys = app.is_on_prompt();
-    let Some(Shown { heading, said, call, rows: choices, problem }) = app.engine.prompt() else { return (None, None) };
+    let Some(shown) = app.engine.prompt() else { return (None, None) };
+    let Shown { heading, said, call, rows: choices, problem, is_yours } = shown;
     let lay =
         |text: &str, style: Style| layout::wrap(&Line::from(text.to_owned()).style(style).into(), layout::inner(width));
     let mut rows: Vec<Row> = said.lines().flat_map(|line| lay(line, Style::new().bold())).collect();
@@ -229,7 +230,11 @@ fn lay_prompt(app: &mut App, width: u16, most: usize) -> (Option<Prompt>, Option
     }
     rows.extend(problem.iter().flat_map(|problem| lay(problem, Style::new().fg(theme::ERROR))));
     rows.push(Row::default());
-    let keys = if has_keys { "↑↓ choose · enter confirm · tab to your text" } else { "tab to answer" };
+    let keys = match (is_yours, has_keys) {
+        (true, true) => "↑↓ choose · enter confirm · tab to your text",
+        (true, false) => "tab to answer",
+        (false, _) => "esc stops the work",
+    };
     rows.extend(lay(keys, Style::new().fg(theme::MUTED)));
     let needed = current.unwrap_or(rows.len() - 1);
     (Some(Prompt { rows, needed, is_in_short }), call.filter(|_| !is_in_short))

@@ -37,7 +37,7 @@ pub fn agent(
                 Some(Pressed::Left) => return Ok(None),
                 Some(Pressed::Nothing) | None => {}
             },
-            Ok(Event::Terminal(_) | Event::Agent(_) | Event::Files(_)) => {}
+            Ok(Event::Terminal(_) | Event::Agent(_) | Event::Files(_) | Event::Host(_)) => {}
             Ok(Event::End) | Err(_) => return Ok(None),
         }
     }

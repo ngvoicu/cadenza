@@ -5,6 +5,7 @@ use std::cmp::Reverse;
 use std::time::{Duration, SystemTime};
 
 use cadenza_core::agent::{AgentCommand, Earlier, SessionId, Speaker};
+use cadenza_core::engine::By;
 use cadenza_core::menu::{Item, Menu, Pressed};
 use cadenza_core::settings::{self, About, Setting, SettingId, Value};
 use cadenza_core::text;
@@ -12,9 +13,9 @@ use cadenza_core::transcript::Kind;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use super::app::App;
-use super::attached::Attached;
 use super::draft::Written;
 use super::{keys, markdown};
+use crate::attached::Attached;
 use crate::files::File;
 
 /// A menu that is open.
@@ -140,7 +141,7 @@ impl App {
                     self.submit();
                 }
             }
-            Action::Set(setting, value) => self.engine.set(setting, value),
+            Action::Set(setting, value) => self.set(setting, value),
             Action::Resume(session) => self.open(Some(session)),
             Action::Copy(text) => self.copy(&text),
             Action::Attach(file) => {
@@ -228,12 +229,17 @@ impl App {
         }
     }
 
+    fn set(&mut self, setting: SettingId, value: Value) {
+        let set = self.engine.set(By::Person, setting, value);
+        self.took(set);
+    }
+
     /// Changes `setting` to the choice called `to`, or lets the person choose among those like it.
     fn change(&mut self, setting: Setting, to: &str) {
         let is_said = |said: &str| text::line(said).eq_ignore_ascii_case(to);
         let is_it = |choice: &&settings::Choice| is_said(&choice.name) || is_said(&choice.value.to_string());
         if let Some(choice) = setting.choices.iter().find(is_it) {
-            self.engine.set(setting.id, choice.value.clone());
+            self.set(setting.id, choice.value.clone());
             return;
         }
         let items = setting.choices.into_iter().map(|choice| Item {
@@ -330,7 +336,7 @@ impl App {
         let Some(Setting { id, mut choices, .. }) = setting else { return };
         let next = choices.iter().position(|choice| choice.is_current).map_or(0, |at| (at + 1) % choices.len());
         if next < choices.len() {
-            self.engine.set(id, choices.swap_remove(next).value);
+            self.set(id, choices.swap_remove(next).value);
         }
     }
 

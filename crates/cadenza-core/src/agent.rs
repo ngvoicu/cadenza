@@ -9,6 +9,7 @@ use std::time::SystemTime;
 
 use crate::config::McpServer;
 use crate::form::{Content, Form};
+use crate::policy::SystemPrompt;
 use crate::settings::{Setting, SettingId, Value};
 use crate::tool::{CallId, ToolCall, ToolChange};
 
@@ -50,16 +51,18 @@ pub enum Event {
     Connected {
         sign_ins: Vec<SignIn>,
         can: Can,
+        build: Build,
     },
     /// The session is open and set up so, and all there was in it has been told.
     Opened(SessionId, Vec<Setting>),
     /// It opened none, and why.
     NotOpened(String),
-    /// The session is set up in another way, as the person asked.
-    Configured(SessionId, Vec<Setting>),
+    /// How the session is set up after it was to be set up in another way, with the number that had,
+    /// or why it was not.
+    Configured(u64, SessionId, Result<Vec<Setting>, String>),
     /// The sessions there are in this folder.
     Sessions(Vec<Earlier>),
-    /// It did not do something the person asked for besides a turn, and why.
+    /// It did not tell which sessions there are, and why.
     Refused(String),
     /// There is no session, or no longer one that may be used: the person has to sign in. A turn
     /// that was asked for never ran.
@@ -84,6 +87,17 @@ pub struct Can {
     pub reach: bool,
     /// Take images in what the person says.
     pub see: bool,
+    /// Take instructions from the client besides its own.
+    pub be_told: bool,
+    /// Take them in place of its own.
+    pub be_told_anew: bool,
+}
+
+/// Which agent it is, as it says itself. Empty where it does not.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Build {
+    pub name: String,
+    pub version: String,
 }
 
 /// What goes to the agent along with what the person says.
@@ -266,6 +280,18 @@ pub enum Asked {
 pub struct Permission {
     pub id: PermissionId,
     pub name: String,
+    pub effect: Effect,
+}
+
+/// What an answer to a request for permission comes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    AllowOnce,
+    AllowAlways,
+    RejectOnce,
+    RejectAlways,
+    /// The agent says it in no words that are known here.
+    Unknown,
 }
 
 /// The way an answer goes back. Dropping it without one cancels what was asked.
@@ -290,15 +316,23 @@ impl<T> fmt::Debug for Answer<T> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     SignIn(SignInId),
-    /// Open this session again, or a new one, and give it these servers.
-    Open(Option<SessionId>, Vec<McpServer>),
+    /// Open this session again, or a new one.
+    Open(Option<SessionId>, Terms),
     Close(SessionId),
     /// Tell which sessions there are.
     List,
-    Set(SessionId, SettingId, Value),
+    /// Set the session up in another way. The answer has the same number.
+    Set(u64, SessionId, SettingId, Value),
     /// What the person says, and what goes along with it.
     Prompt(SessionId, String, Vec<Attachment>),
     Cancel(SessionId),
+}
+
+/// What a session is opened with.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Terms {
+    pub servers: Vec<McpServer>,
+    pub system_prompt: Option<SystemPrompt>,
 }
 
 /// The way to the agent. When it is dropped the agent is asked to go.

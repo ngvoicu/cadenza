@@ -1,0 +1,17 @@
+[package]
+name = "cadenza-host"
+description = "Lets another program drive a session over JSON-RPC 2.0, one message a line"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cadenza-core.workspace = true
+cadenza-osc7501.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -9,6 +9,8 @@ pub mod engine;
 pub mod form;
 pub mod key;
 pub mod menu;
+pub mod policy;
+pub mod profile;
 pub mod session;
 pub mod settings;
 pub mod tool;

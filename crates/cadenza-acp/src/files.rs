@@ -20,7 +20,8 @@ pub struct File {
 }
 
 impl File {
-    fn new(path: PathBuf, folder: &Path) -> Self {
+    /// The one at `path`, as it is seen from `folder`.
+    pub fn new(path: PathBuf, folder: &Path) -> Self {
         let shown = text::line(&composed(&path.strip_prefix(folder).unwrap_or(&path).to_string_lossy()));
         Self { path, sought: shown.to_lowercase(), shown }
     }

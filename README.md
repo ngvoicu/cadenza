@@ -176,14 +176,36 @@ trimit exact cum sunt scrise, fără înlocuirea variabilelor. Lista se citește
 primește la fiecare sesiune nouă sau reluată. Conversația începe cu numele
 serverelor date agentului.
 
-Browserul a mers cu Devin, Vibe și OpenCode, iar un instrument de test și cu Grok. Muse
-Code 1.5.1 nu folosește serverele primite de la un client, deși numele lor
-apar în conversație.
+Browserul a mers cu Devin, Vibe și OpenCode, iar un instrument de test și cu Grok și Muse.
+
+Muse Code pornește serverele primite numai într-un folder pe care îl consideră de
+încredere. Altfel, numele lor apar în conversație, dar instrumentele lipsesc. Ca să
+accepți orice folder, adaugă în [`agents.json`](#agenții-tăi) un agent cu
+`"command": "muse", "args": ["acp", "--trust-workspace"]`. Muse citește atunci și
+regulile, și skill-urile din proiect.
 
 Agentul hotărăște când cere permisiune. Grok preia modul automat din
 `~/.claude/settings.json`, dacă acolo `defaultMode` este `auto`, și atunci
-poate folosi un instrument fără să întrebe. OpenCode nu întreabă implicit
+poate folosi un instrument fără să întrebe. Muse are un model care aprobă singur
+comenzile, și în modul „Ask before unmatched actions”. OpenCode nu întreabă implicit
 pentru instrumentele MCP: [regula care îl face să întrebe](EVALUARE.md#opencode-267-22-decembrie).
+
+## Din alt program
+
+O altă aplicație poate porni `cadenza-acp` și poate conduce sesiunea: trimite prompturi,
+primește ce se întâmplă și răspunde la cererile agentului. Ea hotărăște ce are voie
+sesiunea și află ce s-a aplicat înainte ca vreun prompt să ajungă la agent.
+
+| Comandă | Cum lucrează |
+|---|---|
+| `cadenza-acp --headless` | fără terminal, prin stdin și stdout |
+| `cadenza-acp --host SOCKET` | lângă terminal: omul vede conversația și poate scrie și el, iar aplicația ascultă pe socket |
+
+În conversație, prompturile aplicației sunt marcate cu `[host]`. O cerere la care răspunde
+aplicația se vede în terminal, dar nu se poate aproba de acolo.
+
+[Contractul întreg](crates/cadenza-host/README.md) ·
+[exemplu în Python](crates/cadenza-acp/examples/host.py)
 
 ## Aspect
 
@@ -244,29 +266,31 @@ Dacă agentul continuă de la sine după sfârșitul turei, sesiunea rămâne
 
 ```text
 Om ── terminal ── Cadenza ── ACP v1 / stdio ── agent ── model și instrumente
-         ▲           │                           └── servere MCP din lista ta
-         └ OSC 7501 ─┘
+         ▲         │   ▲                         └── servere MCP din lista ta
+         └ OSC 7501┘   └── JSON-RPC ── altă aplicație, dacă ea a pornit sesiunea
 ```
 
 Agentul păstrează autentificarea, execuția instrumentelor și istoricul. Clientul
 nu execută instrumente și nu salvează nimic: ID-ul sesiunii apare la ieșire, iar
 lista sesiunilor vine de la agent. Fiecare client pornește un singur proces de
 agent și la ieșire oprește numai ce a pornit. Comanda agentului și lista de
-servere vin numai de la tine, niciodată din proiectul deschis.
+servere vin numai de la tine sau de la aplicația care a pornit sesiunea, niciodată din
+proiectul deschis.
 
-Patru pachete, fiecare construit numai pe cele de deasupra lui:
+Cinci pachete, fiecare construit numai pe cele de deasupra lui:
 
 | Pachet | Rol | Depinde de |
 |---|---|---|
 | [`cadenza-osc7501`](crates/cadenza-osc7501/src/lib.rs) | protocolul 7501: raportul, interogarea, ce s-a schimbat | `base64` |
 | [`cadenza-core`](crates/cadenza-core/src/lib.rs) | sesiunea, conversația, întrebările, setările și listele tale, fără ecran și fără ACP | `cadenza-osc7501` |
 | [`cadenza-acp-v1`](crates/cadenza-acp-v1/src/lib.rs) | procesul agentului și traducerea din ACP v1 | `cadenza-core` |
-| [`cadenza-acp`](crates/cadenza-acp/src/main.rs) | programul: linia de comandă, tastele, ecranul | toate trei |
+| [`cadenza-host`](crates/cadenza-host/README.md) | traducerea dintre JSON-RPC și sesiune, pentru altă aplicație | `cadenza-core` |
+| [`cadenza-acp`](crates/cadenza-acp/src/main.rs) | programul: linia de comandă, tastele, ecranul, canalul spre altă aplicație | toate patru |
 
 În program, `src/platform` conține ce ține de sistemul de operare, iar
 `src/tui` ce se vede. `examples/fake_agent.rs` este un agent simulat, iar
 `tests/` pornește clientul real într-un terminal care aplică strict
-specificația.
+specificația. Unul dintre teste cere `python3`.
 
 ```sh
 cargo test --workspace

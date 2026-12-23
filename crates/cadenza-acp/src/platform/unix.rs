@@ -3,7 +3,8 @@
 use std::ffi::OsStr;
 use std::io::{self, Write as _};
 use std::os::fd::AsFd as _;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,17 @@ pub fn program(command: &str, path: &OsStr, cwd: &Path) -> Option<PathBuf> {
         return Some(cwd.join(command)).filter(is_program);
     }
     std::env::split_paths(path).map(|folder| cwd.join(folder).join(command)).find(is_program)
+}
+
+/// Makes a folder that nothing can be put in but by the person.
+pub fn make_closed_folder(path: &Path) -> io::Result<()> {
+    std::fs::DirBuilder::new().mode(0o500).create(path)
+}
+
+/// Connects to the socket at `path`: gives what comes in by it and what goes out.
+pub fn connect(path: &Path) -> io::Result<(impl io::Read + Send + 'static, impl io::Write + Send + 'static)> {
+    let socket = UnixStream::connect(path)?;
+    Ok((socket.try_clone()?, socket))
 }
 
 /// Calls `end` each time the terminal closes or the program is told to end, until it gives false. It

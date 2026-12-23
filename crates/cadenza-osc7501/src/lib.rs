@@ -116,7 +116,7 @@ fn sequence(body: &str) -> String {
 }
 
 impl State {
-    const fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Idle => "idle",
             Self::Working { .. } => "working",
@@ -128,7 +128,7 @@ impl State {
 }
 
 impl Kind {
-    const fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Permission => "permission",
             Self::Question => "question",
@@ -177,6 +177,10 @@ impl Id {
         }
         let path = parent.map_or_else(|| segment.to_owned(), |parent| format!("{}/{segment}", parent.0));
         (path.len() <= Self::MAX_BYTES && path.split('/').count() <= Self::MAX_LEVELS).then_some(Self(path))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 
     /// Whether clearing `other` clears this record too.

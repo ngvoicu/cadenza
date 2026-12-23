@@ -11,6 +11,7 @@ use cadenza_core::agent;
 use ratatui::crossterm::event::{self, KeyCode, KeyEvent};
 
 use crate::files::File;
+use crate::host::Heard;
 use crate::platform;
 
 pub enum Event {
@@ -18,6 +19,7 @@ pub enum Event {
     Agent(Box<agent::Event>),
     /// The files there are, once they were looked for.
     Files(Vec<File>),
+    Host(Heard),
     /// The terminal is gone, or the program is asked to end. It then ends in good order: the agent's
     /// process is ended too, and not left behind.
     End,

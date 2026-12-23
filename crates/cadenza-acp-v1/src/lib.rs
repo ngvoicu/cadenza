@@ -24,8 +24,9 @@ use agent_client_protocol::{
     AcpAgent, AcpAgentConfig, Agent, Client, Error, ErrorCode, RequestCancellation, Result, is_connection_terminated,
     is_incoming_transport_closed,
 };
-use cadenza_core::agent::{AgentHandle, Answer, Ask, Asked, Can, Command, Ending, Event};
+use cadenza_core::agent::{AgentHandle, Answer, Ask, Asked, Build, Can, Command, Ending, Event};
 use cadenza_core::config::AgentProfile;
+use cadenza_core::settings::Setting;
 use futures::channel::{mpsc, oneshot};
 use futures::{FutureExt as _, StreamExt as _};
 
@@ -165,10 +166,13 @@ impl Shared {
         (id, answered)
     }
 
-    /// The person was refused something, unless it was because the agent went away.
-    fn refused(&self, error: &Error) {
-        if !is_gone(error) {
-            self.tell(Event::Refused(describe(error)));
+    /// A setting was to be another, unless the agent went away.
+    fn set(&self, number: u64, session: cadenza_core::agent::SessionId, outcome: Result<Vec<Setting>>) {
+        match outcome {
+            Err(error) if is_gone(&error) => {}
+            outcome => {
+                self.tell(Event::Configured(number, session, outcome.map_err(|error| describe(&error))));
+            }
         }
     }
 
@@ -203,16 +207,20 @@ fn run(command: Command, cx: &ConnectionTo<Agent>, cwd: &Path, shared: &Arc<Shar
     let shared = Arc::clone(shared);
     match command {
         // In order with the updates: all that a session had in it is told before it is open.
-        Command::Open(None, servers) => {
-            let request = NewSessionRequest::new(cwd).mcp_servers(convert::servers(servers));
+        Command::Open(None, terms) => {
+            let request = NewSessionRequest::new(cwd)
+                .mcp_servers(convert::servers(terms.servers))
+                .system_prompt(terms.system_prompt.map(convert::system_prompt));
             cx.prepare_request(request).on_receiving_result(async move |opened| {
                 shared.opened(opened.map(|opened| (opened.session_id, opened.config_options, opened.modes)));
                 Ok(())
             })
         }
-        Command::Open(Some(session), servers) => {
+        Command::Open(Some(session), terms) => {
             let session = SessionId::new(session.to_string());
-            let request = LoadSessionRequest::new(session.clone(), cwd).mcp_servers(convert::servers(servers));
+            let request = LoadSessionRequest::new(session.clone(), cwd)
+                .mcp_servers(convert::servers(terms.servers))
+                .system_prompt(terms.system_prompt.map(convert::system_prompt));
             cx.prepare_request(request).on_receiving_result(async move |opened| {
                 shared.opened(opened.map(|opened| (session, opened.config_options, opened.modes)));
                 Ok(())
@@ -223,26 +231,18 @@ fn run(command: Command, cx: &ConnectionTo<Agent>, cwd: &Path, shared: &Arc<Shar
             cx.prepare_request(CloseSessionRequest::new(session.to_string())).on_receiving_result(async |_| Ok(()))
         }
         Command::List => cx.spawn(list(cx.clone(), cwd.to_owned(), shared)),
-        Command::Set(session, setting, value) => {
+        Command::Set(number, session, setting, value) => {
             let id = SessionId::new(session.to_string());
             if let Some(mode) = shared.setups.older_mode(&id, &setting, &value) {
                 let request = SetSessionModeRequest::new(id.clone(), mode.clone());
                 return cx.prepare_request(request).on_receiving_result(async move |set| {
-                    match set {
-                        Ok(_) => shared.tell(Event::Configured(session, shared.setups.mode_set(&id, mode))),
-                        Err(error) => shared.refused(&error),
-                    }
+                    shared.set(number, session, set.map(|_| shared.setups.mode_set(&id, mode)));
                     Ok(())
                 });
             }
             let request = SetSessionConfigOptionRequest::new(id.clone(), setting.to_string(), convert::value(value));
             cx.prepare_request(request).on_receiving_result(async move |set| {
-                match set {
-                    Ok(set) => {
-                        shared.tell(Event::Configured(session, shared.setups.configured(&id, set.config_options)));
-                    }
-                    Err(error) => shared.refused(&error),
-                }
+                shared.set(number, session, set.map(|set| shared.setups.configured(&id, set.config_options)));
                 Ok(())
             })
         }
@@ -290,7 +290,9 @@ async fn list(cx: ConnectionTo<Agent>, cwd: PathBuf, shared: Arc<Shared>) -> Res
                 request.cursor = page.next_cursor;
             }
             Err(error) => {
-                shared.refused(&error);
+                if !is_gone(&error) {
+                    shared.tell(Event::Refused(describe(&error)));
+                }
                 return Ok(());
             }
         }
@@ -315,6 +317,7 @@ async fn greet(cx: ConnectionTo<Agent>, shared: Arc<Shared>) -> Result<()> {
     if agent.protocol_version != ProtocolVersion::V1 {
         return Err(Error::internal_error().data("the agent does not speak ACP version 1"));
     }
+    let build = agent.agent_info.map(|agent| Build { name: agent.name, version: agent.version });
     let sessions = agent.agent_capabilities.session_capabilities;
     let can = Can {
         load: agent.agent_capabilities.load_session,
@@ -322,9 +325,11 @@ async fn greet(cx: ConnectionTo<Agent>, shared: Arc<Shared>) -> Result<()> {
         close: sessions.close.is_some(),
         reach: agent.agent_capabilities.mcp_capabilities.http,
         see: agent.agent_capabilities.prompt_capabilities.image,
+        be_told: sessions.system_prompt.is_some(),
+        be_told_anew: sessions.system_prompt.is_some_and(|it| it.mode.is_some_and(|mode| mode.override_.is_some())),
     };
     let sign_ins = agent.auth_methods.iter().map(convert::sign_in).collect();
-    shared.tell(Event::Connected { sign_ins, can });
+    shared.tell(Event::Connected { sign_ins, can, build: build.unwrap_or_default() });
     Ok(())
 }
 

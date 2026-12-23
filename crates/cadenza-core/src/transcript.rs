@@ -55,8 +55,21 @@ impl Transcript {
         self.entries.iter().filter_map(|entry| entry.session.as_ref())
     }
 
-    pub fn person(&mut self, said: &str) {
+    /// Takes in what was said to the agent, `of` somebody else than the person here where it was not
+    /// theirs.
+    pub fn person(&mut self, said: &str, of: Option<&str>) {
         self.push(Kind::Said(Speaker::Person, None), text::clean(said));
+        if let Some(entry) = self.entries.last_mut() {
+            entry.of = of.map(str::to_owned);
+        }
+    }
+
+    /// The tool call that is the entry at `at`.
+    pub fn call(&self, at: usize) -> Option<&ToolCall> {
+        match &self.entries.get(at)?.kind {
+            Kind::Tool(call) => Some(call),
+            _ => None,
+        }
     }
 
     /// The person has said something in it.
@@ -81,8 +94,8 @@ impl Transcript {
             Update::Notice(level, text) => {
                 self.entry(None, session, of, Kind::Notice(*level)).text = text::clean(text);
             }
-            Update::Tool(call) => *self.call(session, of, &call.id) = call.clone(),
-            Update::ToolChanged(id, change) => self.call(session, of, id).update(change.clone()),
+            Update::Tool(call) => *self.known(session, of, &call.id) = call.clone(),
+            Update::ToolChanged(id, change) => self.known(session, of, id).update(change.clone()),
             Update::Message { id, from, to, text } => {
                 let between = match (from, to) {
                     (Some(from), Some(to)) if from == session => Some(format!("to {}", name(within, to))),
@@ -104,7 +117,7 @@ impl Transcript {
 
     /// Takes in what a question says of a tool call. Gives its title.
     pub fn ask(&mut self, session: &SessionId, within: &Session, id: &CallId, change: ToolChange) -> String {
-        let call = self.call(session, within.title_of(session), id);
+        let call = self.known(session, within.title_of(session), id);
         call.update(change);
         text::line(&call.title)
     }
@@ -153,7 +166,7 @@ impl Transcript {
         self.entries.iter().rposition(|entry| entry.session.as_ref() == Some(session) && is_it(&entry.kind))
     }
 
-    fn call(&mut self, session: &SessionId, of: Option<&str>, id: &CallId) -> &mut ToolCall {
+    fn known(&mut self, session: &SessionId, of: Option<&str>, id: &CallId) -> &mut ToolCall {
         let new = Kind::Tool(Box::new(ToolCall::unknown(id.clone())));
         match &mut self.entry(self.place_of(session, id), session, of, new).kind {
             Kind::Tool(call) => call,
@@ -227,7 +240,7 @@ mod tests {
         }
         let first = ["Two of them", "[another session] First one", "[another session] Second "];
         assert_eq!(shown(&transcript), first);
-        transcript.person("Go on");
+        transcript.person("Go on", None);
         say(&mut transcript, &session, "root", "Fine");
         assert_eq!(shown(&transcript)[3..], ["Go on", "Fine"], "a new turn is a new entry");
     }

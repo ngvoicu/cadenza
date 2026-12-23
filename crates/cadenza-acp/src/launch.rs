@@ -2,10 +2,16 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
+use std::{io, process};
 
-use cadenza_core::config::AgentProfile;
+use cadenza_core::agent::{Event, SessionId};
+use cadenza_core::config::{AgentProfile, McpServer};
+use cadenza_core::engine::{Drive, Engine};
 use cadenza_core::text;
+
+use crate::platform;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launch {
@@ -14,6 +20,69 @@ pub struct Launch {
     pub resume: Option<String>,
     /// The arguments that start this agent, without the session.
     args: Vec<String>,
+}
+
+/// What a session is begun with.
+pub struct Setup {
+    pub agent: AgentProfile,
+    /// The servers it is given.
+    pub servers: Vec<McpServer>,
+    /// The one to go on with.
+    pub session: Option<SessionId>,
+    /// What another program wants of it, if one drives it.
+    pub drive: Option<Drive>,
+    /// What the agent reads in place of the person's own configuration, if anything.
+    pub empty: Option<EmptyFolder>,
+}
+
+/// A folder with nothing in it, that is there for as long as this is.
+pub struct EmptyFolder(PathBuf);
+
+impl EmptyFolder {
+    pub fn new() -> io::Result<Self> {
+        let path = std::env::temp_dir().join(format!("cadenza-empty-{}", process::id()));
+        // One of a process that was killed, and had the same number.
+        std::fs::remove_dir(&path).ok();
+        platform::make_closed_folder(&path)?;
+        Ok(Self(path))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for EmptyFolder {
+    fn drop(&mut self) {
+        std::fs::remove_dir(&self.0).ok();
+    }
+}
+
+/// The process of an agent, and what it needs for as long as it runs.
+pub struct Process {
+    thread: JoinHandle<()>,
+    _empty: Option<EmptyFolder>,
+}
+
+impl Process {
+    /// Waits for its end, which comes once the engine is gone.
+    pub fn wait(self) {
+        self.thread.join().ok();
+    }
+}
+
+impl Setup {
+    /// Starts the agent in `cwd`, which tells what it says by `tell`.
+    pub fn begin(self, cwd: PathBuf, tell: impl Fn(Event) + Send + Sync + 'static) -> (Engine, Process) {
+        let name = self.agent.name.clone();
+        let (agent, thread) = cadenza_acp_v1::start(self.agent, cwd, tell);
+        let engine = Engine::new(name, self.servers, self.session, agent);
+        let engine = match self.drive {
+            Some(drive) => engine.driven(drive),
+            None => engine,
+        };
+        (engine, Process { thread, _empty: self.empty })
+    }
 }
 
 type Agents = BTreeMap<String, AgentProfile>;
@@ -56,16 +125,7 @@ impl Launch {
             None => None,
         };
         let agent = match args.as_slice() {
-            [first, command, rest @ ..] if first == "--" => {
-                let name = Path::new(command).file_stem().map(|name| name.to_string_lossy().into_owned());
-                AgentProfile {
-                    name: name.unwrap_or_else(|| command.clone()),
-                    command: command.clone(),
-                    args: rest.to_vec(),
-                    env: BTreeMap::new(),
-                    adapter: None,
-                }
-            }
+            [first, command, rest @ ..] if first == "--" => by_command(command.clone(), rest.to_vec(), BTreeMap::new()),
             [name] => agents.get(name).cloned().ok_or_else(|| usage(agents))?,
             _ => return Err(usage(agents)),
         };
@@ -96,7 +156,13 @@ impl Launch {
     }
 }
 
-fn missing(agent: &AgentProfile) -> String {
+/// The agent that `command` starts, called by its file.
+pub fn by_command(command: String, args: Vec<String>, env: BTreeMap<String, String>) -> AgentProfile {
+    let name = Path::new(&command).file_stem().map(|name| name.to_string_lossy().into_owned());
+    AgentProfile { name: text::line(&name.unwrap_or_else(|| command.clone())), command, args, env, adapter: None }
+}
+
+pub fn missing(agent: &AgentProfile) -> String {
     let AgentProfile { name, command, adapter, .. } = agent;
     match adapter {
         None => format!("{name} is started by \"{command}\", which is not installed"),
@@ -110,7 +176,8 @@ fn missing(agent: &AgentProfile) -> String {
 fn usage(agents: &Agents) -> String {
     let names = agents.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
     format!(
-        "usage: cadenza-acp\n       cadenza-acp <agent> [--resume <session>]\n       cadenza-acp [--resume <session>] -- <command> [args…]\n\n\
+        "usage: cadenza-acp\n       cadenza-acp <agent> [--resume <session>]\n       cadenza-acp [--resume <session>] -- <command> [args…]\n\
+         \n       driven by another program:\n       cadenza-acp --headless\n       cadenza-acp --host <socket>\n\n\
          agents: {names}"
     )
 }

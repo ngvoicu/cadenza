@@ -2,10 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde_json::Value as Json;
+
 use crate::key::Key;
 use crate::text;
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Form {
     fields: Vec<Field>,
     /// The field the keys go to; past the last one, the buttons.
@@ -14,16 +16,16 @@ pub struct Form {
 }
 
 /// Something that is asked for.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Field {
-    name: String,
-    label: String,
-    is_required: bool,
-    input: Input,
+    pub name: String,
+    pub label: String,
+    pub is_required: bool,
+    pub input: Input,
 }
 
 /// What a field is filled in with.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Input {
     Text { value: String, holds: Holds },
     One { choices: Vec<Choice>, chosen: Option<usize> },
@@ -31,17 +33,17 @@ pub enum Input {
 }
 
 /// What a text has to be.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Holds {
     Text { least: usize, most: usize },
     Integer { least: i64, most: i64 },
     Number { least: f64, most: f64 },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Choice {
-    label: String,
-    value: Value,
+    pub label: String,
+    pub value: Value,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -51,6 +53,18 @@ pub enum Value {
     Number(f64),
     Boolean(bool),
     Many(Vec<String>),
+}
+
+impl Value {
+    fn is(&self, answer: &Json) -> bool {
+        match self {
+            Self::Text(text) => answer.as_str() == Some(text),
+            Self::Boolean(is_so) => answer.as_bool() == Some(*is_so),
+            Self::Integer(number) => answer.as_i64() == Some(*number),
+            Self::Number(number) => answer.as_f64() == Some(*number),
+            Self::Many(_) => false,
+        }
+    }
 }
 
 /// What is filled in, by the names of the fields.
@@ -77,6 +91,23 @@ const DECLINE: &str = "Decline";
 impl Form {
     pub fn new(fields: Vec<Field>) -> Self {
         Self { fields, at: 0, problem: None }
+    }
+
+    pub fn fields(&self) -> &[Field] {
+        &self.fields
+    }
+
+    /// What `answers` come to when they are given all at once, by the names of the fields. A field
+    /// that has none is left empty.
+    pub fn filled(&self, answers: &serde_json::Map<String, Json>) -> Result<Content, String> {
+        if let Some(name) = answers.keys().find(|name| self.fields.iter().all(|field| field.name != **name)) {
+            return Err(format!("{name}: there is no such field"));
+        }
+        let mut form = self.clone();
+        for field in &mut form.fields {
+            field.input.put(answers.get(&field.name)).map_err(|problem| format!("{}: {problem}", field.name))?;
+        }
+        form.content().map_err(|(_, problem)| problem)
     }
 
     pub fn problem(&self) -> Option<&str> {
@@ -188,6 +219,31 @@ impl Input {
         }
     }
 
+    /// Has it hold `answer` and nothing else.
+    fn put(&mut self, answer: Option<&Json>) -> Result<(), &'static str> {
+        const NOT_ONE: &str = "that is none of the choices";
+        let place = |choices: &[Choice], answer: &Json| choices.iter().position(|choice| choice.value.is(answer));
+        match self {
+            Self::Text { value, .. } => {
+                *value = match answer {
+                    None => String::new(),
+                    Some(Json::String(text)) => text.clone(),
+                    Some(Json::Number(number)) => number.to_string(),
+                    Some(_) => return Err("needs a text or a number"),
+                }
+            }
+            Self::One { choices, chosen } => {
+                *chosen = answer.map(|answer| place(choices, answer).ok_or(NOT_ONE)).transpose()?;
+            }
+            Self::Many { choices, chosen, .. } => {
+                let answers = answer.map_or(Some(&[][..]), |answer| answer.as_array().map(Vec::as_slice));
+                let answers = answers.ok_or("needs a list")?.iter();
+                *chosen = answers.map(|answer| place(choices, answer).ok_or(NOT_ONE)).collect::<Result<_, _>>()?;
+            }
+        }
+        Ok(())
+    }
+
     /// What it holds, none when it was left empty.
     fn value(&self) -> Result<Option<Value>, String> {
         match self {
@@ -271,6 +327,8 @@ impl Choice {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn whole(least: i64, most: i64) -> Input {
@@ -301,6 +359,35 @@ mod tests {
         press(&mut form, &[Erase, Typed('3')]);
         let sent = Outcome::Sent([("n".to_owned(), Value::Integer(3))].into());
         assert_eq!(press(&mut form, &[Down, Confirm]), sent);
+    }
+
+    #[test]
+    fn it_is_filled_in_all_at_once_by_the_same_rules() {
+        let choice = |name: &str| Choice::new(name, Value::Text(name.to_owned()));
+        let form = Form::new(vec![
+            Field::new("n", "How many", true, whole(1, 5)),
+            Field::new("push", "Push", false, Input::yes_or_no(Some(true))),
+            Field::new("to", "To", false, Input::many(vec![choice("a"), choice("b")], &[], 0, 1)),
+        ]);
+        let filled = |answers: Json| form.filled(answers.as_object().expect("an object"));
+        let expected = [
+            ("n".to_owned(), Value::Integer(3)),
+            ("push".to_owned(), Value::Boolean(false)),
+            ("to".to_owned(), Value::Many(vec!["b".to_owned()])),
+        ];
+        assert_eq!(filled(json!({"n": 3, "push": false, "to": ["b"]})), Ok(expected.into()));
+        assert_eq!(filled(json!({"n": "3"})), Ok([("n".to_owned(), Value::Integer(3))].into()), "no default is taken");
+        for (answers, problem) in [
+            (json!({}), "How many: needs an answer"),
+            (json!({"n": 8}), "How many: needs at most 5"),
+            (json!({"n": true}), "n: needs a text or a number"),
+            (json!({"n": 1, "push": "yes"}), "push: that is none of the choices"),
+            (json!({"n": 1, "to": ["a", "b"]}), "To: needs at most 1 choices"),
+            (json!({"n": 1, "to": "a"}), "to: needs a list"),
+            (json!({"n": 1, "x": 1}), "x: there is no such field"),
+        ] {
+            assert_eq!(filled(answers), Err(problem.to_owned()));
+        }
     }
 
     #[test]

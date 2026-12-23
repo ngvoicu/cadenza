@@ -227,7 +227,12 @@ impl Agent {
                 let all = json!({"loadSession": true, "sessionCapabilities": {"list": {}, "close": {}}});
                 let capabilities = argument("--capabilities")
                     .map_or(all, |capabilities| serde_json::from_str(&capabilities).expect("capabilities"));
-                respond(id, json!({"protocolVersion": 1, "agentCapabilities": capabilities, "authMethods": methods}));
+                let info = json!({"name": "fake-agent", "version": "1.0"});
+                respond(
+                    id,
+                    json!({"protocolVersion": 1, "agentInfo": info, "agentCapabilities": capabilities,
+                    "authMethods": methods}),
+                );
             }
             Some("session/new") if self.signed_in => {
                 self.servers = servers(&message["params"]["mcpServers"]);
@@ -329,6 +334,10 @@ impl Agent {
                 say("Mended.\nIt was a typo.");
             }
             "servers" => say(&format!("Given: {}", self.servers)),
+            "environment" => {
+                let all = std::env::vars().filter(|(name, _)| name.starts_with("OPENCODE_"));
+                say(&json!(all.collect::<std::collections::BTreeMap<_, _>>()).to_string());
+            }
             "warn" => {
                 let chunk = |text: &str| {
                     let content = json!({"type": "text", "text": text});
@@ -455,6 +464,13 @@ impl Agent {
                 let tool = json!({"toolCallId": "t1", "title": "Edit file", "kind": "edit", "content": diffs, "locations": places});
                 self.request_permission(&current(), &tool);
                 self.response();
+            }
+            "take another model" => {
+                "fake-2-mini".clone_into(&mut self.model);
+                let options = self.options();
+                update(&current(), json!({"sessionUpdate": "config_option_update", "configOptions": options}));
+                self.until_cancelled();
+                reason = "cancelled";
             }
             "wait" => {
                 update(

@@ -3,17 +3,17 @@
 use std::time::{Duration, Instant};
 
 use cadenza_core::agent::{self, SessionId};
-use cadenza_core::engine::{Engine, News};
+use cadenza_core::engine::{By, Engine, News, Refusal};
 use cadenza_core::key::Key;
 use cadenza_core::text;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::style::Style;
 
-use super::attached::Attached;
 use super::conversation::Conversation;
 use super::draft::{Draft, Written};
 use super::footer::Footer;
 use super::{keys, menus};
+use crate::attached::Attached;
 use crate::clipboard::{Clipboard, Copied};
 use crate::files::{File, Files};
 use crate::platform;
@@ -93,7 +93,7 @@ impl App {
             KeyCode::PageDown => self.conversation.scroll_down(SCROLL),
             KeyCode::Esc => {
                 if !(self.on_prompt && self.engine.leave_question()) {
-                    self.engine.cancel();
+                    self.engine.cancel(By::Person);
                 }
             }
             _ if self.on_prompt => {
@@ -218,16 +218,22 @@ impl App {
     }
 
     /// Gives the keys back to the draft once nothing asks for them, and shows who has them.
-    fn settle(&mut self) {
+    pub fn settle(&mut self) {
         self.on_prompt &= self.engine.is_asking();
         self.draft.area.set_cursor_style(if self.on_prompt { Style::new() } else { Style::new().reversed() });
     }
 
     /// Leaves the session, and goes on with another or with a new one.
     pub(super) fn open(&mut self, session: Option<SessionId>) {
-        if self.engine.open(session) {
+        let opened = self.engine.open(session);
+        if self.took(opened) {
             self.conversation.scroll_to_end();
         }
+    }
+
+    /// Whether the engine took what the person wanted of it, who is told why when it did not.
+    pub(super) fn took<T>(&mut self, outcome: Result<T, Refusal>) -> bool {
+        outcome.map_err(|refusal| self.engine.notify(refusal.said)).is_ok()
     }
 
     pub(super) fn submit(&mut self) {
@@ -241,7 +247,8 @@ impl App {
             Ok(attached) => attached,
             Err::<_, String>(why) => return self.engine.notify(format!("Not sent: {}", text::line(&why))),
         };
-        if self.engine.say(&text, attached) {
+        let said = self.engine.say(By::Person, &text, attached);
+        if self.took(said) {
             self.draft.clear();
             self.asked.push(written);
             self.recalled = None;
@@ -268,7 +275,7 @@ impl App {
 
     fn interrupt(&mut self) {
         if self.engine.session().is_working() {
-            self.engine.cancel();
+            self.engine.cancel(By::Person);
         } else if self.draft.is_empty() {
             self.leaving = true;
         } else {
@@ -283,7 +290,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use cadenza_core::agent::{AgentHandle, Can, Command, Event, Speaker, Update};
+    use cadenza_core::agent::{AgentHandle, Build, Can, Command, Event, Speaker, Update};
 
     use super::*;
 
@@ -316,7 +323,7 @@ mod tests {
         let engine = Engine::new("fake".to_owned(), Vec::new(), None, Agent);
         let mut app =
             App::new(engine, Footer::new("/no-such".into()), Files::new("/no-such".into(), drop), clipboard, "");
-        app.agent(Event::Connected { sign_ins: Vec::new(), can: Can::default() });
+        app.agent(Event::Connected { sign_ins: Vec::new(), can: Can::default(), build: Build::default() });
         app.agent(Event::Opened("s".into(), Vec::new()));
         for (at, text) in said.iter().enumerate() {
             let message = Some(at.to_string().as_str().into());

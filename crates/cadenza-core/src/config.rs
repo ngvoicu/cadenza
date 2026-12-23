@@ -6,7 +6,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
 
 /// An MCP server that agents are given besides their own: a browser, for one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,8 +60,9 @@ struct ServerList {
     servers: BTreeMap<String, ServerEntry>,
 }
 
-#[derive(Deserialize)]
-struct ServerEntry {
+/// A server as it is listed: a program or an address.
+#[derive(Debug, Deserialize)]
+pub struct ServerEntry {
     #[serde(rename = "type")]
     kind: Option<String>,
     command: Option<String>,
@@ -72,6 +73,9 @@ struct ServerEntry {
     url: Option<String>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
+    /// What other programs have in theirs.
+    #[serde(flatten)]
+    other: BTreeMap<String, IgnoredAny>,
 }
 
 /// It is of this program alone, so that what is not known in it is a mistake.
@@ -96,7 +100,7 @@ struct AgentEntry {
 pub fn servers(file: Option<&Path>, program: impl Fn(&str) -> Option<PathBuf>) -> Result<Vec<McpServer>, String> {
     let Some(file) = file else { return Ok(Vec::new()) };
     let listed = read::<ServerList>(file)?.map(|list| list.servers).unwrap_or_default();
-    let server = |(name, entry)| server(name, entry, &program).map_err(|why| wrong(file, &why));
+    let server = |(name, entry): (_, ServerEntry)| entry.server(name, &program).map_err(|why| wrong(file, &why));
     listed.into_iter().map(server).collect()
 }
 
@@ -133,20 +137,32 @@ fn wrong(file: &Path, why: &str) -> String {
     format!("{}: {why}", file.display())
 }
 
-fn server(name: String, entry: ServerEntry, program: impl Fn(&str) -> Option<PathBuf>) -> Result<McpServer, String> {
-    let at = match (entry.command, entry.url, entry.kind.as_deref()) {
-        (Some(command), None, None | Some("stdio")) => {
-            // The agent is to be told the whole path of it.
-            let program = program(&command)
-                .ok_or_else(|| format!("the server \"{name}\" runs \"{command}\", which is not installed"))?;
-            ServerAt::Program { program, args: entry.args, env: entry.env }
-        }
-        (None, Some(url), None | Some("http" | "streamable-http")) => ServerAt::Address { url, headers: entry.headers },
-        _ => {
-            return Err(format!("the server \"{name}\" needs either a \"command\" or the \"url\" of an HTTP server"));
-        }
-    };
-    Ok(McpServer { name, at })
+impl ServerEntry {
+    /// Something that is written in it and not known here.
+    pub fn unknown(&self) -> Option<&str> {
+        self.other.keys().next().map(String::as_str)
+    }
+
+    /// The server called `name` that this is. `program` finds where the program of a command is.
+    pub fn server(self, name: String, program: impl Fn(&str) -> Option<PathBuf>) -> Result<McpServer, String> {
+        let at = match (self.command, self.url, self.kind.as_deref()) {
+            (Some(command), None, None | Some("stdio")) => {
+                // The agent is to be told the whole path of it.
+                let program = program(&command)
+                    .ok_or_else(|| format!("the server \"{name}\" runs \"{command}\", which is not installed"))?;
+                ServerAt::Program { program, args: self.args, env: self.env }
+            }
+            (None, Some(url), None | Some("http" | "streamable-http")) => {
+                ServerAt::Address { url, headers: self.headers }
+            }
+            _ => {
+                return Err(format!(
+                    "the server \"{name}\" needs either a \"command\" or the \"url\" of an HTTP server"
+                ));
+            }
+        };
+        Ok(McpServer { name, at })
+    }
 }
 
 #[cfg(test)]

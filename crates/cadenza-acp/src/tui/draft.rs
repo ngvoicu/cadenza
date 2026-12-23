@@ -7,7 +7,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::Style;
 use ratatui_textarea::TextArea;
 
-use super::attached::Attached;
+use crate::attached::Attached;
 
 pub struct Draft {
     pub area: TextArea<'static>,
