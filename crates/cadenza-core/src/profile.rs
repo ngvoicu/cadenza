@@ -5,7 +5,8 @@ use std::path::Path;
 
 use serde_json::{Map, Value as Json, json};
 
-use crate::policy::{Fixed, Need, Part, Policy, PromptMode, Tools};
+use crate::config::AgentProfile;
+use crate::policy::{Fixed, Inherit, Need, Part, Policy, PromptMode, SystemPrompt, Tools, fingerprint};
 use crate::tool::ToolCall;
 
 /// How an agent is told of a policy, besides the protocol.
@@ -54,6 +55,25 @@ pub fn native(agent: &str, policy: &Policy, folder: &Path) -> Native {
         "vibe" => vibe(policy, folder),
         _ => Native::default(),
     }
+}
+
+/// Tells one way of telling `agent` of policies from another. What was tried with one says nothing of
+/// the next. None where there is none but the protocol.
+pub fn way(agent: &str) -> Option<String> {
+    let tools = Tools {
+        allow: BTreeMap::from([("a".to_owned(), vec!["b".to_owned()])]),
+        ask: BTreeMap::from([("a".to_owned(), vec!["c".to_owned()])]),
+        ..Tools::default()
+    };
+    let of = |mode: PromptMode, tools: Option<Tools>, inherit: Option<Inherit>| {
+        let system_prompt = Some(SystemPrompt { mode, text: "d".to_owned(), need: Need::Required });
+        let native = native(agent, &Policy { system_prompt, tools, inherit, ..Policy::default() }, Path::new("/"));
+        json!([native.env, native.args, native.meta, native.files])
+    };
+    let modes = [PromptMode::Append, PromptMode::Override];
+    let ways = modes.map(|mode| [of(mode, None, None), of(mode, Some(tools.clone()), Some(Inherit::default()))]);
+    (native(agent, &Policy::default(), Path::new("/")).tested != Native::default().tested)
+        .then(|| fingerprint(&json!(ways).to_string()))
 }
 
 /// Its other parts cannot be had: what the person has allowed for good runs whatever it is told.
@@ -284,6 +304,14 @@ fn of(part: Part, said: &[(Part, &'static str)]) -> Option<&'static str> {
 }
 
 impl Native {
+    /// `agent`, started so that it is told.
+    pub fn start(&self, agent: &AgentProfile) -> AgentProfile {
+        let mut agent = agent.clone();
+        agent.env.extend(self.env.clone());
+        agent.args.extend(self.args.iter().cloned());
+        agent
+    }
+
     fn sees_to(&mut self, part: Part, remark: &'static str) {
         self.parts.push((part, remark));
     }

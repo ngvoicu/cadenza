@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use serde_json::{Map, Value as Json};
 
-use crate::config::McpServer;
+use crate::config::{AgentProfile, McpServer};
 use crate::form::{Content, Form};
 use crate::policy::SystemPrompt;
 use crate::settings::{Setting, SettingId, Value};
@@ -331,6 +331,8 @@ impl<T> fmt::Debug for Answer<T> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
+    /// Start it again as this says, before any session: it tells anew what it is and can do.
+    StartAgain(AgentProfile),
     SignIn(SignInId),
     /// Open this session again, or a new one.
     Open(Option<SessionId>, Terms),

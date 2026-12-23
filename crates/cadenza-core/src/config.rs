@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 
+use crate::agent::Build;
+use crate::policy::Part;
+
 /// An MCP server that agents are given besides their own: a browser, for one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpServer {
@@ -123,6 +126,38 @@ pub fn agents(file: Option<&Path>) -> Result<BTreeMap<String, AgentProfile>, Str
         adapter: None,
     });
     Ok(known.into_iter().chain(listed).map(|agent| (agent.name.clone(), agent)).collect())
+}
+
+/// An agent that was tried on this computer, and the parts of a policy that it was found to keep to
+/// when told of them in its own way.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Checked {
+    /// Which agent it is for, by the name it is known here.
+    pub agent: String,
+    /// As it says itself. Empty where it does not.
+    #[serde(default)]
+    pub name: String,
+    pub version: String,
+    /// The way it was told, which is another once this program tells it otherwise.
+    pub way: String,
+    pub met: Vec<String>,
+}
+
+impl Checked {
+    pub fn is_of(&self, build: &Build, part: Part) -> bool {
+        self.name == build.name && self.version == build.version && self.met.iter().any(|met| met == part.name())
+    }
+}
+
+/// What `file` has of `agent` told in this `way`, nothing when there is no such file.
+pub fn checked(file: Option<&Path>, agent: &str, way: Option<&str>) -> Result<Vec<Checked>, String> {
+    #[derive(Deserialize)]
+    struct List {
+        checked: Vec<Checked>,
+    }
+    let mut all = file.map_or(Ok(None), read::<List>)?.map(|list| list.checked).unwrap_or_default();
+    all.retain(|it| it.agent == agent && Some(&*it.way) == way);
+    Ok(all)
 }
 
 fn read<T: DeserializeOwned>(file: &Path) -> Result<Option<T>, String> {

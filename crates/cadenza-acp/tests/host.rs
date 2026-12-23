@@ -756,7 +756,7 @@ fn an_agent_that_says_only_its_version_is_known_by_it_and_told_in_its_own_place(
         );
         let prompt = begun["applied"].as_array().unwrap().iter().find(|it| it["requirement"] == "system_prompt");
         assert_eq!(prompt.unwrap()["source"], "profile", "{begun}");
-        assert_eq!(begun["agent"], json!({"version": "2.0.25"}));
+        assert_eq!((&begun["agent"]["name"], &begun["agent"]["version"]), (&Value::Null, &json!("2.0.25")));
         host.call("close", json!({}));
         assert_eq!(host.ended().0, 0);
         let written = std::fs::read_to_string(&log).unwrap();
@@ -765,6 +765,176 @@ fn an_agent_that_says_only_its_version_is_known_by_it_and_told_in_its_own_place(
         assert_eq!(opened["params"]["_meta"], json!({"systemPromptOverride": "Be brief"}), "{opens}");
         std::fs::remove_file(log).unwrap();
         std::fs::remove_dir_all(config).unwrap();
+    }
+}
+
+/// What came of a start of the agent known as `name`.
+struct Tried {
+    /// What the start was answered with.
+    begun: Value,
+    /// The arguments, and the environment that is an agent's, of each process of the agent, in order.
+    starts: Vec<String>,
+    /// What the last of them was sent.
+    sent: Vec<Value>,
+}
+
+impl Tried {
+    /// Starts `name`, which says it is `named` in `version` and can do `sessions`, under `policy`.
+    fn of(name: &str, named: [&str; 2], sessions: &Value, more: &[&str], policy: &Value, checked: &[Value]) -> Self {
+        let test = std::thread::current().name().unwrap_or(name).to_owned();
+        let root = std::env::temp_dir().join(format!("cadenza-tried-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("cadenza")).unwrap();
+        let [starts, log] = ["starts", "log"].map(|name| root.join(name).to_str().unwrap().to_owned());
+        let write = |name: &str, what: &Value| std::fs::write(root.join("cadenza").join(name), what.to_string());
+        // Of the environment only what is an agent's: the rest may hold the keys of whoever runs this.
+        let own = "env | grep -E '^(CODEX_CONFIG|OPENCODE_[A-Z_]+|QWEN_SYSTEM_MD|VIBE_[A-Z_]+)='";
+        let start = format!(r#"{{ echo "$@"; {own}; echo ====; }} >> '{starts}'; exec '{}' "$@""#, fake_agent());
+        let can = json!({"loadSession": true, "sessionCapabilities": sessions}).to_string();
+        let args =
+            ["-c", &start, "sh", "--named", named[0], "--version", named[1], "--capabilities", &can, "--log", &log];
+        let args = [&args[..], more].concat();
+        write("agents.json", &json!({"agents": {name: {"command": "/bin/sh", "args": args}}})).unwrap();
+
+        write("checked.json", &json!({"checked": checked})).unwrap();
+
+        let mut host = Host::begin_with(Way::Headless, &[("XDG_CONFIG_HOME", root.to_str().unwrap())]);
+        let start = json!({"protocol": 1, "agent": {"name": name}, "cwd": folder(), "policy": policy});
+        let begun = host.call("start", start);
+        if begun["session"].is_string() {
+            assert_eq!(host.call("release", json!({})), json!({}), "{begun}");
+            assert_eq!(host.turn("hello"), "finished");
+            host.call("close", json!({}));
+        }
+        host.ended();
+
+        let starts = std::fs::read_to_string(&starts).unwrap();
+        let starts = starts.split_terminator("====\n").map(str::to_owned).collect();
+        let sent = std::fs::read_to_string(&log).unwrap();
+        let sent = sent.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        std::fs::remove_dir_all(root).unwrap();
+        Self { begun, starts, sent }
+    }
+
+    /// Where the report says that `part` comes from, or that it is unmet.
+    fn source(&self, part: &str) -> &str {
+        let is_it = |it: &&Value| it["requirement"] == part;
+        let unmet = self.begun["data"]["unmet"].as_array().into_iter().flatten().find(is_it);
+        let applied = self.begun["applied"].as_array().into_iter().flatten().find(is_it);
+        unmet.map(|_| "unmet").or(applied.and_then(|it| it["source"].as_str())).unwrap_or("not said")
+    }
+
+    /// Every way in which the last process was told `text`: at its start, beside the protocol, or by it.
+    fn told(&self, text: &str) -> Vec<&'static str> {
+        let opened = self.sent.iter().filter(|sent| sent["method"] == "session/new").collect::<Vec<_>>();
+        assert!(opened.len() <= 1, "{opened:?}");
+        let [meta, prompt] = ["_meta", "systemPrompt"]
+            .map(|field| opened.iter().any(|opened| opened["params"][field].to_string().contains(text)));
+        let last = self.starts.last().unwrap();
+        // Some are given a file with it, and the others the text.
+        let is_started_so = ["model_instructions_file", "QWEN_SYSTEM_MD", "VIBE_DEFAULT_AGENT", text]
+            .iter()
+            .any(|sign| last.contains(sign));
+        [(is_started_so, "start"), (meta, "meta"), (prompt, "protocol")]
+            .into_iter()
+            .filter_map(|(is_so, way)| is_so.then_some(way))
+            .collect()
+    }
+}
+
+const CODEX: &str = "@agentclientprotocol/codex-acp";
+
+#[test]
+fn a_system_prompt_goes_one_way_alone_and_by_the_protocol_where_the_agent_takes_it() {
+    let nothing = json!({});
+    let appends = json!({"systemPrompt": {}});
+    let overrides = json!({"systemPrompt": {"mode": {"override": {}}}});
+    // The agent, what it says it is and can do; then where the prompt comes from as it is required and as
+    // it is preferred, the way it is told in the second, and how many times the agent was started.
+    let cases = [
+        ("codex", [CODEX, "2.17.0"], &appends, "profile", "profile", "start", 1),
+        ("codex", [CODEX, "2.17.0"], &overrides, "agent", "agent", "protocol", 2),
+        ("codex", [CODEX, "2.17.1"], &overrides, "agent", "agent", "protocol", 2),
+        ("codex", [CODEX, "2.17.1"], &appends, "unmet", "given", "start", 1),
+        ("codex", [CODEX, "2.17.1"], &nothing, "unmet", "given", "start", 1),
+        ("codex", ["another-codex", "2.17.0"], &nothing, "unmet", "given", "start", 1),
+        ("opencode", ["OpenCode", "9.0.0"], &overrides, "agent", "agent", "protocol", 2),
+        ("qwen", ["qwen-code", "9.0.0"], &overrides, "agent", "agent", "protocol", 2),
+        ("vibe", ["mistral-vibe", "9.0.0"], &appends, "agent", "agent", "protocol", 2),
+        ("vibe", ["mistral-vibe", "9.0.0"], &nothing, "unmet", "none", "start", 1),
+        // What goes along with the session is known in time: there is no need to start them again.
+        ("agy", ["Antigravity ACP Server", "9.0.0"], &appends, "agent", "agent", "protocol", 1),
+        ("agy", ["Antigravity ACP Server", "9.0.0"], &nothing, "unmet", "given", "meta", 1),
+        ("grok", ["", "9.0.0"], &overrides, "agent", "agent", "protocol", 1),
+        ("grok", ["", "9.0.0"], &appends, "unmet", "given", "meta", 1),
+        ("claude", ["@agentclientprotocol/claude-agent-acp", "9.0.0"], &overrides, "agent", "agent", "protocol", 1),
+        ("claude", ["@agentclientprotocol/claude-agent-acp", "9.0.0"], &nothing, "unmet", "none", "", 1),
+    ];
+    for (name, named, sessions, required, preferred, way, starts) in cases {
+        let mode = if ["agy", "vibe"].contains(&name) { "append" } else { "override" };
+        for (need, source) in [("required", required), ("preferred", preferred)] {
+            let policy = json!({"system_prompt": {"mode": mode, "text": "Be brief", "need": need}});
+            let tried = Tried::of(name, named, sessions, &[], &policy, &[]);
+            let case = format!("{name} {named:?} {sessions} {need}: {}", tried.begun);
+            assert_eq!((tried.source("system_prompt"), tried.starts.len()), (source, starts), "{case}");
+            if source == "unmet" {
+                assert!(tried.sent.iter().all(|sent| sent["method"] == "initialize"), "{case}");
+            } else {
+                assert_eq!(tried.told("Be brief").join(" and "), way, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn what_else_an_agent_was_started_with_stays_as_its_prompt_goes_by_the_protocol() {
+    let policy = json!({
+        "system_prompt": {"mode": "override", "text": "Be brief"},
+        "tools": {"need": "preferred"},
+        "inherit": {"need": "preferred"},
+    });
+    let overrides = json!({"systemPrompt": {"mode": {"override": {}}}});
+    let tried = Tried::of("opencode", ["OpenCode", "2.6.7"], &overrides, &[], &policy, &[]);
+    assert_eq!((tried.source("system_prompt"), tried.told("Be brief")), ("agent", vec!["protocol"]));
+    let [first, second] = &tried.starts[..] else { panic!("it is started twice: {:?}", tried.starts) };
+    let rules = r#""permissions":[{"action":"*","resource":"*","effect":"deny"}]"#;
+    assert_eq!([first, second].map(|start| start.contains(rules)), [true, true], "{second}");
+    assert_eq!([first, second].map(|start| start.contains("Be brief")), [true, false], "{second}");
+}
+
+#[test]
+fn an_agent_that_does_not_do_as_it_said_begins_without_the_prompt_or_not_at_all() {
+    let overrides = json!({"systemPrompt": {"mode": {"override": {}}}});
+    for need in ["required", "preferred"] {
+        let policy = json!({"system_prompt": {"mode": "override", "text": "Be brief", "need": need}});
+        let tried = Tried::of("codex", [CODEX, "2.17.1"], &overrides, &["--no-prompt"], &policy, &[]);
+        if need == "required" {
+            assert!(tried.begun["message"].as_str().unwrap().contains("No system prompt here"), "{}", tried.begun);
+            continue;
+        }
+        assert_eq!(tried.source("system_prompt"), "none");
+        let why = &tried.begun["applied"][0]["detail"];
+        assert_eq!(why, "the agent opened no session with it: No system prompt here", "{}", tried.begun);
+        assert_eq!(tried.sent.iter().filter(|sent| sent["method"] == "session/prompt").count(), 1);
+    }
+}
+
+#[test]
+fn a_new_version_is_known_to_work_once_it_was_checked_on_this_computer() {
+    let tried = |need: &str, checked: &[Value]| {
+        let policy = json!({"system_prompt": {"mode": "override", "text": "Be brief", "need": need}});
+        Tried::of("codex", [CODEX, "2.17.1"], &json!({}), &[], &policy, checked)
+    };
+    let way = tried("preferred", &[]).begun["agent"]["way"].clone();
+    for (way, version, met, required, preferred) in [
+        (&way, "2.17.1", json!(["system_prompt"]), "profile", "profile"),
+        (&way, "2.17.2", json!(["system_prompt"]), "unmet", "given"),
+        (&way, "2.17.1", json!([]), "unmet", "given"),
+        // It was checked with a Cadenza that told it in another way.
+        (&json!("0123456789abcdef"), "2.17.1", json!(["system_prompt"]), "unmet", "given"),
+    ] {
+        let checked = [json!({"agent": "codex", "name": CODEX, "version": version, "way": way, "met": met})];
+        assert_eq!(tried("required", &checked).source("system_prompt"), required, "{checked:?}");
+        assert_eq!(tried("preferred", &checked).source("system_prompt"), preferred, "{checked:?}");
     }
 }
 

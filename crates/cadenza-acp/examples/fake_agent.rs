@@ -9,7 +9,8 @@
 //! offers only to a client that runs such commands, and with `--auth-unasked` to any, as Kimi does.
 //! `--slow` makes it tell of a session a while before it opens it, as Devin does. `--modes` makes it
 //! tell of modes in the protocol's older way, as Grok does. `--capabilities <json>` is what it says it
-//! can do, and `--log <file>` where it writes down what it is sent.
+//! can do, and `--log <file>` where it writes down what it is sent. `--named <name>` and `--version <version>`
+//! are what it says it is. `--no-prompt` makes it open no session with a system prompt, whatever it said.
 
 #![allow(clippy::expect_used, reason = "a client that breaks the protocol is to fail loudly")]
 
@@ -254,9 +255,19 @@ impl Agent {
                     "authMethods": methods});
                 match argument("--only-version") {
                     Some(version) => greeting["_meta"] = json!({"agentVersion": version}),
-                    None => greeting["agentInfo"] = json!({"name": "fake-agent", "version": "1.0"}),
+                    None => {
+                        let or = |name: &str, other: &str| argument(name).unwrap_or_else(|| other.to_owned());
+                        greeting["agentInfo"] =
+                            json!({"name": or("--named", "fake-agent"), "version": or("--version", "1.0")});
+                    }
                 }
                 respond(id, greeting);
+            }
+            Some("session/new")
+                if message["params"].get("systemPrompt").is_some()
+                    && std::env::args().any(|arg| arg == "--no-prompt") =>
+            {
+                fail(id, -32602, "No system prompt here");
             }
             Some("session/new") if self.signed_in => {
                 self.servers = servers(&message["params"]["mcpServers"]);

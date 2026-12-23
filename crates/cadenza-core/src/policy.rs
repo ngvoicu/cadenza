@@ -264,13 +264,17 @@ impl Policy {
     /// The same for every policy that makes a session of `agent` the same. What was made under one
     /// may still have in it what another leaves out.
     pub fn fingerprint(&self, agent: &str) -> String {
-        let shaping = serde_json::json!([agent, self.system_prompt, self.tools, self.inherit]).to_string();
-        // FNV-1a: it is to be the same in every build, and guards against a mistake alone.
-        let hash = shaping
-            .bytes()
-            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
-        format!("{hash:016x}")
+        fingerprint(&serde_json::json!([agent, self.system_prompt, self.tools, self.inherit]).to_string())
     }
+}
+
+/// The same for the same text in every build. It guards against a mistake alone.
+pub(crate) fn fingerprint(text: &str) -> String {
+    // FNV-1a.
+    let hash = text
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
+    format!("{hash:016x}")
 }
 
 #[cfg(test)]

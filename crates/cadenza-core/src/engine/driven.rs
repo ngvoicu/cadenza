@@ -6,11 +6,11 @@ use std::collections::VecDeque;
 use cadenza_osc7501::Kind;
 use serde_json::{Map, Value as Json};
 
-use crate::agent::{Askable, Build, Effect, Ending, Permission, SessionId, SignIn, Update};
-use crate::config::{McpServer, ServerAt};
+use crate::agent::{Askable, Build, Can, Command, Effect, Ending, Permission, SessionId, SignIn, Update};
+use crate::config::{AgentProfile, Checked, McpServer, ServerAt};
 use crate::form::Form;
 use crate::policy::{Applied, Fixed, Need, OnDisconnect, Part, Policy, PromptMode, Source, SystemPrompt, To};
-use crate::profile::Native;
+use crate::profile::{self, Native};
 use crate::settings::{self, About, Setting, SettingId};
 use crate::text;
 use crate::tool::ToolCall;
@@ -24,11 +24,22 @@ pub struct Wants {
     pub policy: Policy,
     /// How that agent was told of the policy besides the protocol.
     pub native: Native,
+    /// The same, where it takes the system prompt by the protocol. It has to know before it is
+    /// started, and only then says what it takes. None where nothing would be another.
+    pub by_protocol: Option<ByProtocol>,
+    /// What was found to work on this computer, of this agent.
+    pub checked: Vec<Checked>,
     /// The servers that are given by the program, and not by the person, by name.
     pub servers: Vec<String>,
     /// Whose a request is that the policy says nothing of.
     pub otherwise: To,
     pub made_with: Option<MadeWith>,
+}
+
+pub struct ByProtocol {
+    pub native: Native,
+    /// How it is started then, unless it is no other than it was.
+    pub agent: Option<AgentProfile>,
 }
 
 /// What is said of the session to go on with.
@@ -144,6 +155,11 @@ impl Drive {
         &self.build
     }
 
+    /// What tells the agent's own way that it is told of the policy, where it has one.
+    pub fn way(&self) -> Option<String> {
+        profile::way(&self.wants.agent)
+    }
+
     pub fn applied(&self) -> &[Applied] {
         &self.applied
     }
@@ -210,18 +226,31 @@ impl Drive {
         self.applied.push(Applied { part, need, source, why: why.into() });
     }
 
-    /// How far the agent's own way is known to do `part`, when it is what sees to it.
-    fn by_native(&self, part: Part) -> Option<(Source, String)> {
+    /// Whether the agent is one that its own way was tried with before this was built.
+    fn is_tested(&self) -> bool {
+        let (name, versions) = self.wants.native.tested;
+        self.build.name == name && versions.contains(&&*self.build.version)
+    }
+
+    /// How far the agent's own way is known to do `part`, when it is what sees to it. Nothing says so
+    /// but that it was tried with this very version: what may be missing is only passed on.
+    fn by_native(&self, part: Part, need: Need) -> Option<(Source, String)> {
         let remark = self.wants.native.remark(part)?;
+        if self.is_tested() || self.wants.checked.iter().any(|it| it.is_of(&self.build, part)) {
+            return Some((Source::Profile, remark.to_owned()));
+        }
         let (name, versions) = self.wants.native.tested;
         let Build { name: told, version: runs } = &self.build;
-        Some(match told == name && versions.contains(&&**runs) {
-            true => (Source::Profile, remark.to_owned()),
-            false => {
-                let known = format!("{name} {}", versions.join(" and "));
-                let why = format!("known to work in {}, and this is {}", known.trim(), format!("{told} {runs}").trim());
-                (Source::None, why)
-            }
+        let known = format!("{name} {}", versions.join(" and "));
+        let why = format!("known to work in {}, and this is {}", known.trim(), format!("{told} {runs}").trim());
+        Some((if need == Need::Required { Source::None } else { Source::Given }, why))
+    }
+
+    /// Whether the agent says that it takes the system prompt there is to be.
+    fn is_prompt_taken(&self, can: Can) -> bool {
+        self.wants.policy.system_prompt.as_ref().is_some_and(|prompt| match prompt.mode {
+            PromptMode::Append => can.be_told,
+            PromptMode::Override => can.be_told_anew,
         })
     }
 
@@ -269,11 +298,20 @@ impl Engine {
     }
 
     /// Sees what the policy comes to with the agent there is, before a session is opened. False
-    /// when it cannot come to what it has to.
+    /// when it cannot come to what it has to, or when the agent is started again first.
     pub(super) fn take_stock(&mut self, build: Build) -> bool {
         let (can, name) = (self.can, self.name.clone());
         let Some(drive) = &mut self.drive else { return true };
         drive.build = build;
+        let is_taken = drive.is_prompt_taken(can);
+        if is_taken && let Some(ByProtocol { native, agent }) = drive.wants.by_protocol.take() {
+            // By the protocol alone, and not in the agent's own way too.
+            drive.wants.native = native;
+            if let Some(agent) = agent {
+                self.send(Command::StartAgain(agent));
+                return false;
+            }
+        }
         let policy = drive.wants.policy.clone();
         let made_alike = drive.made_alike();
         let is_of_another = made_alike.is_some_and(|(_, source, _)| source == Source::None);
@@ -282,16 +320,13 @@ impl Engine {
         }
 
         if let Some(prompt) = &policy.system_prompt {
-            let is_taken = match prompt.mode {
-                PromptMode::Append => can.be_told,
-                PromptMode::Override => can.be_told_anew,
-            };
             let mode = if prompt.mode == PromptMode::Append { "beside its own" } else { "in place of its own" };
-            let (source, why) = drive.by_native(Part::SystemPrompt).unwrap_or_else(|| match is_taken {
+            let (source, why) = drive.by_native(Part::SystemPrompt, prompt.need).unwrap_or_else(|| match is_taken {
                 true if is_of_another => {
                     (Source::None, format!("{name} goes on with the one that the session was made with"))
                 }
-                true => (Source::Agent, drive.wants.native.aside.to_owned()),
+                true if drive.is_tested() => (Source::Agent, drive.wants.native.aside.to_owned()),
+                true => (Source::Agent, String::new()),
                 false => (Source::None, format!("{name} takes no system prompt {mode}")),
             });
             drive.came_to(Part::SystemPrompt, prompt.need, source, why);
@@ -317,7 +352,7 @@ impl Engine {
                 let why = hindrance.unwrap_or_else(|| format!("{name} cannot {what} by any way that is known here"));
                 (Source::None, why)
             };
-            let (source, why) = drive.by_native(part).unwrap_or_else(unknown);
+            let (source, why) = drive.by_native(part, need).unwrap_or_else(unknown);
             drive.came_to(part, need, source, why);
         }
         if policy.commands.is_some() {
@@ -338,6 +373,19 @@ impl Engine {
             drive.came_to(Part::Servers, Need::Required, source, why);
         }
         self.meets_all()
+    }
+
+    /// Whether the session is to be asked for again, without the system prompt. An agent that does not
+    /// take one opens no session, whatever it said before; and this one may begin without it.
+    pub(super) fn goes_without_prompt(&mut self, why: &str) -> bool {
+        let prompt = self.drive.as_mut().and_then(|drive| {
+            drive.applied.iter_mut().find(|applied| {
+                applied.part == Part::SystemPrompt && applied.source == Source::Agent && applied.need == Need::Preferred
+            })
+        });
+        let Some(prompt) = prompt else { return false };
+        (prompt.source, prompt.why) = (Source::None, format!("the agent opened no session with it: {why}"));
+        true
     }
 
     /// Goes on with what is to be set, now that the session is open, and then says that it begins.
@@ -585,6 +633,8 @@ mod tests {
             agent: "fake".to_owned(),
             policy: serde_json::from_value(policy).unwrap(),
             native: Native::default(),
+            by_protocol: None,
+            checked: Vec::new(),
             servers: Vec::new(),
             otherwise: To::Host,
             made_with: None,

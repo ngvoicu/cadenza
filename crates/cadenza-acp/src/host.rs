@@ -9,10 +9,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use cadenza_core::agent;
-use cadenza_core::config;
-use cadenza_core::engine::{Drive, MadeWith, Wants};
-use cadenza_core::policy::To;
-use cadenza_core::profile;
+use cadenza_core::config::{self, AgentProfile};
+use cadenza_core::engine::{ByProtocol, Drive, MadeWith, Wants};
+use cadenza_core::policy::{Part, Policy, To};
+use cadenza_core::profile::{self, Native};
 use cadenza_host::{Host, Start, Starting};
 
 use crate::attached::Attached;
@@ -128,7 +128,7 @@ fn prepare(start: Start, has_terminal: bool) -> Result<Setup, String> {
     let config = platform::config_folder();
     let file = |name: &str| config.as_ref().map(|folder| folder.join(name));
 
-    let mut agent = match (agent.name, agent.command) {
+    let agent = match (agent.name, agent.command) {
         (Some(name), None) if agent.args.is_empty() && agent.env.is_empty() => {
             let mut agents = config::agents(file("agents.json").as_deref())?;
             let all = agents.keys().cloned().collect::<Vec<_>>().join(", ");
@@ -157,15 +157,9 @@ fn prepare(start: Start, has_terminal: bool) -> Result<Setup, String> {
     }
     policy.check(&all.iter().map(|server| &*server.name).collect::<Vec<_>>(), has_terminal)?;
 
-    let path = PrivateFolder::free_path();
-    let native = profile::native(&agent.name, &policy, &path);
-    native.hold_mode(&mut policy)?;
-    let folder = match native.parts.is_empty() {
-        true => None,
-        false => Some(PrivateFolder::new(path, &native.files).map_err(|error| format!("cadenza-acp: {error}"))?),
-    };
-    agent.env.extend(native.env.clone());
-    agent.args.extend(native.args.clone());
+    let way = profile::way(&agent.name);
+    let checked = config::checked(file("checked.json").as_deref(), &agent.name, way.as_deref())?;
+    let (started, native, by_protocol, folders) = tell(&agent, &mut policy)?;
     let (resume, made_with) = session
         .map(|session| {
             let made_with = MadeWith { fingerprint: session.fingerprint, need: session.need };
@@ -173,8 +167,43 @@ fn prepare(start: Start, has_terminal: bool) -> Result<Setup, String> {
         })
         .unzip();
     let otherwise = if has_terminal { To::Terminal } else { To::Host };
-    let drive = Drive::new(Wants { agent: agent.name.clone(), policy, native, servers: given, otherwise, made_with });
-    Ok(Setup { agent, servers: all, resume, drive: Some(drive), folder })
+    let name = agent.name;
+    let wants = Wants { agent: name, policy, native, by_protocol, checked, servers: given, otherwise, made_with };
+    Ok(Setup { agent: started, servers: all, resume, drive: Some(Drive::new(wants)), folders })
+}
+
+/// How `agent` is started so that it is told of `policy`, and the same where it takes the system prompt
+/// by the protocol. With them the folders it reads.
+fn tell(
+    agent: &AgentProfile,
+    policy: &mut Policy,
+) -> Result<(AgentProfile, Native, Option<ByProtocol>, Vec<PrivateFolder>), String> {
+    let mut folders = Vec::new();
+    let mut make = |path: PathBuf, native: &Native| {
+        if !native.parts.is_empty() {
+            let folder = PrivateFolder::new(path, &native.files);
+            folders.push(folder.map_err(|error| format!("cadenza-acp: {error}"))?);
+        }
+        Ok::<_, String>(())
+    };
+    let path = PrivateFolder::free_path();
+    let again = path.with_extension("again");
+    let native = profile::native(&agent.name, policy, &path);
+    native.hold_mode(policy)?;
+    make(path, &native)?;
+    let started = native.start(agent);
+
+    let mut by_protocol = None;
+    if native.remark(Part::SystemPrompt).is_some() {
+        let policy = Policy { system_prompt: None, ..policy.clone() };
+        let native = profile::native(&agent.name, &policy, &again);
+        let agent = Some(native.start(agent)).filter(|agent| *agent != started);
+        if agent.is_some() {
+            make(again, &native)?;
+        }
+        by_protocol = Some(ByProtocol { native, agent });
+    }
+    Ok((started, native, by_protocol, folders))
 }
 
 impl Hosted {

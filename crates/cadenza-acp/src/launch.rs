@@ -40,7 +40,7 @@ pub struct Setup {
     /// What another program wants of it, if one drives it.
     pub drive: Option<Drive>,
     /// What the agent reads in place of the person's own, if anything.
-    pub folder: Option<PrivateFolder>,
+    pub folders: Vec<PrivateFolder>,
 }
 
 /// What an agent reads in place of the person's own: a folder that nobody writes to, there for as
@@ -70,7 +70,7 @@ impl Drop for PrivateFolder {
 /// The process of an agent, and what it needs for as long as it runs.
 pub struct Process {
     thread: JoinHandle<()>,
-    _folder: Option<PrivateFolder>,
+    _folders: Vec<PrivateFolder>,
 }
 
 impl Process {
@@ -99,7 +99,7 @@ impl Setup {
         if let Some(drive) = self.drive {
             engine = engine.driven(drive);
         }
-        (engine, Process { thread, _folder: self.folder })
+        (engine, Process { thread, _folders: self.folders })
     }
 }
 

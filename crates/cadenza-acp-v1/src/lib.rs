@@ -63,7 +63,7 @@ pub fn start(
     askable: Askable,
     tell: impl Fn(Event) + Send + Sync + 'static,
 ) -> (Handle, JoinHandle<()>) {
-    let (sender, commands) = mpsc::unbounded();
+    let (sender, mut commands) = mpsc::unbounded();
     let shared = Arc::new(Shared {
         tell: Box::new(tell),
         setups: Setups::default(),
@@ -71,20 +71,25 @@ pub fn start(
         marked: Mutex::default(),
     });
     let thread = std::thread::spawn(move || {
-        let config = AcpAgentConfig::new(agent.command).args(agent.args).envs(agent.env);
-        let ended = futures::executor::block_on(connect(AcpAgent::new(config), cwd, askable, commands, &shared));
-        shared.tell(Event::Exited(ended.err().map(|error| describe(&error))));
+        let mut next = Ok(Some(agent));
+        while let Ok(Some(agent)) = next {
+            let config = AcpAgentConfig::new(agent.command).args(agent.args).envs(agent.env);
+            let ended = connect(AcpAgent::new(config), cwd.clone(), askable, &mut commands, &shared);
+            next = futures::executor::block_on(ended);
+        }
+        shared.tell(Event::Exited(next.err().map(|error| describe(&error))));
     });
     (Handle(sender), thread)
 }
 
+/// Runs one process of the agent to its end. Gives how to start it again, if that is why it ended.
 async fn connect(
     agent: AcpAgent,
     cwd: PathBuf,
     askable: Askable,
-    mut commands: mpsc::UnboundedReceiver<Command>,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
     shared: &Arc<Shared>,
-) -> Result<()> {
+) -> Result<Option<AgentProfile>> {
     let [on_update, on_permission, on_question, main] = std::array::from_fn(|_| Arc::clone(shared));
     Client
         .v1()
@@ -158,8 +163,11 @@ async fn connect(
                     command = commands.next() => command,
                     () = cx.incoming_closed().fuse() => None,
                 };
-                let Some(command) = command else { return Ok(()) };
-                run(command, &cx, &cwd, &main)?;
+                match command {
+                    None => return Ok(None),
+                    Some(Command::StartAgain(agent)) => return Ok(Some(agent)),
+                    Some(command) => run(command, &cx, &cwd, &main)?,
+                }
             }
         })
         .await
@@ -234,6 +242,8 @@ async fn answer_to<T>(
 fn run(command: Command, cx: &ConnectionTo<Agent>, cwd: &Path, shared: &Arc<Shared>) -> Result<()> {
     let shared = Arc::clone(shared);
     match command {
+        // It ends the connection, and has no part in one.
+        Command::StartAgain(_) => Ok(()),
         // In order with the updates: all that a session had in it is told before it is open.
         Command::Open(None, terms) => {
             let request = NewSessionRequest::new(cwd)

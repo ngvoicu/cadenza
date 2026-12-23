@@ -19,7 +19,7 @@ use crate::transcript::Transcript;
 
 mod driven;
 
-pub use driven::{Drive, Happening, MadeWith, Request, Requested, Wants};
+pub use driven::{ByProtocol, Drive, Happening, MadeWith, Request, Requested, Wants};
 
 pub struct Engine {
     /// What the agent is called here.
@@ -376,6 +376,7 @@ impl Engine {
                 self.set_up();
                 self.go_back_to_mode();
             }
+            Event::NotOpened(why) if self.goes_without_prompt(&why) => self.send_open(),
             Event::NotOpened(why) => self.not_opened(why),
             Event::Configured(id, session, outcome) => {
                 let set = self.sets.remove(&id);

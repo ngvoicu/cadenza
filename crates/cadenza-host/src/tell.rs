@@ -24,8 +24,10 @@ pub fn begun(engine: &Engine) -> Json {
     let drive = engine.drive();
     // Not every agent says what it is.
     let known = |text: &str| (!text.is_empty()).then(|| text.to_owned());
-    let agent = drive.map(Drive::build).filter(|build| *build != &Build::default());
-    let agent = agent.map(|build| said(json!({"name": known(&build.name), "version": known(&build.version)})));
+    let agent = drive.filter(|drive| *drive.build() != Build::default()).map(|drive| {
+        let Build { name, version } = drive.build();
+        said(json!({"name": known(name), "version": known(version), "way": drive.way()}))
+    });
     said(json!({
         "protocol": crate::PROTOCOL,
         "session": engine.session().id().map(ToString::to_string),
