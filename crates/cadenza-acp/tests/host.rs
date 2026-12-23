@@ -773,31 +773,77 @@ fn what_the_person_and_the_project_have_is_never_written_to() {
 }
 
 /// The one that is written down for others to go by.
+/// What starts the example of a host in each language: they take the same arguments and print the same.
+fn examples() -> [Vec<String>; 4] {
+    let at = |file: &str| folder().join("examples").join(file).to_str().unwrap().to_owned();
+    let built = PathBuf::from(fake_agent()).with_file_name("host").to_str().unwrap().to_owned();
+    [
+        vec!["python3".to_owned(), at("host.py")],
+        vec!["node".to_owned(), at("host.ts")],
+        vec!["go".to_owned(), "run".to_owned(), at("host.go")],
+        vec![built],
+    ]
+}
+
 #[test]
-fn the_example_of_a_host_drives_a_session() {
-    let example = folder().join("examples/host.py");
+fn a_session_is_driven_the_same_from_every_language() {
     let agent = fake_agent();
-    let args = [example.to_str().unwrap(), "--cadenza", env!("CARGO_BIN_EXE_cadenza-acp"), "--command", "--allow"];
-    let asks = ["--fill", r#"{"branch": "main"}"#, "--limit", "1", &agent, "permit", "question", "wait"];
+    let missing = "agent did not start: Internal error: No such file or directory (os error 2) (failed)";
+    let report = ["commands: cadenza", "effort: agent"];
+    let sessions: [(&[&str], Vec<&str>, i32); 3] = [
+        (
+            &["--allow", "--limit", "1", &agent, "permit", "hello", "wait"],
+            [&report[..], &[r#"Chose "yes""#, "[finished]", "You said: hello", "[finished]", "", "[cancelled]"]]
+                .concat(),
+            1,
+        ),
+        (&[&agent, "permit"], [&report[..], &[r#"Chose "no""#, "[finished]"]].concat(), 0),
+        (&["/nowhere/agent", "hello"], vec![missing, "[failed]"], 1),
+    ];
+    std::thread::scope(|scope| {
+        for example in examples() {
+            let sessions = &sessions;
+            scope.spawn(move || {
+                for (args, lines, code) in sessions {
+                    let mut command = Command::new(&example[0]);
+                    command.args(&example[1..]).args(["--cadenza", env!("CARGO_BIN_EXE_cadenza-acp"), "--command"]);
+                    command.args(*args).env("XDG_CONFIG_HOME", "/nowhere");
+                    let ran = command.output().unwrap_or_else(|error| panic!("{} is needed: {error}", example[0]));
+                    let said = String::from_utf8_lossy(&ran.stdout);
+                    assert_eq!(
+                        (said.lines().collect::<Vec<_>>(), ran.status.code()),
+                        (lines.clone(), Some(*code)),
+                        "{example:?}"
+                    );
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn the_example_in_python_fills_in_a_form_with_and_without_a_terminal() {
+    let [python, ..] = examples();
+    let agent = fake_agent();
+    let args = [&python[1], "--cadenza", env!("CARGO_BIN_EXE_cadenza-acp"), "--command", "--allow"];
+    let asks = ["--fill", r#"{"branch": "main"}"#, &agent, "permit", "question"];
     let expected = [
+        "commands: cadenza",
+        "effort: agent",
         r#"Chose "yes""#,
         "[finished]",
         r#"Answer: {"action":"accept","content":{"branch":"main"}}"#,
         "[finished]",
-        "",
-        "[cancelled]",
     ];
 
-    let mut command = Command::new("python3");
-    command.args([&args[..], &asks].concat()).env("XDG_CONFIG_HOME", "/nowhere");
-    let output = command.output().unwrap();
+    let mut command = Command::new(&python[0]);
+    let output = command.args([&args[..], &asks].concat()).env("XDG_CONFIG_HOME", "/nowhere").output().unwrap();
     assert_eq!(String::from_utf8_lossy(&output.stdout).lines().collect::<Vec<_>>(), expected);
 
-    let mut terminal = Terminal::run_program("python3", &[&args[..], &["--beside"], &asks].concat());
+    let mut terminal = Terminal::run_program(&python[0], &[&args[..], &["--beside"], &asks].concat());
     // Only once the client has given the terminal back.
-    terminal.wait_screen("[cancelled]");
     for line in expected {
         terminal.wait_screen(line);
     }
-    assert_eq!(terminal.ended().0, 1, "a turn did not finish");
+    assert_eq!(terminal.ended().0, 0);
 }

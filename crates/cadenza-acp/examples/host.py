@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Another program that drives a Cadenza session. It has an agent do one thing after another, and
-prints what the agent said and how each turn ended.
+prints what was applied of its policy, what the agent said, and how each turn ended.
 
     host.py claude "What is this project?"
     host.py --beside claude "What is this project?"
@@ -128,26 +128,34 @@ def main():
     args = parser.parse_args()
 
     session = Session(args.cadenza, args.beside, answers(args.allow, args.fill))
-    turns = []
+    lines, finished = [], True
     try:
         begun = session.call(
             "start",
             protocol=1,
             agent={"command" if args.command else "name": args.agent},
             cwd=os.getcwd(),
-            policy={"requests": {"permissions": "host", "forms": "host"}},
+            policy={
+                "effort": {"value": "low", "need": "preferred"},
+                "commands": {"allow": []},
+                "requests": {"permissions": "host", "forms": "host"},
+            },
         )
-        # Here a host looks at begun["applied"], and only then lets anything reach the model.
+        # Nothing has reached the model yet. A host that is not content with this closes instead.
+        lines += [f"{part['requirement']}: {part['source']}" for part in begun["applied"]]
         session.call("release")
-        turns = [session.turn(prompt, args.limit) for prompt in args.prompts]
+        for prompt in args.prompts:
+            said, ending = session.turn(prompt, args.limit)
+            lines += [said, f"[{ending}]"]
+            finished = finished and ending == "finished"
         session.call("close")
     except Failure as failure:
-        turns.append((f"{failure} ({failure.reason})", "failed"))
+        lines += [f"{failure} ({failure.reason})", "[failed]"]
+        finished = False
     # Until it ends, the terminal is Cadenza's.
     session.process.wait()
-    for said, ending in turns:
-        print(f"{said}\n[{ending}]")
-    return 0 if all(ending == "finished" for _, ending in turns) else 1
+    print(*lines, sep="\n")
+    return 0 if finished else 1
 
 
 if __name__ == "__main__":

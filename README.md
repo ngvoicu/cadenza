@@ -230,8 +230,10 @@ sesiunea și află ce s-a aplicat înainte ca vreun prompt să ajungă la agent.
 În conversație, prompturile aplicației sunt marcate cu `[host]`. O cerere la care răspunde
 aplicația se vede în terminal, dar nu se poate aproba de acolo.
 
-[Contractul întreg](crates/cadenza-host/README.md) ·
-[exemplu în Python](crates/cadenza-acp/examples/host.py)
+[Contractul întreg](crates/cadenza-host/README.md). Aceeași sesiune, scrisă numai cu ce vine cu
+limbajul: [TypeScript](crates/cadenza-acp/examples/host.ts) ·
+[Go](crates/cadenza-acp/examples/host.go) · [Rust](crates/cadenza-acp/examples/host.rs) ·
+[Python](crates/cadenza-acp/examples/host.py), care merge și lângă un terminal.
 
 ## Aspect
 
@@ -345,7 +347,8 @@ proiectul deschis.
 În program, `src/platform` conține ce ține de sistemul de operare, iar
 `src/tui` ce se vede. `examples/fake_agent.rs` este un agent simulat, iar
 `tests/` pornește clientul real într-un terminal care aplică strict
-specificația. Unul dintre teste cere `python3`.
+specificația. Testele rulează și exemplele de gazdă, deci cer `python3`, `node` (cel puțin 22.18)
+și `go`.
 
 ```sh
 cargo test --workspace

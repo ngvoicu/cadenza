@@ -4,13 +4,21 @@ O aplicație, numită aici gazda, pornește `cadenza-acp` și conduce o sesiune 
 agent ACP: trimite prompturi, primește ce se întâmplă și răspunde la cererile agentului.
 Mesajele sunt aceleași cu sau fără terminal.
 
-Un exemplu complet, numai cu biblioteca standard Python:
-[`host.py`](../cadenza-acp/examples/host.py).
+Aceeași sesiune este scrisă în patru limbaje: pornire, raport, `release`, prompturi, evenimente,
+aprobare sau refuz, oprire și închidere. Nu este nevoie de un SDK: exemplele folosesc numai
+biblioteca standard, iar cel în Rust și `serde_json`.
 
 ```sh
-python3 host.py claude "Ce face proiectul acesta?"            # fără terminal
+node host.ts claude "Ce face proiectul acesta?"
+go run host.go claude "Ce face proiectul acesta?"
+cargo run --example host -- claude "Ce face proiectul acesta?"
+python3 host.py claude "Ce face proiectul acesta?"
 python3 host.py --beside claude "Ce face proiectul acesta?"   # omul vede și poate scrie
 ```
+
+[`host.ts`](../cadenza-acp/examples/host.ts) · [`host.go`](../cadenza-acp/examples/host.go) ·
+[`host.rs`](../cadenza-acp/examples/host.rs) · [`host.py`](../cadenza-acp/examples/host.py).
+Lângă terminal merge numai cel în Python, care completează și formulare. Mesajele sunt aceleași.
 
 ## Pornirea
 
