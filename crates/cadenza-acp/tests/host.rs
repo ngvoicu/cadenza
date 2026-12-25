@@ -903,7 +903,8 @@ fn a_client_that_is_started_anew_says_that_it_does_not_know_a_prompt() {
     let mut host = Host::started(Way::Headless, &["--log", before.path()], session.clone());
     let prompt = json!({"text": "Thanks", "key": "a"});
     host.write(&json!({"jsonrpc": "2.0", "id": 9, "method": "prompt", "params": prompt}).to_string());
-    host.told("turn", json!({"state": "began"}));
+    // Only then is it sure that the prompt got there.
+    host.told("message", json!({"by": "agent", "text": "You said after a while: Thanks"}));
     let Program::Headless(Process(client)) = &mut host.program else { panic!("it has no terminal") };
     client.kill().unwrap();
     host.leave();
