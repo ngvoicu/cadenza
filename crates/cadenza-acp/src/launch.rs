@@ -209,7 +209,7 @@ pub fn missing(agent: &AgentProfile) -> String {
 fn usage(agents: &Agents) -> String {
     let names = agents.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
     format!(
-        "usage: cadenza-acp\n       cadenza-acp <agent> [--resume <session> [--mode <mode>]]\n       cadenza-acp [--resume <session> [--mode <mode>]] -- <command> [args…]\n\
+        "usage: cadenza-acp\n       cadenza-acp <agent> [--resume <session> [--mode <mode>]]\n       cadenza-acp [--resume <session> [--mode <mode>]] -- <command> [args…]\n       cadenza-acp --version\n\
          \n       driven by another program:\n       cadenza-acp --headless\n       cadenza-acp --host <socket>\n\n\
          agents: {names}"
     )

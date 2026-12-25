@@ -1,0 +1,78 @@
+name: Agents
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      agents:
+        description: "Space-separated agent names to check (empty for all installed)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify latest agents
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+
+      - name: Build cadenza-acp
+        run: cargo build --release --locked
+
+      - name: Install npm agents
+        run: |
+          arch=$(uname -m)
+          case "$arch" in
+            arm64) opencode_pkg="@opencode/cli-darwin-arm64" ;;
+            x86_64) opencode_pkg="@opencode/cli-darwin-x64" ;;
+            *) echo "Unsupported architecture: $arch" >&2; exit 1 ;;
+          esac
+          mkdir -p "$RUNNER_TEMP/agents"
+          npm install --prefix "$RUNNER_TEMP/agents" --no-audit --no-fund --ignore-scripts \
+            @agentclientprotocol/claude-agent-acp@latest \
+            @agentclientprotocol/codex-acp@latest \
+            @qwen-code/qwen-code@latest \
+            "${opencode_pkg}@latest"
+          ln -sf "../${opencode_pkg}/bin/opencode" \
+            "$RUNNER_TEMP/agents/node_modules/.bin/opencode"
+
+      - name: Install Homebrew agents
+        env:
+          HOMEBREW_NO_ANALYTICS: "1"
+        run: |
+          brew update
+          brew install kimi-code mistral-vibe
+          brew install --cask antigravity-cli grok-build
+
+      - name: Verify agents
+        env:
+          AGENTS: ${{ inputs.agents }}
+        run: |
+          read -r -a selected <<< "${AGENTS:-}"
+          python3 probe/verify.py \
+            --cadenza target/release/cadenza-acp \
+            --path "$RUNNER_TEMP/agents/node_modules/.bin" \
+            --path "$(dirname "$(command -v node)")" \
+            ${selected[@]+"${selected[@]}"}

@@ -39,6 +39,7 @@ cadenza-acp                       # choose from the agents you have installed
 cadenza-acp claude                # start one by name
 cadenza-acp -- my-agent acp       # any other ACP command
 cadenza-acp claude --resume ID    # go on with a session; the full command is printed when you quit
+cadenza-acp --version             # show the name and version
 ```
 
 | Key | Effect |
