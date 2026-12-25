@@ -64,7 +64,7 @@ fn used(usage: &Usage) -> Vec<Span<'static>> {
         other => format!("{:.3} {} ", cost.amount, text::line(other)),
     });
     #[expect(clippy::cast_precision_loss, reason = "it is shown to a tenth of a percent")]
-    let percent = (usage.size > 0).then(|| usage.used as f64 / usage.size as f64 * 100.0);
+    let percent = (usage.size > 0).then_some(usage.used as f64 / usage.size as f64 * 100.0);
     let context = percent.map(|percent| {
         let color = match percent {
             90.0.. => theme::ERROR,
