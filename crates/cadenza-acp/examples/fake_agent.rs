@@ -166,6 +166,18 @@ fn subagent(parent: &str, id: &str, title: &str, state: Value) {
     update(parent, json!({"sessionUpdate": "subagent_update", "sessionId": id, "title": title, "state": state}));
 }
 
+/// Two questions as Grok puts them, the first with these choices.
+fn own_question(environments: &Value) -> Value {
+    let options = |labels: &Value| -> Vec<Value> {
+        let labels = labels.as_array().expect("a list").iter();
+        labels.map(|label| json!({"label": label, "description": ""})).collect()
+    };
+    json!({"sessionId": current(), "toolCallId": "q1", "mode": "default", "questions": [
+        {"question": "Which environment?", "options": options(environments), "multiSelect": false},
+        {"question": "Which checks?", "options": options(&json!(["Format", "Tests"])), "multiSelect": true},
+    ]})
+}
+
 fn commands(session: &str) {
     let command = |name: &str, description: &str| json!({"name": name, "description": description});
     let mut plan = command("plan", "Plan without changing anything");
@@ -263,8 +275,8 @@ impl Agent {
                 }
                 respond(id, greeting);
             }
-            Some("session/new")
-                if message["params"].get("systemPrompt").is_some()
+            Some("session/new" | "session/load")
+                if (message["params"].get("systemPrompt").is_some() || message["params"].get("_meta").is_some())
                     && std::env::args().any(|arg| arg == "--no-prompt") =>
             {
                 fail(id, -32602, "No system prompt here");
@@ -452,6 +464,22 @@ impl Agent {
                 let answer = self.response().expect("an answer");
                 say(&format!("Answer: {}", answer));
             }
+            // As Grok asks, in a method of its own.
+            asked @ ("own question" | "own question cancel") => {
+                self.request("_x.ai/ask_user_question", own_question(&json!(["Staging", "Production"])));
+                let answer = if asked == "own question cancel" {
+                    reason = "cancelled";
+                    self.response_and_cancel().expect("an answer and cancel")
+                } else {
+                    self.response().expect("an answer")
+                };
+                say(&format!("Answer: {answer}"));
+            }
+            "own question bad" => {
+                self.request("_x.ai/ask_user_question", own_question(&json!([])));
+                let answer = self.response().expect("an error");
+                say(&format!("Answer: {answer}"));
+            }
             "subagents" => {
                 subagent(&current(), "child:1", "Reviewer", json!({"state": "running"}));
                 subagent("child:1", "child:2", "Tester", json!({"state": "running"}));
@@ -638,5 +666,19 @@ impl Agent {
                 return message.get("result").or(message.get("error")).cloned();
             }
         }
+    }
+
+    /// Waits for both the client's response and `session/cancel`, in either order.
+    fn response_and_cancel(&self) -> Option<Value> {
+        let (mut answer, mut cancelled) = (None, false);
+        while answer.is_none() || !cancelled {
+            let message = self.messages.recv().ok()?;
+            if message["method"] == "session/cancel" {
+                cancelled = true;
+            } else if message["method"].is_null() {
+                answer = message.get("result").or(message.get("error")).cloned();
+            }
+        }
+        answer
     }
 }

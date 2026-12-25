@@ -7,8 +7,9 @@ The first part says what each agent can do through Cadenza, and how much of it a
 
 ## Agent capability matrix
 
-Checked on 22 and 23 December 2026 on macOS, on the versions in the header. Where two versions of an agent gave
-different results, each has its column. The links lead to what was done and what came out.
+Checked from 22 to 25 December 2026 on macOS. The header has the versions that were tried, which are not the only ones
+that work: a newer one [is not refused](#when-an-agent-is-updated). Where two versions of an agent gave different
+results, each has its column. The links lead to what was done and what came out.
 
 In short, a program can set:
 
@@ -30,12 +31,13 @@ and page reading with all of these but Codex and Grok.
 | 🟡 | works in part; the note says what is missing |
 | 📄 | the agent says that it can, or offers the model a tool for it; not tried |
 | ➡️ | passed on; nothing confirms that it took effect |
-| ❌ | not offered, or no way is known |
+| ❌ | it does not work, or no way is known: [why](#why-not) |
+| – | the agent was not seen to have such a tool |
 | ❔ | not tried |
 
-| | Antigravity<br>1.6.3 | Claude Code<br>2.1.355,<br>adapter 0.119.2 | Codex<br>0.179.0,<br>adapter 2.17.0 | Devin<br>3000.18.2 | Grok<br>2.0.25 | Kimi<br>2.10.2 | Muse<br>1.5.4 | OpenCode<br>2.6.7 | Qwen<br>0.21.10 | Qwen<br>0.31.0 | Vibe<br>3.2.7 |
+| Tried on | Antigravity<br>1.6.3 | Claude Code<br>2.1.355,<br>adapter 0.119.2 | Codex<br>0.179.0,<br>adapter 2.17.0 | Devin<br>3000.18.2 | Grok<br>2.0.25 | Kimi<br>2.10.2 | Muse<br>1.5.4 | OpenCode<br>2.6.7 | Qwen<br>0.21.10 | Qwen<br>0.31.0 | Vibe<br>3.2.7 |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **Checked with**, December 2026 | S 23<br>R 23 | S 23<br>R 23 | S 23<br>R 23 | R 22–23 | S 23<br>R 22–23 | S 23 | S 23 <sup>1</sup><br>R 23 | S 23<br>R 22 | S 23 | S 23 | S 23<br>R 22 |
+| **Checked with**, December 2026 | S 23<br>R 23 | S 23<br>R 23 | S 23<br>R 23 | R 22–23 | S 23, 25<br>R 22–23 | S 23 | S 23 <sup>1</sup><br>R 23 | S 23<br>R 22 | S 23 | S 23 | S 23<br>R 22 |
 | **System prompt** | | | | | | | | | | | |
 | [Added to the agent's own](EVALUATION.md#strict-policy) <sup>2</sup> | ✅ S | ✅ S | ✅ S | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ S |
 | [In place of the agent's own](EVALUATION.md#strict-policy) <sup>2</sup> | ❌ | ✅ S R | ✅ S R | ❌ | ✅ S <sup>3</sup> | ❌ | ❌ | ✅ S | ✅ S | ✅ S | ❌ |
@@ -57,40 +59,59 @@ and page reading with all of these but Codex and Grok.
 | [Only the host's tools, none of the agent's](EVALUATION.md#strict-policy) | ❌ | ✅ S R <sup>7</sup> | ❌ <sup>14</sup> | ❌ | ❌ <sup>14</sup> | ❌ | ❌ | ✅ S | ✅ S <sup>9</sup> | ✅ S <sup>9</sup> | ✅ S <sup>15</sup> |
 | Only the `/` commands the host allows | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 |
 | **Web, browser, screen** <sup>16</sup> | | | | | | | | | | | |
-| [Searches the web by itself](EVALUATION.md#web-browser-and-screen) | 📄 | 📄 | 📄 | ✅ R | ✅ R | ❌ | ✅ R <sup>17</sup> | 📄 | 📄 <sup>18</sup> | 📄 <sup>18</sup> | ✅ R |
-| [Reads a page by itself](EVALUATION.md#web-browser-and-screen) | ❌ | 📄 | ❔ | 📄 | 📄 | 📄 | 📄 <sup>17</sup> | ✅ S | ✅ S | ✅ S | 📄 |
-| [Controls a browser by itself](EVALUATION.md#web-browser-and-screen) | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ <sup>17</sup> | ❌ | 📄 | ❌ | ❌ |
-| [Controls the screen by itself](EVALUATION.md#web-browser-and-screen) | ❌ | ❌ | ❌ | 📄 | ❌ | ❌ | ❌ <sup>17</sup> | ❌ | 📄 | ❌ | ❌ |
+| [Searches the web by itself](EVALUATION.md#web-browser-and-screen) | 📄 | 📄 | 📄 | ✅ R | ✅ R | – | ✅ R <sup>17</sup> | 📄 | 📄 <sup>18</sup> | 📄 <sup>18</sup> | ✅ R |
+| [Reads a page by itself](EVALUATION.md#web-browser-and-screen) | – | 📄 | ❔ | 📄 | 📄 | 📄 | 📄 <sup>17</sup> | ✅ S | ✅ S | ✅ S | 📄 |
+| [Controls a browser by itself](EVALUATION.md#web-browser-and-screen) | – | – | – | – | – | – | – <sup>17</sup> | – | 📄 | – | – |
+| [Controls the screen by itself](EVALUATION.md#web-browser-and-screen) | – | – | – | 📄 | – | – | – <sup>17</sup> | – | 📄 | – | – |
 | [Starts other agents by itself](EVALUATION.md#subagents) | ✅ S | ✅ S | ✅ S | ❔ | ✅ S | ✅ S | ❔ | ✅ S | ✅ S | ✅ S | ✅ S |
 | [Controls a browser through an MCP server](EVALUATION.md#mcp-servers) | ✅ S <sup>11</sup> | ✅ S | ✅ S | ✅ R | ✅ S | ✅ S | ❔ | ✅ S R | ✅ S | ✅ S | ✅ S R <sup>12</sup> |
-| Searches the web, or controls the screen, through an MCP server <sup>19</sup> | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ |
-| **Turn off one of them, keep the rest** <sup>20</sup> | | | | | | | | | | | |
-| [Web search](EVALUATION.md#turning-off-one-function) | ❌ | ✅ S | ✅ S | ❌ | ✅ S | – | ❌ | ✅ S <sup>21</sup> | ✅ S | ✅ S | ✅ S |
-| [Reading pages](EVALUATION.md#turning-off-one-function) | – | ✅ S | ➡️ <sup>22</sup> | ❌ | ➡️ <sup>22</sup> | ❌ | ❌ | ✅ S <sup>21</sup> | ✅ S | ✅ S | ✅ S |
+| **Turn off one of them, keep the rest** <sup>19</sup> | | | | | | | | | | | |
+| [Web search](EVALUATION.md#turning-off-one-function) | ❌ | ✅ S | ✅ S | ❌ | ✅ S | – | ❌ | ✅ S <sup>20</sup> | ✅ S | ✅ S | ✅ S |
+| [Reading pages](EVALUATION.md#turning-off-one-function) | – | ✅ S | ➡️ <sup>21</sup> | ❌ | ➡️ <sup>21</sup> | ❌ | ❌ | ✅ S <sup>20</sup> | ✅ S | ✅ S | ✅ S |
 | [The browser](EVALUATION.md#turning-off-one-function) | – | – | – | – | – | – | – | – | ✅ S | – | – |
 | [The screen](EVALUATION.md#turning-off-one-function) | – | – | – | ❌ | – | – | – | – | ✅ S | – | – |
-| [Subagents](EVALUATION.md#turning-off-one-function) | ❌ | ✅ S | ✅ S | ❌ | ✅ S <sup>23</sup> | ❌ | ❌ | ✅ S <sup>21</sup> | ✅ S | ✅ S | ✅ S |
+| [Subagents](EVALUATION.md#turning-off-one-function) | ❌ | ✅ S | ✅ S | ❌ | ✅ S <sup>22</sup> | ❌ | ❌ | ✅ S <sup>20</sup> | ✅ S | ✅ S | ✅ S |
 | **What the agent asks** | | | | | | | | | | | |
-| [Permission, given or refused once](EVALUATION.md#driven-by-another-program) | ✅ S R | ✅ S R | ✅ S R | ✅ R | 🟡 S R <sup>24</sup> | ✅ S | ❌ R <sup>25</sup> | ✅ S R <sup>26</sup> | ✅ S | ✅ S | ✅ S R |
+| [Permission, given or refused once](EVALUATION.md#driven-by-another-program) | ✅ S R | ✅ S R | ✅ S R | ✅ R | 🟡 S R <sup>23</sup> | ✅ S | ❌ R <sup>24</sup> | ✅ S R <sup>25</sup> | ✅ S | ✅ S | ✅ S R |
 | Choose who answers: terminal, host, nobody | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 |
-| [Refuse what the host does not answer in time](EVALUATION.md#a-request-that-nobody-answers) <sup>27</sup> | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 |
-| [Says the tool's name and server](EVALUATION.md#whose-a-tool-is-and-approving-it) <sup>28</sup> | ✅ S | ✅ S | ✅ S | ❔ | ✅ S | ❌ <sup>29</sup> | ❔ | ❌ <sup>30</sup> | ✅ S | ✅ S | ✅ S |
-| [Approve only chosen tools of a server](EVALUATION.md#whose-a-tool-is-and-approving-it) <sup>31</sup> | ✅ S | ✅ S | 🟡 S <sup>32</sup> | ❌ <sup>33</sup> | ✅ S | ❌ <sup>29</sup> | ❌ <sup>33</sup> | ❌ <sup>30</sup> | ✅ S <sup>34</sup> | ✅ S <sup>34</sup> | ✅ S <sup>35</sup> |
-| [Its own questions, as a form](EVALUATION.md#questions-and-forms) | ✅ S | ✅ S | ✅ S <sup>36</sup> | ❔ | ❌ | ✅ S | ❔ | ✅ S | ❌ <sup>37</sup> | ✅ S | ✅ S |
-| [A form of an MCP server](EVALUATION.md#what-the-agent-may-ask-for) | ❌ | ✅ S | ✅ S | ❔ | ❌ | ❌ | ❔ | ❌ <sup>38</sup> | ❌ | ❌ | ❌ |
-| [Sign in from the host](EVALUATION.md#what-the-agent-may-ask-for) <sup>39</sup> | 📄 | ❌ | 📄 | 📄 | 📄 | ❌ | 📄 | ❌ | 📄 | 📄 | 📄 |
-| **If the host goes away** <sup>40</sup> | | | | | | | | | | | |
+| [Refuse what the host does not answer in time](EVALUATION.md#a-request-that-nobody-answers) <sup>26</sup> | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 |
+| [Says the tool's name and server](EVALUATION.md#whose-a-tool-is-and-approving-it) <sup>27</sup> | ✅ S | ✅ S | ✅ S | ❔ | ✅ S | ❌ <sup>28</sup> | ❔ | ❌ <sup>29</sup> | ✅ S | ✅ S | ✅ S |
+| [Approve only chosen tools of a server](EVALUATION.md#whose-a-tool-is-and-approving-it) <sup>30</sup> | ✅ S | ✅ S | 🟡 S <sup>31</sup> | ❔ <sup>32</sup> | ✅ S | ❌ <sup>28</sup> | ❔ <sup>32</sup> | ❌ <sup>29</sup> | ✅ S <sup>33</sup> | ✅ S <sup>33</sup> | ✅ S <sup>34</sup> |
+| [Its own questions, as a form](EVALUATION.md#questions-and-forms) | ✅ S | ✅ S | ✅ S <sup>35</sup> | ❔ | ✅ S | ✅ S | ❔ | ✅ S | ❌ <sup>36</sup> | ✅ S | ✅ S |
+| [A form of an MCP server](EVALUATION.md#what-the-agent-may-ask-for) | ❌ | ✅ S | ✅ S | ❔ | ❌ | ❌ | ❔ | ❌ <sup>37</sup> | ❌ | ❌ | ❌ |
+| [Sign in from the host](EVALUATION.md#what-the-agent-may-ask-for) <sup>38</sup> | 📄 | ❌ | 📄 | 📄 | 📄 | ❌ | 📄 | ❌ | 📄 | 📄 | 📄 |
+| **If the host goes away** <sup>39</sup> | | | | | | | | | | | |
 | [Come back to the session, with no prompt sent twice](EVALUATION.md#a-host-that-goes-away) | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 |
 | [After a restart, the history has a prompt that was cut off](EVALUATION.md#a-host-that-goes-away) | ✅ S | ✅ S | ✅ S | ❔ | ✅ S | ✅ S | ❔ | ✅ S | ✅ S | ✅ S | ✅ S |
 | **During the work** | | | | | | | | | | | |
-| [Subagents shown apart](EVALUATION.md#subagents) | ❌ <sup>41</sup> | ✅ S | ✅ S | ❔ | 🟡 S <sup>42</sup> | ❌ <sup>41</sup> | ❔ | 🟡 S <sup>42</sup> | 🟡 S <sup>42</sup> | 🟡 S <sup>42</sup> | ❌ <sup>41</sup> |
+| [Subagents shown apart](EVALUATION.md#subagents) | ❌ <sup>40</sup> | ✅ S | ✅ S | ❔ | 🟡 S <sup>41</sup> | ❌ <sup>40</sup> | ❔ | 🟡 S <sup>41</sup> | 🟡 S <sup>41</sup> | 🟡 S <sup>41</sup> | ❌ <sup>40</sup> |
 | [Stop a turn](EVALUATION.md#driven-by-another-program) | ✅ S | ✅ S | ✅ S | ✅ R | ✅ S R | ✅ S | ✅ R | ✅ S R | ✅ S | ✅ S | ✅ S R |
-| [Resume in a new process](EVALUATION.md#resuming-after-an-effect) <sup>43</sup> | ✅ S R | ✅ S R | ✅ S R | ✅ R | ✅ S R | ✅ S | ✅ S R | ✅ S R | ✅ S | ✅ S | ✅ S R |
-| [Attach a file, as a link](EVALUATION.md#files-and-images) | ✅ S | ✅ S | ✅ S | ✅ R | ✅ S | ✅ S | ❔ | ✅ S R | 🟡 S <sup>44</sup> | 🟡 S <sup>44</sup> | ✅ S |
-| [Send the whole text of a file](EVALUATION.md#files-and-images) <sup>45</sup> | ✅ S | ✅ S | ✅ S | ❔ | ✅ S | ✅ S | ❔ | ✅ S | ✅ S | ✅ S | ✅ S |
-| [Attach an image](EVALUATION.md#files-and-images) <sup>46</sup> | ✅ S | ✅ S | ✅ S | ✅ R | 📄 | ✅ S | 📄 | ✅ S R | ✅ S | ✅ S | ✅ S |
+| [Resume in a new process](EVALUATION.md#resuming-after-an-effect) <sup>42</sup> | ✅ S R | ✅ S R | ✅ S R | ✅ R | ✅ S R | ✅ S | ✅ S R | ✅ S R | ✅ S | ✅ S | ✅ S R |
+| [Attach a file, as a link](EVALUATION.md#files-and-images) | ✅ S | ✅ S | ✅ S | ✅ R | ✅ S | ✅ S | ❔ | ✅ S R | 🟡 S <sup>43</sup> | 🟡 S <sup>43</sup> | ✅ S |
+| [Send the whole text of a file](EVALUATION.md#files-and-images) <sup>44</sup> | ✅ S | ✅ S | ✅ S | ❔ | ✅ S | ✅ S | ❔ | ✅ S | ✅ S | ✅ S | ✅ S |
+| [Attach an image](EVALUATION.md#files-and-images) <sup>45</sup> | ✅ S | ✅ S | ✅ S | ✅ R | 📄 | ✅ S | 📄 | ✅ S R | ✅ S | ✅ S | ✅ S |
 
-**Notes**
+### Why not
+
+What stands behind each ❌ that has no note of its own:
+
+| | Agent | Why |
+|---|---|---|
+| A prompt added | Grok, OpenCode, Qwen | only a way to replace theirs is known |
+| A prompt in place of theirs | Antigravity, Vibe | only a way to add to theirs is known |
+| Any prompt, or only the host's tools | Kimi | it ignores its agent file over ACP |
+| The effort | Grok, Muse | they announce none |
+| Leave out settings, and the servers in them | Antigravity, Codex, Grok, Kimi | they read them whatever they are told |
+| | Vibe | the commands in the user's `hooks.toml` still run |
+| Only the host's tools | Antigravity | what the user has allowed for good still runs |
+| Turn off one function | Antigravity, Kimi | no switch was found |
+| All of the above but the effort | Devin, Muse | no way was found, and what reaches their model cannot be seen |
+| A form of an MCP server | Antigravity, Grok | they cancel it |
+| | Kimi, Qwen, Vibe | they do not support it |
+| Sign in from the host | Claude Code, Kimi | their only way is a command in a terminal |
+| | OpenCode | its way does nothing when a host chooses it |
+
+### Notes
 
 1. With the `echo` provider that Muse has built in, which answers without a model.
 2. What the agent asks a model besides, such as a title for the session, goes without the host's prompt, except with
@@ -116,57 +137,58 @@ and page reading with all of these but Codex and Grok.
 16. What the agent does with tools of its own. The next group turns them off one by one.
 17. Seen on Muse 1.5.1. Not repeated on 1.5.4.
 18. Offered only once the user has set up a model for it.
-19. Such a server is given and called like any other MCP server, but none was tried.
-20. With `turn_off` in the policy. It is about the agent's own tools: an MCP server that does the same stays. – means
-    that no such tool was seen; the report then says `none`, except for the browser and the screen with Qwen 0.31.0,
-    which are ruled out by name all the same. A list of tools, where it is ✅, turns all of them off at once.
-21. For certain only without the user's and the project's settings: an agent defined there can still be allowed what
-    is turned off. Otherwise the report says `given`, and a required item stops the start.
-22. Only together with the search, by the same switch. No tool for pages was seen, so nothing shows that it is off: a
-    required item stops the start.
-23. Its tool that runs code goes with them, since code can start agents too.
-24. Asked with a simulated model. On a real account, Grok ran a command without asking.
-25. A model of Muse's approves the calls. In “Deny unmatched actions” Muse refuses them, still without asking.
-26. By default OpenCode does not ask before MCP tools. It does for the tools in `ask`, or with a [rule of the
+19. With `turn_off` in the policy. It is about the agent's own tools: an MCP server that does the same stays. Where
+    it is –, the report says `none`, except for the browser and the screen with Qwen 0.31.0, which are ruled out by name
+    all the same. A list of tools, where it is ✅, turns all of them off at once.
+20. For certain only without the user's and the project's settings: an agent defined there can still be allowed what
+    is turned off. Otherwise the report says `given`, and a required item waits for `accept` in `release`.
+21. Only together with the search, by the same switch. No tool for pages was seen, so nothing shows that it is off: the
+    report says `given`, and a required item waits for `accept` in `release`.
+22. Its tool that runs code goes with them, since code can start agents too.
+23. Asked with a simulated model. On a real account, Grok ran a command without asking.
+24. A model of Muse's approves the calls. In “Deny unmatched actions” Muse refuses them, still without asking.
+25. By default OpenCode does not ask before MCP tools. It does for the tools in `ask`, or with a [rule of the
     user's](EVALUATION.md#opencode).
-27. With `timeout` in the policy. Tried with a simulated model and a permission, with all but Devin and Muse. OpenCode
+26. With `timeout` in the policy. Tried with a simulated model and a permission, with all but Devin and Muse. OpenCode
     did not ask.
-28. In a field meant for programs. The host gets it as [`name`, `origin` and
+27. In a field meant for programs. The host gets it as [`name`, `origin` and
     `server`](crates/cadenza-host/README.md#whose-a-tool-is).
-29. Kimi writes the name only in the title, which is for people.
-30. OpenCode runs a server's tool from code, through a tool of its own, so that the request is for the code. With a
+28. Kimi writes the name only in the title, which is for people.
+29. OpenCode runs a server's tool from code, through a tool of its own, so that the request is for the code. With a
     list of `tools` in the policy the name it gives, such as `docs_fetch`, could also be a tool of its own.
-31. With `approve` in the policy: Cadenza says yes once, each time the agent asks for one of them. The rest, the
+30. With `approve` in the policy: Cadenza says yes once, each time the agent asks for one of them. The rest, the
     agent's own tools included, is asked for as before.
-32. Codex asks only in its modes `read-only` and `workspace-write`. If the user has a server of the same name in
-    Codex's settings, it calls that one and says nothing of it. So the report says `given`, and a required `approve`
-    keeps every prompt back until the host has [checked its server](crates/cadenza-host/README.md#approving-with-codex).
-33. Not available in Cadenza today: how Devin and Muse say whose a tool is was not tried, so neither was this.
-34. In the mode `default`. In `auto`, in which Qwen begins, a model of its own decides. If that cannot, Qwen asks with
+31. Codex asks only in its modes `read-only` and `workspace-write`. If the user has a server of the same name in
+    Codex's settings, it calls that one and says nothing of it. So the report says `given` (on newer versions too), and
+    a required `approve` keeps every prompt back until the host has
+    [checked its server](crates/cadenza-host/README.md#approving-with-codex).
+32. Not tried, as it was not seen how Devin and Muse say whose a tool is. Until then the report says `none`.
+33. In the mode `default`. In `auto`, in which Qwen begins, a model of its own decides. If that cannot, Qwen asks with
     two ways to say yes once, one of which changes the mode, and Cadenza does not choose between them.
-35. Not if the server or a tool has `-` in its name. Vibe writes it as `_`, so another could be taken for it.
-36. Only in Codex's Plan mode (the setting `collaboration_mode`).
-37. The question comes as a permission request, “Ask user 1 question”. Allowing it sends no answer.
-38. The turn waits until it is cancelled.
-39. No sign-in was carried through to the end. Where it is ❌, the user signs in once with the agent itself.
-40. The host needs a socket and `on_disconnect: {"wait": …}`, and gives each prompt a
+34. Not if the server or a tool has `-` in its name. Vibe writes it as `_`, so another could be taken for it.
+35. Only in Codex's Plan mode (the setting `collaboration_mode`).
+36. The question comes as a permission request, “Ask user 1 question”. Allowing it sends no answer.
+37. The turn waits until it is cancelled.
+38. No sign-in was carried through to the end. Where it is ❌, the user signs in once with the agent itself.
+39. The host needs a socket and `on_disconnect: {"wait": …}`, and gives each prompt a
     [`key`](crates/cadenza-host/README.md#sending-a-prompt-only-once). Tried with all but Devin and Muse.
-41. The subagent is shown as a tool that runs. Its result is in the tool's output with Kimi, and not shown with
+40. The subagent is shown as a tool that runs. Its result is in the tool's output with Kimi, and not shown with
     Antigravity and Vibe.
-42. What the subagent says is shown apart. Not reported: when it starts and ends. With OpenCode and Qwen its tools and
+41. What the subagent says is shown apart. Not reported: when it starts and ends. With OpenCode and Qwen its tools and
     permission requests are under the main session; with OpenCode, and in Grok's requests, the host gets the
     [`subagent`](crates/cadenza-host/README.md#whose-a-tool-is) with them.
-43. Antigravity and sometimes Codex come back [in another mode](EVALUATION.md#the-mode-after-resuming). Cadenza sets
+42. Antigravity and sometimes Codex come back [in another mode](EVALUATION.md#the-mode-after-resuming). Cadenza sets
     the one you ask for.
-44. Qwen drops the link, without a word, if the path has a space or a letter outside ASCII, or if the file is ignored
+43. Qwen drops the link, without a word, if the path has a space or a letter outside ASCII, or if the file is ignored
     or outside the folder. Sending the whole text avoids that.
-45. With `embed` in the Host API, for UTF-8 text of up to 64 KiB. In the terminal this is done only with Qwen, and
+44. With `embed` in the Host API, for UTF-8 text of up to 64 KiB. In the terminal this is done only with Qwen, and
     shown before you send.
-46. The model has to take images. For Kimi, Qwen and Vibe the test profile said that it does.
+45. The model has to take images. For Kimi, Qwen and Vibe the test profile said that it does.
 
 For what a policy can ask for, the [report of `start`](crates/cadenza-host/README.md#the-report) says `cadenza` for 🔒,
-`agent` or `profile` for ✅, `given` for ➡️ and `none` for ❌. A model, effort or mode is `agent`, locked or not. If a
-mandatory requirement is `none`, the start stops before any prompt.
+`agent` or `profile` for ✅, `given` for ➡️ and `none` for ❌ and –. On a version newer than those in the header, `profile`
+becomes [`expected`](#when-an-agent-is-updated). A model, effort or mode is `agent`, locked or not. If a required item is
+`none`, the start stops before any prompt.
 
 ## What runs without a question
 
@@ -196,17 +218,31 @@ project's folder. Simulated model, 23 December 2026.
 
 ## When an agent is updated
 
-The table says what was tested. It is not a list of the only versions that work. For each requirement Cadenza uses the
-first of these that holds:
+The table says what was tried. A newer version of an agent does not stop the start by itself, and needs no new Cadenza.
+For each requirement the first of these that holds decides what the report says:
 
-1. **ACP.** If the agent announces that it takes the system prompt in the way you ask for, on any version, the prompt
-   goes over ACP and in no other way. Models, efforts and modes always go over ACP, and Cadenza checks the value that
-   the agent confirms.
-2. **The agent's own option,** on a version where its effect was checked: one in the table, or one that you
-   [checked on your computer](#checking-a-new-version). A version number proves nothing by itself, and a check that
-   failed on your computer counts for more than the table.
-3. **Otherwise** a required item stops the start, before any prompt. A preferred one is still passed on and reported as
-   `given`, or as `none` if there is no way or if your check saw it fail.
+1. **The agent announces it over ACP:** `agent`, on any version. The system prompt then goes over ACP and in no other
+   way. Models, efforts and modes always go over ACP, and Cadenza checks the value that the agent confirms.
+2. **A [check on this computer](#checking-a-new-version) saw it fail** in this version: `none`, even if the version is in
+   the table.
+3. **The agent announces it in a `_meta` field that Cadenza knows:** `agent`, on any version. Today that is Antigravity's
+   `agentCapabilities._meta.antigravity.systemPrompt.append`, for a prompt added to its own.
+4. **The version is in the table, or passed a check on this computer:** `profile`.
+5. **The version is newer than the oldest one tried, or has no numbers to compare:** `expected`. `detail` names the
+   versions that were tried and the one that runs.
+6. **It is older, or the program gives another name than the one tried:** `none` if the item is required, so that the
+   start stops, and `given` if it is only preferred. Grok gave no name, so with it any name goes.
+
+**`expected` means asked for, not seen.** ACP has no word for tools, for the user's settings or for turning off a
+function, and an agent may ignore an option of its own without saying so. A program that needs proof looks at `source`
+before it calls `release`, or runs the check first.
+
+In three cases 4 and 5 give `given` instead, and a required item waits until the host accepts it in `release`: `approve`
+with Codex, `turn_off` with OpenCode unless nothing is inherited, and `web_fetch` with Codex and Grok. There something of
+the user's can undo the option, or its effect was never seen.
+
+OpenCode and Vibe also show a sign that they took in what they were started with. If it is missing once the session is
+open, all that they were told in their own way is `none`. `approve` stays, because the agent is told nothing of it.
 
 An agent's own options have to be on its command line before it says what it can do. If it then announces that it takes
 the prompt over ACP, Cadenza starts it once more without them, before any session. An agent that announces it and then
@@ -220,16 +256,16 @@ cargo build --release
 python3 probe/verify.py --cadenza target/release/cadenza-acp --record ~/.config/cadenza/checked.json codex
 ```
 
-The script runs the installed agent in an empty profile with a simulated model. It first looks at what the agent does
-without a policy, and then checks that each option does what it is for, and nothing else. No new Cadenza is needed: what
-comes of it is written to `checked.json`, for that version and that way of passing the option, and Cadenza reads it at
-the next start.
+This is optional: it turns `expected` into `profile`, or into `none`. The script runs the installed agent in an empty
+profile with a simulated model. It first looks at what the agent does without a policy, and then checks that each option
+does what it is for, and nothing else. What comes of it is written to `checked.json`, for that version and that way of
+passing the option, and Cadenza reads it at the next start.
 
 | What the check saw | In `checked.json` | What Cadenza then does |
 |---|---|---|
-| the option works | `met` | reports `profile` |
-| it does not: twice in a row a tool is still there, for example, or still works | `failed`, with what was seen | reports `none`, even if that version is in the table; if the item is required, the start stops |
-| it cannot tell, for example because a turn did not end in time, or it did not get to it | in neither | goes by the table, as without a check |
+| the option works | `met` | reports `profile`, or `given` in the three cases above |
+| it does not: twice in a row a tool is still there, for example, or still works | `failed`, with what was seen | reports `none`, even if that version is in the table or the agent announces it in `_meta`; if the item is required, the start stops |
+| it cannot tell, for example because a turn did not end in time, or it did not get to it | in neither | goes by the version, as without a check |
 
 - **A failure stays** until a later check of the same version sees the option work. A check that cannot tell, or that
   breaks off, does not remove it.
@@ -239,14 +275,18 @@ the next start.
 - **A new tool needs a person.** If the agent has a tool that no earlier version had, no function counts as turned off
   until you have looked at that tool and named it with `--looked-at`.
 
+The [same check](.github/workflows/agents.yml) runs every week on the latest versions of the agents that need no account
+for it.
+
 ### What still needs a new Cadenza
 
 | Change in the agent | Why | Until then |
 |---|---|---|
-| An option of its own is renamed, removed or does something else | Cadenza has to learn the new one. ACP has no word for tools, the user's settings or turning off a function. | the check fails, and required items stop the start |
-| A new tool does what is to be turned off | its name has to be added | the check names the tool |
+| An option of its own is removed, and the agent refuses it | Cadenza has to learn the new one | the start fails with the agent's reason, before any prompt |
+| An option is ignored, or does something else | the same | `expected`, until a check sees it fail; `none` at once where the agent's sign is missing |
+| A new tool does what is to be turned off | its name has to be added | it stays on, and the check names it. A list of `tools` still refuses it. |
 | It takes the system prompt over ACP in another form | the protocol has to be followed | the prompt is refused, not lost |
-| A different program or adapter under another name | what was checked belongs to the old one | its own options count as unchecked |
+| A different program or adapter under another name | what was checked belongs to the old one | a required item stops the start |
 | A setting is no longer announced over ACP | there is nothing to set | `none` |
 
 ## Cadenza, Hydra and acpx
@@ -296,8 +336,8 @@ How to read this:
   run there either.
 - **“Without saying so”.** acpx's documentation does warn that other agents ignore the option. The difference is that
   the program does not learn this at run time.
-- **Cadenza does not start with adapter 0.100.0** under this policy, because its profile was tested only on 0.119.2.
-  That is the price of the rule above.
+- **Cadenza does not start with adapter 0.100.0** under this policy, because that is older than 0.119.2, the oldest
+  version that was tried.
 - **The simulated agent stops** when its input closes. An agent that does not would outlive a forced stop of any of
   the three.
 - **Time and memory** are medians of 10 alternating starts with the simulated agent. A real agent adds far more than

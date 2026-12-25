@@ -13,6 +13,7 @@ use support::{FULL_REPLY, Terminal, Wire, fake_agent};
 const DOWN: &str = "\x1b[B";
 const UP: &str = "\x1b[A";
 const LEFT: &str = "\x1b[D";
+const RIGHT: &str = "\x1b[C";
 const TAB: &str = "\t";
 const SHIFT_TAB: &str = "\x1b[Z";
 const CTRL_C: &str = "\x03";
@@ -316,6 +317,36 @@ fn a_question_can_be_dismissed_and_the_turn_goes_on() {
 }
 
 #[test]
+fn a_question_in_a_method_of_the_agents_own_is_answered_declined_dismissed_and_stopped() {
+    let asked = "blocked question Please answer the following questions.";
+    let cancelled = r#"done Answer: {"outcome":"cancelled"}"#;
+    // The first is answered in the person's own words, the second with a choice.
+    let mut terminal = started("own question");
+    terminal.wait_root(asked);
+    terminal.wait_screen("Which environment?");
+    terminal.press(&format!("{DOWN}My laptop{DOWN}{RIGHT} {DOWN}{DOWN}{ENTER}"));
+    terminal.wait_root(
+        r#"done Answer: {"outcome":"accepted","answers":{"Which checks?":["Tests"],"Which environment?":["My laptop"]}}"#,
+    );
+
+    let mut terminal = started("own question");
+    terminal.wait_root(asked);
+    terminal.press(&format!("{}{ENTER}", DOWN.repeat(5)));
+    terminal.wait_root(cancelled);
+
+    let mut terminal = started("own question");
+    terminal.wait_root(asked);
+    terminal.press(ESC);
+    terminal.wait_root(cancelled);
+
+    let mut terminal = started("own question cancel");
+    terminal.wait_root(asked);
+    terminal.press(CTRL_C);
+    terminal.wait_root("idle");
+    terminal.wait_screen(r#"Answer: {"outcome":"cancelled"}"#);
+}
+
+#[test]
 fn signing_in_blocks_until_it_is_done() {
     let mut terminal = Terminal::start(&["--auth"]);
     terminal.wait_root("blocked auth Sign in to fake_agent");
@@ -359,6 +390,27 @@ fn what_the_person_is_to_know_is_no_part_of_the_answer() {
     terminal.wait_screen("Nothing is known of this model.");
     terminal.wait_screen("The network is slow");
     terminal.wait_screen("It is mended.");
+}
+
+#[test]
+fn the_version_is_written_without_a_terminal() {
+    let client =
+        std::process::Command::new(env!("CARGO_BIN_EXE_cadenza-acp")).arg("--version").env_clear().output().unwrap();
+    assert_eq!(client.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(client.stdout).unwrap(),
+        format!("{} {}\n", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))
+    );
+    assert!(client.stderr.is_empty());
+
+    let extra = std::process::Command::new(env!("CARGO_BIN_EXE_cadenza-acp"))
+        .args(["--version", "extra"])
+        .env_clear()
+        .env("XDG_CONFIG_HOME", "/nowhere")
+        .output()
+        .unwrap();
+    assert_eq!(extra.status.code(), Some(2));
+    assert!(extra.stdout.is_empty());
 }
 
 #[test]
@@ -582,7 +634,8 @@ fn the_agent_is_given_the_servers_that_are_listed() {
     std::fs::create_dir(folder.join("cadenza")).unwrap();
     let list = |list: &str| std::fs::write(folder.join("cadenza/mcp.json"), list).unwrap();
     let start = |args: &[&str]| {
-        let env = [("XDG_CONFIG_HOME", folder.to_str().unwrap())];
+        // Many systems have the same programs in /usr/bin too.
+        let env = [("XDG_CONFIG_HOME", folder.to_str().unwrap()), ("PATH", "/bin")];
         Terminal::run_client(&[args, &["--", &fake_agent()]].concat(), &env, Some(FULL_REPLY), "")
     };
 

@@ -222,6 +222,8 @@ pub enum Source {
     Agent,
     /// It was asked for in the agent's own way, of a version in which that is known to work.
     Profile,
+    /// It was asked for in the agent's own way, of a version that was not tried yet.
+    Expected,
     /// It was asked for, and nothing says that it works.
     Given,
     /// It is not so.

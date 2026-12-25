@@ -499,8 +499,12 @@ mod tests {
             made_with: None,
         };
         let mut engine = Engine::new("fake".to_owned(), Vec::new(), None, Still).driven(Drive::new(wants));
-        let connected =
-            agent::Event::Connected { sign_ins: vec![], can: Can::default(), build: agent::Build::default() };
+        let connected = agent::Event::Connected {
+            sign_ins: vec![],
+            can: Can::default(),
+            build: agent::Build::default(),
+            extensions: Vec::new(),
+        };
         engine.hear(connected);
         engine.hear(agent::Event::Opened("s".into(), Vec::new()));
         let host = Host::new(starting, |_, _| Err("there is none".to_owned()), |_| {});

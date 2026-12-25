@@ -414,7 +414,12 @@ mod tests {
             let choices = vec![choice("old", !is_new), choice("new", is_new)];
             vec![Setting { id: "llm".into(), name: "Model".to_owned(), about: About::Model, choices }]
         };
-        engine.hear(Event::Connected { sign_ins: Vec::new(), can: Can::default(), build: Build::default() });
+        engine.hear(Event::Connected {
+            sign_ins: Vec::new(),
+            can: Can::default(),
+            build: Build::default(),
+            extensions: Vec::new(),
+        });
         engine.hear(Event::Opened("s".into(), model(false)));
         let call = |id: u32, method: &str, params: Json| {
             json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string()

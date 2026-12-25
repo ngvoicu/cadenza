@@ -128,7 +128,7 @@ class Session:
         end = time.monotonic() + 8
         while "listed" not in self.log.read_text() and time.monotonic() < end:
             time.sleep(0.1)
-        self.host.call("release", accept=[part["requirement"] for part in self.begun["applied"]])
+        self.host.call("release", accept=[part["requirement"] for part in self.begun["applied"] if part["source"] == "given"])
 
     def answer(self, message):
         asked = message.get("params", {})

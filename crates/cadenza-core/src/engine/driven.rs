@@ -63,6 +63,8 @@ pub struct Drive {
     to_set: VecDeque<(About, Part, Fixed)>,
     /// What the settings are to stay, once they were so.
     kept: Vec<Kept>,
+    /// The system prompt goes in the protocol's own field, and not in the agent's own way.
+    prompt_by_protocol: bool,
     has_begun: bool,
     /// What is asked goes to the agent.
     pub(super) is_released: bool,
@@ -188,6 +190,7 @@ impl Drive {
             build: Build::default(),
             applied: Vec::new(),
             kept: Vec::new(),
+            prompt_by_protocol: false,
             has_begun: false,
             is_released: false,
             accepted: Vec::new(),
@@ -215,8 +218,7 @@ impl Drive {
 
     /// The system prompt the agent is given by the protocol.
     pub(super) fn system_prompt(&self) -> Option<SystemPrompt> {
-        let is_met = |applied: &&Applied| applied.part == Part::SystemPrompt && applied.source == Source::Agent;
-        self.applied.iter().find(is_met).and(self.wants.policy.system_prompt.clone())
+        self.prompt_by_protocol.then(|| self.wants.policy.system_prompt.clone()).flatten()
     }
 
     /// What goes along when a session is opened.
@@ -236,7 +238,7 @@ impl Drive {
         let Some((server, name)) = call.of_server() else { return false };
         let Some(approve) = &self.wants.policy.approve else { return false };
         let is_vouched_for = |applied: &Applied| match applied.source {
-            Source::Profile => true,
+            Source::Profile | Source::Expected => true,
             Source::Given => self.accepted.contains(&Part::Approve),
             _ => false,
         };
@@ -292,16 +294,30 @@ impl Drive {
         self.applied.push(Applied { part, need, source, why: why.into() });
     }
 
-    /// Whether the agent is one that its own way was tried with before this was built.
-    fn is_tested(&self) -> bool {
-        let (name, versions) = self.wants.native.tested;
-        self.build.name == name && versions.contains(&&*self.build.version)
+    /// Whether the agent names itself as the one its own way was tried with. Where that gave no name,
+    /// any goes.
+    fn is_same_program(&self) -> bool {
+        let (name, _) = self.wants.native.tested;
+        name.is_empty() || self.build.name == name
     }
 
-    /// How far the agent's own way is known to do `part`, when it is what sees to it. Nothing says so
-    /// but that it was tried with this very version: what may be missing is only passed on. What failed
-    /// on this computer counts for more than that it worked where this was built.
-    fn by_native(&self, part: Part, need: Need) -> Option<(Source, String)> {
+    /// Whether the agent is one that its own way was tried with before this was built.
+    fn is_tested(&self) -> bool {
+        let (_, versions) = self.wants.native.tested;
+        self.is_same_program() && versions.contains(&&*self.build.version)
+    }
+
+    fn version_note(&self) -> String {
+        let (name, versions) = self.wants.native.tested;
+        let Build { name: told, version: runs } = &self.build;
+        let runs = if runs.is_empty() { "of a version that it does not give" } else { runs };
+        let [known, running] = [format!("{name} {}", versions.join(" and ")), format!("{told} {runs}")];
+        format!("known to work in {}, and this is {}", known.trim(), running.trim())
+    }
+
+    /// How far the agent's own way is known to do `part`, when it is what sees to it. What failed on
+    /// this computer counts for more than any announcement or table.
+    fn by_native(&self, part: Part, need: Need, extensions: &[&str]) -> Option<(Source, String)> {
         let remark = self.wants.native.remark(part)?;
         // Where there is a list of tools, that is what turns off all the others.
         let is_by_list = matches!(part, Part::Off(_)) && self.wants.native.remark(Part::Tools).is_some();
@@ -311,22 +327,22 @@ impl Drive {
             let why = format!("a check of this version on this computer failed: {seen}");
             return Some((Source::None, why));
         }
-        let is_known = self.is_tested() || outcomes.next().is_some();
-        let may_be_undone = self.wants.native.unsure.contains(&part);
-        if is_known && !may_be_undone {
-            return Some((Source::Profile, remark.to_owned()));
+        if self.wants.native.extension(tried).is_some_and(|extension| extensions.contains(&extension)) {
+            return Some((Source::Agent, remark.to_owned()));
         }
-        let why = if is_known {
-            remark.to_owned()
-        } else {
-            let (name, versions) = self.wants.native.tested;
-            let Build { name: told, version: runs } = &self.build;
-            let known = format!("{name} {}", versions.join(" and "));
-            format!("known to work in {}, and this is {}", known.trim(), format!("{told} {runs}").trim())
-        };
-        // Whether the server that is used is its own, the program that drives the session can see.
-        let is_for_host = is_known && part == Part::Approve;
-        Some((if need == Need::Required && !is_for_host { Source::None } else { Source::Given }, why))
+        let is_unsure = self.wants.native.unsure.contains(&part);
+        if self.is_tested() || outcomes.next().is_some() {
+            let source = if is_unsure { Source::Given } else { Source::Profile };
+            return Some((source, remark.to_owned()));
+        }
+        let note = self.version_note();
+        if !self.is_same_program() || is_older(&self.build.version, self.wants.native.tested.1) {
+            // It is told of what is only preferred even so.
+            return Some((if need == Need::Required { Source::None } else { Source::Given }, note));
+        }
+        let source = if is_unsure { Source::Given } else { Source::Expected };
+        let why = if remark.is_empty() { note } else { format!("{note}; {remark}") };
+        Some((source, why))
     }
 
     /// Whether the agent says that it takes the system prompt there is to be.
@@ -362,6 +378,17 @@ fn seconds(count: NonZeroU32) -> Duration {
     Duration::from_secs(count.get().into())
 }
 
+/// Whether the version that `runs` is older than all that were `tested`, by its numbers. One that has none
+/// is not taken for older.
+fn is_older(runs: &str, tested: &[&str]) -> bool {
+    let numbers = |version: &str| {
+        let release = version.trim_start_matches('v').split(['-', '+']).next()?;
+        release.split('.').map(|part| part.parse().ok()).collect::<Option<Vec<u64>>>()
+    };
+    let oldest = tested.iter().filter_map(|version| numbers(version)).min();
+    numbers(runs).zip(oldest).is_some_and(|(runs, oldest)| runs < oldest)
+}
+
 /// The value that `about` has now, by the agent's own name for it.
 fn current(engine: &Engine, about: About) -> Option<String> {
     settings::of(&engine.settings, about)?.value()
@@ -386,7 +413,7 @@ impl Engine {
 
     /// Sees what the policy comes to with the agent there is, before a session is opened. False
     /// when it cannot come to what it has to, or when the agent is started again first.
-    pub(super) fn take_stock(&mut self, build: Build) -> bool {
+    pub(super) fn take_stock(&mut self, build: Build, extensions: &[&str]) -> bool {
         let (can, name) = (self.can, self.name.clone());
         let Some(drive) = &mut self.drive else { return true };
         drive.build = build;
@@ -415,14 +442,17 @@ impl Engine {
 
         if let Some(prompt) = &policy.system_prompt {
             let mode = if prompt.mode == PromptMode::Append { "beside its own" } else { "in place of its own" };
-            let (source, why) = drive.by_native(Part::SystemPrompt, prompt.need).unwrap_or_else(|| match is_taken {
-                true if is_of_another => {
+            let (source, why) = match drive.by_native(Part::SystemPrompt, prompt.need, extensions) {
+                Some(outcome) => outcome,
+                None if is_taken && is_of_another => {
                     (Source::None, format!("{name} goes on with the one that the session was made with"))
                 }
-                true if drive.is_tested() => (Source::Agent, drive.wants.native.aside.to_owned()),
-                true => (Source::Agent, String::new()),
-                false => (Source::None, format!("{name} takes no system prompt {mode}")),
-            });
+                None if is_taken => {
+                    drive.prompt_by_protocol = true;
+                    (Source::Agent, drive.wants.native.aside.to_owned())
+                }
+                None => (Source::None, format!("{name} takes no system prompt {mode}")),
+            };
             drive.came_to(Part::SystemPrompt, prompt.need, source, why);
         }
         let inherit = policy.inherit;
@@ -453,7 +483,7 @@ impl Engine {
                 let why = hindrance.unwrap_or_else(|| format!("{name} cannot {what} by any way that is known here"));
                 (Source::None, why)
             };
-            let (source, why) = drive.by_native(part, need).unwrap_or_else(unknown);
+            let (source, why) = drive.by_native(part, need, extensions).unwrap_or_else(unknown);
             drive.came_to(part, need, source, why);
         }
         if policy.commands.is_some() {
@@ -482,12 +512,11 @@ impl Engine {
     /// Whether the session is to be asked for again, without the system prompt. An agent that does not
     /// take one opens no session, whatever it said before; and this one may begin without it.
     pub(super) fn goes_without_prompt(&mut self, why: &str) -> bool {
-        let prompt = self.drive.as_mut().and_then(|drive| {
-            drive.applied.iter_mut().find(|applied| {
-                applied.part == Part::SystemPrompt && applied.source == Source::Agent && applied.need == Need::Preferred
-            })
-        });
-        let Some(prompt) = prompt else { return false };
+        let Some(drive) = self.drive.as_mut().filter(|drive| drive.prompt_by_protocol) else { return false };
+        let is_preferred =
+            |applied: &&mut Applied| applied.part == Part::SystemPrompt && applied.need == Need::Preferred;
+        let Some(prompt) = drive.applied.iter_mut().find(is_preferred) else { return false };
+        drive.prompt_by_protocol = false;
         (prompt.source, prompt.why) = (Source::None, format!("the agent opened no session with it: {why}"));
         true
     }
@@ -499,7 +528,8 @@ impl Engine {
             && !self.settings.iter().any(|setting| setting.is_at(own))
         {
             for applied in &mut drive.applied {
-                if drive.wants.native.remark(applied.part).is_some() {
+                // Whose a tool is it says by itself, and is not told to.
+                if applied.part != Part::Approve && drive.wants.native.remark(applied.part).is_some() {
                     applied.source = Source::None;
                     "the agent did not take in what it was started with".clone_into(&mut applied.why);
                 }
@@ -765,7 +795,7 @@ mod tests {
     fn connected(can: Can) -> Event {
         let build = Build { name: "Fake".to_owned(), version: "1".to_owned() };
         let sign_ins = vec![SignIn { id: "browser".into(), name: "A browser".to_owned(), command: None }];
-        Event::Connected { sign_ins, can, build }
+        Event::Connected { sign_ins, can, build, extensions: Vec::new() }
     }
 
     /// The model "a" or "b", as `model` has it, and the effort and the mode that there are.
@@ -1046,9 +1076,11 @@ mod tests {
         let working = || {
             let native = profile::native("claude", &wants(policy.clone()).policy, std::path::Path::new("/"));
             let (mut engine, _) = engine(Wants { native, ..wants(policy.clone()) }, Vec::new());
-            engine.hear(connected(ALL));
+            let build =
+                Build { name: "@agentclientprotocol/claude-agent-acp".to_owned(), version: "0.119.2".to_owned() };
+            engine.hear(Event::Connected { sign_ins: Vec::new(), can: ALL, build, extensions: Vec::new() });
             engine.hear(Event::Opened("s".into(), settings("a", "low")));
-            engine.release(&[Part::Approve]).unwrap();
+            engine.release(&[]).unwrap();
             engine.say(By::Host, "Go", Vec::new()).unwrap();
             engine.hear(Event::Update("s".into(), Update::Tool(call_of("rm", of("host")))));
             engine
@@ -1068,7 +1100,7 @@ mod tests {
         away.drive.as_mut().unwrap().wants.policy.on_disconnect = OnDisconnect::Wait(NonZeroU32::MIN);
         assert_eq!(away.host_left(), HostLeft::Waits(Duration::from_secs(1)));
         assert_eq!(ask(&mut away, 1), Ok("no".into()));
-        away.release(&[Part::Approve]).unwrap();
+        away.release(&[]).unwrap();
         assert_eq!(ask(&mut away, 2), Ok("yes".into()), "it is back, and has let it go on");
 
         let mut held = working();
@@ -1327,6 +1359,14 @@ mod tests {
         assert_eq!(not_begun(&mut unread), "tools: the agent did not take in what it was started with");
         assert_eq!(told.take().len(), 1, "nothing was set or asked");
 
+        // That it says whose a tool is does not go by what it was started with.
+        let says = Native { parts: vec![(Part::Approve, "")], ..native(&["1"], Some("host")) };
+        let policy = json!({"approve": {"tools": {"docs": ["read"]}}});
+        let (mut saying, _) = engine(Wants { native: says, ..wants(policy) }, Vec::new());
+        saying.hear(connected(ALL));
+        saying.hear(Event::Opened("s".into(), settings("a", "low")));
+        assert_eq!(sources(&saying), [(Part::Approve, Source::Profile)]);
+
         let (mut kept, _) =
             engine(Wants { native: native(&["1"], Some("ask")), ..wants(json!({"tools": {}})) }, Vec::new());
         kept.hear(connected(ALL));
@@ -1372,6 +1412,7 @@ mod tests {
         assert_eq!(come_to(&[Part::Tools], &[off], &["2"]), both(Source::Profile));
         assert_eq!(come_to(&[off], &[Part::Tools], &["1"]), both(Source::None));
         assert_eq!(come_to(&[off], &[], &["2"]), both(Source::Given));
+        assert_eq!(come_to(&[off], &[], &["0"]), both(Source::Expected));
     }
 
     #[test]
@@ -1396,12 +1437,145 @@ mod tests {
             engine
         };
         let expected = "turn_off.web_fetch: only with the search; \
-                        turn_off.browser: fake cannot be made to go without it by any way that is known here; \
-                        turn_off.subagents: one of its own has it";
+                        turn_off.browser: fake cannot be made to go without it by any way that is known here";
         assert_eq!(not_begun(&mut begun("required")), expected);
         let preferred = begun("preferred");
-        let sources: Vec<_> = preferred.drive().unwrap().applied().iter().map(|it| it.source).collect();
-        assert_eq!(sources, [Source::Profile, Source::None, Source::None, Source::Given]);
+        let found: Vec<_> = preferred.drive().unwrap().applied().iter().map(|it| it.source).collect();
+        assert_eq!(found, [Source::Profile, Source::None, Source::None, Source::Given]);
+
+        // An unsure part passes start as given, and waits for accept at release when required.
+        for version in ["1", "2"] {
+            let policy = json!({"turn_off": {"subagents": "required"}});
+            let (mut engine, _) = engine(Wants { native: native.clone(), ..wants(policy) }, Vec::new());
+            let build = Build { name: "Fake".to_owned(), version: version.to_owned() };
+            engine.hear(Event::Connected { sign_ins: Vec::new(), can: ALL, build, extensions: Vec::new() });
+            engine.hear(Event::Opened("s".into(), settings("a", "low")));
+            assert_eq!(engine.take_happened(), [Happening::Begun], "{version}");
+            assert_eq!(sources(&engine), [(Part::Off(Function::Subagents), Source::Given)], "{version}");
+            assert_eq!(engine.release(&[]).unwrap_err()[0].part, Part::Off(Function::Subagents), "{version}");
+            assert_eq!(engine.release(&[Part::Off(Function::Subagents)]), Ok(()), "{version}");
+        }
+    }
+
+    #[test]
+    fn versions_and_meta_extensions_decide_the_source_without_sending_a_prompt_twice() {
+        let mut native = Native {
+            parts: vec![(Part::SystemPrompt, "aside goes without it")],
+            extensions: vec![(Part::SystemPrompt, profile::ANTIGRAVITY_SYSTEM_PROMPT_APPEND)],
+            tested: ("Antigravity ACP Server", &["1.6.3"]),
+            ..Native::default()
+        };
+        native.meta.insert("antigravity".to_owned(), json!({"systemPrompt": {"append": "Be brief"}}));
+        let policy = json!({"system_prompt": {"mode": "append", "text": "Be brief", "need": "preferred"}});
+        let run = |name: &str,
+                   version: &str,
+                   can: Can,
+                   extensions: Vec<&'static str>,
+                   made_with: Option<MadeWith>,
+                   checked: Vec<Checked>| {
+            let by_protocol = Some(ByProtocol { native: Native::default(), agent: None });
+            let wants = Wants { native: native.clone(), by_protocol, checked, made_with, ..wants(policy.clone()) };
+            let (mut engine, told) = self::engine(wants, Vec::new());
+            let build = Build { name: name.to_owned(), version: version.to_owned() };
+            engine.hear(Event::Connected { sign_ins: Vec::new(), can, build, extensions });
+            (engine, told)
+        };
+        let none = Can { be_told: false, be_told_anew: false, ..ALL };
+        let ext = vec![profile::ANTIGRAVITY_SYSTEM_PROMPT_APPEND];
+        let agy = "Antigravity ACP Server";
+
+        // Newer version without announcements: expected, keeps the option's observation and both versions.
+        let (engine, told) = run(agy, "1.6.4", none, Vec::new(), None, Vec::new());
+        let applied = &engine.drive().unwrap().applied()[0];
+        assert_eq!(applied.source, Source::Expected);
+        assert_eq!(
+            applied.why,
+            "known to work in Antigravity ACP Server 1.6.3, and this is Antigravity ACP Server 1.6.4; aside goes without it"
+        );
+        assert_eq!(told.take(), [Command::Open(None, Terms { meta: native.meta.clone(), ..Terms::default() })]);
+
+        // Later by its numbers, or without any: expected. Older, or another program: only given, as it is told even so.
+        for (name, version, source) in [
+            (agy, "nightly", Source::Expected),
+            (agy, "2026-12-25", Source::Expected),
+            (agy, "", Source::Expected),
+            (agy, "1.10.0", Source::Expected),
+            (agy, "1.6.3-rc.1", Source::Expected),
+            (agy, "1.6.2", Source::Given),
+            (agy, "v1.6.2-rc.1", Source::Given),
+            ("Other", "1.6.4", Source::Given),
+        ] {
+            let (engine, _) = run(name, version, none, Vec::new(), None, Vec::new());
+            assert_eq!(sources(&engine), [(Part::SystemPrompt, source)], "{name} {version}");
+        }
+
+        // _meta announcement alone: agent on any version, prompt goes only in _meta, and NotOpened does not retry.
+        for version in ["1.6.0", "1.6.4", "nightly"] {
+            let (mut engine, told) = run(agy, version, none, ext.clone(), None, Vec::new());
+            assert_eq!(sources(&engine), [(Part::SystemPrompt, Source::Agent)], "{version}");
+            let sent = told.take();
+            assert_eq!(sent, [Command::Open(None, Terms { meta: native.meta.clone(), ..Terms::default() })]);
+            engine.hear(Event::NotOpened("no".to_owned()));
+            assert_eq!(told.take(), [], "no retry with _meta still attached");
+            assert_eq!(not_begun(&mut engine), "no");
+        }
+
+        // Local check failure overrides _meta announcement.
+        let failed = vec![Checked {
+            agent: "fake".to_owned(),
+            name: agy.to_owned(),
+            version: "1.6.4".to_owned(),
+            way: String::new(),
+            met: Vec::new(),
+            failed: [("system_prompt".to_owned(), "missing".to_owned())].into(),
+        }];
+        let (engine, _) = run(agy, "1.6.4", none, ext.clone(), None, failed);
+        assert_eq!(sources(&engine), [(Part::SystemPrompt, Source::None)]);
+
+        // Both ACP and _meta on a new session: ACP wins, _meta is cleared, and refusal retries without either.
+        let (mut engine, told) = run(agy, "1.6.4", ALL, ext.clone(), None, Vec::new());
+        assert_eq!(sources(&engine), [(Part::SystemPrompt, Source::Agent)]);
+        let expected_prompt = wants(policy.clone()).policy.system_prompt;
+        assert_eq!(told.take(), [Command::Open(None, Terms { system_prompt: expected_prompt, ..Terms::default() })]);
+        engine.hear(Event::NotOpened("no prompt".to_owned()));
+        assert_eq!(told.take(), [Command::Open(None, Terms::default())], "neither ACP nor _meta");
+        assert_eq!(sources(&engine), [(Part::SystemPrompt, Source::None)]);
+
+        // Both ACP and _meta on a resumed native session: keeps _meta only, and refusal does not retry.
+        let own = Drive::new(wants(policy.clone())).fingerprint().to_owned();
+        let made = Some(MadeWith { fingerprint: Some(own), need: Need::Required });
+        let (mut engine, told) = run(agy, "1.6.4", ALL, ext, made, Vec::new());
+        assert_eq!(sources(&engine), [(Part::Session, Source::Given), (Part::SystemPrompt, Source::Agent)]);
+        assert_eq!(told.take(), [Command::Open(None, Terms { meta: native.meta.clone(), ..Terms::default() })]);
+        engine.hear(Event::NotOpened("no".to_owned()));
+        assert_eq!(told.take(), [], "must not retry and report none while _meta carries the prompt");
+    }
+
+    #[test]
+    fn a_newer_version_also_approves_chosen_tools_and_never_unknown_ones() {
+        let policy = json!({
+            "approve": {"tools": {"docs": ["read"]}},
+            "requests": {"permissions": "refuse"},
+        });
+        let native = profile::native("claude", &wants(policy.clone()).policy, std::path::Path::new("/"));
+        let (mut engine, _) = engine(Wants { native, ..wants(policy) }, Vec::new());
+        let build = Build { name: "@agentclientprotocol/claude-agent-acp".to_owned(), version: "0.120.0".to_owned() };
+        engine.hear(Event::Connected { sign_ins: Vec::new(), can: ALL, build, extensions: Vec::new() });
+        engine.hear(Event::Opened("s".into(), settings("a", "low")));
+        assert_eq!(sources(&engine), [(Part::Approve, Source::Expected)]);
+        assert_eq!(engine.release(&[]), Ok(()));
+        engine.say(By::Host, "Go", Vec::new()).unwrap();
+
+        let ask = |engine: &mut Engine, id, call| {
+            engine.hear(Event::Update("s".into(), Update::Tool(call)));
+            let (ask, answered) = permission(id, "s");
+            engine.hear(ask);
+            answered.try_recv()
+        };
+        assert_eq!(ask(&mut engine, 1, call_of("read", of("docs"))), Ok("yes".into()));
+        assert_eq!(ask(&mut engine, 2, call_of("brand_new_tool", Origin::Own)), Ok("no".into()));
+        assert_eq!(ask(&mut engine, 3, call_of("brand_new_tool", Origin::Unsaid)), Ok("no".into()));
+        assert_eq!(ask(&mut engine, 4, call_of("brand_new_tool", of("docs"))), Ok("no".into()));
     }
 
     #[test]

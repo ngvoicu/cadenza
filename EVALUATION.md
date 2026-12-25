@@ -1,6 +1,6 @@
 # Evaluation
 
-What was tried with Cadenza, on which versions, and what came out. The runs are from 20 to 23 December 2026, on
+What was tried with Cadenza, on which versions, and what came out. The runs are from 20 to 25 December 2026, on
 macOS and Apple silicon.
 
 For the short answer, agent by agent, see the [agent capability matrix](COMPATIBILITY.md#agent-capability-matrix).
@@ -43,8 +43,39 @@ comparison with acpx and Hydra, see [Compatibility](COMPATIBILITY.md#cadenza-hyd
 
 ## Cost
 
-Measured on 22 December with the release build and the simulated agent: 30 starts after 3 warm-up ones, on an Apple M4
-Pro with 24 GB and macOS 27.0.1. The computer was in use for other things (load average 6–18).
+Measured with release builds on an Apple M4 Pro with 24 GB and macOS 27.0.1, while the computer was in use for other
+things. The program is 13.6 MiB on disk.
+
+### With real agents
+
+25 December. Each agent was started 12 times through Cadenza and 12 times alone over ACP, taking turns, after two
+warm-up pairs. The figures are medians, with the 95th percentile in brackets.
+
+| | Vibe 3.2.7, alone | with Cadenza | Devin 3000.18.13, alone | with Cadenza |
+|---|---:|---:|---:|---:|
+| Start to session ready | 4.50 s (4.86) | 4.42 s (4.57) | 1.28 s (1.34) | 1.32 s (1.50) |
+| Agent memory, idle | 298.8 MiB (301.2) | 298.5 MiB (299.9) | 90.4 MiB (121.1) | 91.9 MiB (107.1) |
+| Agent memory, highest in a turn | 304.7 MiB (307.1) | 304.2 MiB (305.9) | 92.2 MiB | 92.6 MiB |
+| Cadenza's memory, idle | | 4.1 MiB (4.2) | | 5.4 MiB (5.6) |
+| Cadenza's memory, highest in a turn | | 4.3 MiB (4.3) | | 5.5 MiB |
+| Processes, idle and in a turn | 2, 2 | 3, 3 | 1, 2 | 2, 3 |
+
+**Cadenza adds one process and 4 to 6 MiB.** The start takes as long as the agent does: the differences are smaller than
+those from one start to the next. After each run no process was left.
+
+- **Vibe** ran isolated, with a simulated model. It has a second process that goes on loading for about 2 s after the
+  session is open, so idle memory was read after 3 s.
+- **Devin** ran on a real account with SWE-2.1 Medium, in an empty folder, with three turns each way. The load average
+  rose from 11 to 92 meanwhile, from other programs.
+- **The turns were one short answer,** without tools, servers or subagents, which add their own cost. Cadenza takes about
+  14 MiB more from the first block of code it shows, for the syntax highlighting tables.
+
+Memory is the physical footprint that macOS gives for each process, summed over the agent and all it started. Summed RSS
+counts shared pages more than once: 46 MiB too much for Vibe, and 60 MiB for Devin.
+
+### With the simulated agent
+
+22 December, 30 starts after 3 warm-up ones, load average 6–18. Memory is RSS.
 
 | | Median | p95 |
 |---|---:|---:|
@@ -54,9 +85,6 @@ Pro with 24 GB and macOS 27.0.1. The computer was in use for other things (load 
 | Client memory, working, peak | 20.0 MiB | 20.4 MiB |
 | Agent memory, idle | 2.2 MiB | 2.3 MiB |
 | Agent memory, working, peak | 2.4 MiB | 2.4 MiB |
-
-There are two processes: the client and the agent. A real agent adds its own time, memory and processes, which were not
-measured. The program was 10.7 MiB on disk then; built from `f36973f`, it is 13.3 MiB.
 
 To repeat it, build with `cargo build --release --bins --examples` and run
 `cadenza-acp -- target/release/examples/fake_agent` in a 120 × 40 pseudoterminal that answers the OSC 7501 query. The
@@ -592,7 +620,15 @@ and the answer was looked for in the next request to the model.
 | Antigravity, Claude, Kimi, OpenCode, Qwen 0.31.0, Vibe | the answer reached the model |
 | Codex | the same, with `collaboration_mode` set to `plan`; in the default mode Codex refuses the tool |
 | Qwen 0.21.10 | a permission request, “Ask user 1 question”. Once allowed, the model reads “No valid answers were provided”. |
-| Grok 2.0.25 | asks through a method of its own, `cursor/ask_question`, which Cadenza does not have |
+| Grok 2.0.25, 25 December | the answer reached the model: a choice, several, the user's own words, or both. After a refusal the turn goes on. |
+
+Grok asks in a method of its own, `_x.ai/ask_user_question`. Cadenza makes a form of it, with the same field names as
+Claude's: `question_0` for the choices and `question_0_custom` for the user's own words. The terminal, a host and
+`timeout` treat it like any other form. With `"forms": "refuse"` the model is still offered the tool, and reads that it
+failed.
+
+Grok waits 30 minutes for the answer, unless its own settings say otherwise, and then goes on as if it was declined. It
+does not take the question back over ACP, so the form stays open until the turn ends.
 
 A form asked for by an MCP server is [another matter](#what-the-agent-may-ask-for). Qwen 0.31.0, not listed there,
 answers the server with “Method not found”.
@@ -612,7 +648,8 @@ and mixed this text with the agent's answer, `done` included. It does now, and a
 
 ## New versions of an agent
 
-23 December. How Cadenza [chooses between ACP and an agent's own option](COMPATIBILITY.md#when-an-agent-is-updated).
+23 and 25 December. How Cadenza [chooses between ACP, a `_meta` announcement and an agent's own
+option](COMPATIBILITY.md#when-an-agent-is-updated).
 
 **With the simulated agent,** under the name of the Codex adapter unless stated otherwise:
 
@@ -620,12 +657,31 @@ and mixed this text with the agent's answer, `done` included. It does now, and a
 |---|---|---|
 | tested, no replacement over ACP | its own option, `profile` | the same |
 | tested or new, replacement over ACP | ACP only, `agent` | the same |
-| new, no replacement over ACP | stops before a session, `unmet` | its own option, `given` |
-| new, but checked on this computer | its own option, `profile` | the same |
-| announces it, then refuses the prompt | the start fails | begins without the prompt, `none` |
+| any version, recognised `_meta` extension (Antigravity `systemPrompt.append`) | `_meta` only, `agent` | the same |
+| newer or unparseable, no announcement | its own option, `expected` (passes `start` and `release` without `accept`) | the same |
+| older than the oldest tried, or another program name | stops before a session, `unmet` | its own option, `given` |
+| newer, checked `met` on this computer | its own option, `profile` | the same |
+| any version, checked `failed` on this computer (also over `_meta`) | stops before a session, `unmet` | its own option, `none` |
+| announces ACP, then refuses the prompt | the start fails | begins without the prompt, `none` |
 
-The same choice was tested with the names of Antigravity, Claude, Grok, OpenCode, Qwen and Vibe. The prompt was looked
-for in the command line, the environment, the files and every message, and was never sent in two ways.
+The same choice was tested with the names of Antigravity, Claude, Grok, OpenCode, Qwen and Vibe, including both ACP and
+`_meta` announced together at start, on resume and after a refusal, a removed CLI option (the agent exits and `start`
+fails with its stderr reason before any prompt), and unknown new tools on a newer version (never approved under
+`approve`, refused under `tools`). The prompt was looked for in the command line, the environment, the files given to
+the agent and every message, and was never sent in two ways.
+
+**With the real Antigravity 1.6.4** and a simulated model, 25 December. The profile was tried with 1.6.3 only:
+
+- 1.6.4 announces in `_meta` that it takes an added prompt. The report said `agent`, and the prompt reached the model
+  once, also after resuming.
+- `approve` was `expected` and needed no `accept`. The approved tool ran once, and the other one was refused.
+- `verify.py` saw both work. With what it wrote down, `approve` became `profile`.
+- With the prompt written down as `failed`, a required one stopped the start, although 1.6.4 announces it. No request
+  reached the model.
+
+**With two versions that came out later,** the Codex adapter 2.18.0 and Qwen 0.31.1, 25 December: `verify.py` started them
+with a Cadenza that knows neither, and saw every option work. As with 0.31.0, nothing can be said of the browser and the
+screen with Qwen 0.31.1, because it has neither.
 
 **With the real Codex 2.17.0 and OpenCode 2.6.7,** behind a relay that announced the replacement: the first process ended,
 the second had no trace of the prompt in what it was started with, and the prompt came with the session. Other options,

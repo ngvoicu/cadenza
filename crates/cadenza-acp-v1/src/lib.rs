@@ -2,6 +2,7 @@
 //! writes into the events of [`cadenza_core::agent`].
 
 mod convert;
+mod question;
 mod setup;
 
 use std::collections::HashSet;
@@ -27,6 +28,7 @@ use agent_client_protocol::{
 };
 use cadenza_core::agent::{self, AgentHandle, Answer, Ask, Askable, Asked, Build, Can, Command, Ending, Event, Update};
 use cadenza_core::config::AgentProfile;
+use cadenza_core::profile;
 use cadenza_core::settings::Setting;
 use futures::channel::{mpsc, oneshot};
 use futures::{FutureExt as _, StreamExt as _};
@@ -90,7 +92,7 @@ async fn connect(
     commands: &mut mpsc::UnboundedReceiver<Command>,
     shared: &Arc<Shared>,
 ) -> Result<Option<AgentProfile>> {
-    let [on_update, on_permission, on_question, main] = std::array::from_fn(|_| Arc::clone(shared));
+    let [on_update, on_permission, on_question, on_ask, main] = std::array::from_fn(|_| Arc::clone(shared));
     Client
         .v1()
         .name(CLIENT)
@@ -157,6 +159,23 @@ async fn connect(
                             None => ElicitationAction::Cancel,
                         })
                     }))
+                })
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: question::Request, responder, cx: ConnectionTo<Agent>| {
+                if !askable.forms {
+                    return responder.respond_with_error(Error::invalid_params().data("forms are not offered"));
+                }
+                let session = Some(convert::session(&request.session_id));
+                let (message, form, questions) = request.into_form();
+                let (id, answered) =
+                    on_ask.ask(|answer| Asked::Question { session, message, form: Some(form), answer });
+                let (cancellation, shared) = (responder.cancellation(), Arc::clone(&on_ask));
+                cx.spawn(async move {
+                    let answer = answer_to(id, answered, &cancellation, &shared).await;
+                    responder.respond_with_result(answer.map(|answer| question::Response::new(questions, answer)))
                 })
             },
             agent_client_protocol::on_receive_request!(),
@@ -369,6 +388,7 @@ async fn greet(cx: ConnectionTo<Agent>, askable: Askable, shared: Arc<Shared>) -
         // Grok says only its version, and in a place of its own.
         None => Build { name: String::new(), version: agent.meta.and_then(version).unwrap_or_default() },
     };
+    let extensions = extensions(agent.agent_capabilities.meta.as_ref());
     let sessions = agent.agent_capabilities.session_capabilities;
     let can = Can {
         load: agent.agent_capabilities.load_session,
@@ -383,8 +403,20 @@ async fn greet(cx: ConnectionTo<Agent>, askable: Askable, shared: Arc<Shared>) -
         be_told_anew: sessions.system_prompt.is_some_and(|it| it.mode.is_some_and(|mode| mode.override_.is_some())),
     };
     let sign_ins = agent.auth_methods.iter().map(convert::sign_in).collect();
-    shared.tell(Event::Connected { sign_ins, can, build });
+    shared.tell(Event::Connected { sign_ins, can, build, extensions });
     Ok(())
+}
+
+/// The known `_meta` extensions announced in `agentCapabilities._meta`.
+fn extensions(meta: Option<&Meta>) -> Vec<&'static str> {
+    let mut found = Vec::new();
+    let antigravity_append = meta
+        .and_then(|meta| meta.get("antigravity")?.get("systemPrompt")?.get("append"))
+        .is_some_and(|value| *value == true);
+    if antigravity_append {
+        found.push(profile::ANTIGRAVITY_SYSTEM_PROMPT_APPEND);
+    }
+    found
 }
 
 /// An error in words: what it says, and what it adds in its data. Data that is not in words is for
@@ -424,5 +456,26 @@ mod tests {
         assert_eq!(told("Internal error", json!({"kind": "overloaded"})), r#"Internal error: {"kind":"overloaded"}"#);
         assert_eq!(told("Internal error", json!({"details": "No such model"})), "Internal error: No such model");
         assert_eq!(told("Invalid params", json!("no cwd")), "Invalid params: no cwd");
+    }
+
+    #[test]
+    fn known_meta_extensions_are_read_from_agent_capabilities() {
+        let of = |value: serde_json::Value| {
+            let meta = serde_json::from_value::<Option<Meta>>(value).ok().flatten();
+            extensions(meta.as_ref())
+        };
+        assert_eq!(
+            of(json!({"antigravity": {"systemPrompt": {"append": true}, "tier": true}})),
+            [profile::ANTIGRAVITY_SYSTEM_PROMPT_APPEND]
+        );
+        for other in [
+            json!(null),
+            json!({}),
+            json!({"antigravity": {"systemPrompt": {"append": false}}}),
+            json!({"antigravity": {"systemPrompt": {"append": "yes"}}}),
+            json!({"antigravity": {"systemPrompt": {"override": true}}}),
+        ] {
+            assert_eq!(of(other.clone()), Vec::<&str>::new(), "{other}");
+        }
     }
 }

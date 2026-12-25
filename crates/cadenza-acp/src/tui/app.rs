@@ -324,7 +324,12 @@ mod tests {
         let engine = Engine::new("fake".to_owned(), Vec::new(), None, Agent);
         let mut app =
             App::new(engine, Footer::new("/no-such".into()), Files::new("/no-such".into(), drop), clipboard, "");
-        app.agent(Event::Connected { sign_ins: Vec::new(), can: Can::default(), build: Build::default() });
+        app.agent(Event::Connected {
+            sign_ins: Vec::new(),
+            can: Can::default(),
+            build: Build::default(),
+            extensions: Vec::new(),
+        });
         app.agent(Event::Opened("s".into(), Vec::new()));
         for (at, text) in said.iter().enumerate() {
             let message = Some(at.to_string().as_str().into());

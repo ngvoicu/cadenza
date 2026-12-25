@@ -54,6 +54,8 @@ pub enum Event {
         sign_ins: Vec<SignIn>,
         can: Can,
         build: Build,
+        /// The `_meta` extensions that it says it takes, each by its known name.
+        extensions: Vec<&'static str>,
     },
     /// The session is open and set up so, and all there was in it has been told.
     Opened(SessionId, Vec<Setting>),

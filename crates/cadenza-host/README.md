@@ -237,8 +237,14 @@ Each item in `applied` has `requirement`, `need`, `source` and, where there is s
 | `cadenza` | Cadenza enforces it itself | yes |
 | `agent` | the agent confirmed the value, or announces that it supports the requirement | yes |
 | `profile` | it was requested in the agent's own way, on a version where its effect was checked | yes |
-| `given` | it was passed on, but nothing shows that it took effect | only if you name it in `release` |
+| `expected` | nobody yet: it was requested in the same way, on a version that was not tried | yes |
+| `given` | nobody: it was passed on, and something is left for you to look at | only if you name it in `release` |
 | `none` | it is not met | no: `start` fails with `unmet` |
+
+**`expected` is not proof.** What ACP has no word for, an agent may drop in a new version without saying so. If your program
+relies on it, for example to keep tools away from the model, look at `source` before you call `release`, or
+[check that version first](../../COMPATIBILITY.md#checking-a-new-version). `detail` names the versions that were tried
+and the one that runs.
 
 The host's MCP servers are always `given`, because agents do not say when a server failed to start.
 Your server can see whether the agent asked for its list of tools; send `release` after that. Qwen
@@ -256,18 +262,17 @@ where the agent announces the setting. The rest depends on the agent and its ver
 [Agent capability matrix](../../COMPATIBILITY.md#agent-capability-matrix), which links to the evidence.
 
 Cadenza prefers ACP. If the agent announces that it takes the system prompt in the `mode` you ask for,
-the prompt goes that way on any version. What ACP has no word for is passed in the agent's own way. That
-counts as `profile` on the versions in that table, and on those
-[checked on this computer](../../COMPATIBILITY.md#when-an-agent-is-updated). On any other version a
-required item stops the start, and one with `"need": "preferred"` is passed on and reported as `given`.
-If a check on this computer saw it fail with the version that runs, it is `none`, even if that version is in
-the table, and `detail` says what was seen. The option is still passed on when the item is preferred.
+the prompt goes that way on any version. What ACP has no word for is passed in the agent's own way. A newer
+version of the agent does not stop the start by itself. A required item does stop it on a version older than
+those tried, or on one that failed a check on this computer: [how `source` is chosen](../../COMPATIBILITY.md#when-an-agent-is-updated).
+If the item is only preferred, it is passed on even so: as `given` in the first case, and as `none` in the
+second, where it was seen not to work.
 
 - **`turn_off`** works with Claude, Codex, Grok, OpenCode, Qwen and Vibe. Codex and Grok have one switch
   for `web_search` and `web_fetch`: asked for `web_fetch` alone, they get `none`; asked for both,
-  `web_fetch` is only `given`. Grok loses its tool for running code together with `subagents`. With
-  OpenCode, add `"inherit": {}` if it is required: an agent that the user or the project has defined
-  could otherwise be allowed the tool by name.
+  `web_fetch` is only `given`. Grok loses its tool for running code together with `subagents`. With OpenCode
+  it is `given` unless you add `"inherit": {}`: an agent that the user or the project has defined could
+  otherwise be allowed the tool by name.
 - **`tools` with Claude and Qwen** also needs `inherit` without `settings` and without `project`.
   Otherwise whatever the user or the project has allowed would run too.
 - **`approve`** works with Antigravity, Claude, Grok, Qwen and Vibe, and with Codex once you have
@@ -453,7 +458,8 @@ with everything that `start` returned, and besides:
 - `requests`: those that wait for you, each as in its `request` notification.
 
 Then call `find` for a prompt whose response you missed. Here `unknown` is certain: Cadenza never took it, so you can
-send it. Call `release` once you have looked at the report: prompts and approvals wait for it.
+send it. Call `release` once you have looked at the report. Until then new prompts wait, and so does what Cadenza
+[approves by itself](#approving-chosen-tools). Your own `answer` to an open request counts at once.
 
 - **You are back once you have called something.** A connection alone does not stop the time: something may listen on
   the socket with nobody behind it.

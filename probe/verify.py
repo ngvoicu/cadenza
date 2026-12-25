@@ -15,7 +15,8 @@ failed even in a version it was tried with. A part that is in neither was not lo
 A tool that no version before had may do the same as one that is turned off. So nothing is taken for
 turned off until a person has looked at each new one, and named it with `--looked-at`.
 
-As in agents.py, it spends nothing and needs no account.
+As in agents.py, it spends nothing and needs no account. Exits with 1 when a part has failed or a new tool
+appears, and with 0 when a check is kept to or not certain.
 """
 
 import argparse
@@ -40,6 +41,8 @@ HELPER = "PLAIN HELPER-WORDS"
 # What a person has to have set up for the agent to offer all of it.
 MORE = {"qwen": {"ENABLE_WEB_SEARCH": "true", "WEB_SEARCH_MODEL": "qwen3.8-flash", "WEB_SEARCH_API_KEY": "x",
                  "WEB_SEARCH_BASE_URL": "https://dashscope.aliyuncs.com/compatible-mode/v1"}}
+# Those that announce a way of their own to take the system prompt.
+ANNOUNCES = {"agy"}
 # The mode in which an agent asks for the tools of servers, where it does not begin in one.
 ASKS_IN = {"codex": "workspace-write", "qwen": "default"}
 # The tools by which an agent does each. A name with a star at its end stands for all that begin so.
@@ -158,6 +161,7 @@ class Found:
         self.build = None
         # Of each part that was looked at: what was wrong, nothing where it was kept to, None where that is not certain.
         self.parts = {}
+        self.new = []
 
     def came_to(self, part, wrong, unsure):
         """`wrong` is what was seen that is not to be, and `unsure` is why nothing can be said for certain, such as
@@ -191,10 +195,12 @@ def look(name, args, found):
         found.build = {"agent": name, **{key: build[key] for key in ("name", "version", "way") if key in build}}
         found.told.append(f"{build.get('name', '')} {build['version']}".strip())
         known = set(json.loads(KNOWN.read_text()).get(name, [])) | args.looked_at
-        new = sorted(plain[0].tools - known)
+        new = found.new = sorted(plain[0].tools - known)
 
         def by_own_way(session):
-            return {part for part, source in session.sources().items() if source in ("given", "profile")}
+            """What the agent is told in its own way, also where it announces that."""
+            sources = {"expected", "given", "profile"} | ({"agent"} if name in ANNOUNCES else set())
+            return {part for part, source in session.sources().items() if source in sources}
 
         def strictly(mode, plain):
             """What is wrong and what is unsure of each part, as the agent is held to a prompt, a tool and no rules."""
@@ -358,16 +364,19 @@ def main():
 
     names = args.agents or NAMES
     record = json.loads(args.record.read_text())["checked"] if args.record and args.record.exists() else []
+    failed = False
     with ThreadPoolExecutor(max_workers=4) as together:
         for name, found in zip(names, together.map(tried, names)):
             print(f"\n{name}: " + "\n  ".join(found.told), flush=True)
+            failed |= any(found.parts.values()) or bool(found.new and args.baseline is None)
             if args.record and found.parts and "way" in found.build:
                 record = recorded(record, found)
                 args.record.parent.mkdir(parents=True, exist_ok=True)
                 args.record.write_text(json.dumps({"checked": record}, indent=2) + "\n")
     if args.baseline is not None:
         KNOWN.write_text(json.dumps(args.baseline, indent=1, sort_keys=True) + "\n")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

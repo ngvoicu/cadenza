@@ -26,6 +26,8 @@ pub struct Native {
     pub files: Vec<(&'static str, String)>,
     /// The parts of the policy that this sees to, each with what is to be known of how.
     pub parts: Vec<(Part, &'static str)>,
+    /// The `_meta` extension that, when the agent announces it, vouches for a part.
+    pub extensions: Vec<(Part, &'static str)>,
     /// Those of them that something of the person's or of the project's may undo.
     pub unsure: Vec<Part>,
     /// The parts that it would see to under another policy, each with what stands in the way.
@@ -44,6 +46,9 @@ pub struct Native {
     /// before the others, and says which one it is.
     pub listed: Option<Vec<String>>,
 }
+
+/// The `_meta` extension by which Antigravity announces that it appends a system prompt.
+pub const ANTIGRAVITY_SYSTEM_PROMPT_APPEND: &str = "antigravity.systemPrompt.append";
 
 /// The agent, the mode or the file that is the host's.
 const HOST: &str = "cadenza-host";
@@ -108,6 +113,7 @@ fn antigravity(policy: &Policy) -> Native {
     if let Some(text) = prompt(policy, PromptMode::Append) {
         native.say("antigravity", json!({"systemPrompt": {"append": text}}));
         native.sees_to(Part::SystemPrompt, ASIDE);
+        native.extensions.push((Part::SystemPrompt, ANTIGRAVITY_SYSTEM_PROMPT_APPEND));
     }
     native
 }
@@ -612,6 +618,11 @@ impl Native {
     /// What is to be known of how it sees to `part`, if it does.
     pub fn remark(&self, part: Part) -> Option<&'static str> {
         of(part, &self.parts)
+    }
+
+    /// The `_meta` extension that vouches for `part`, if one does.
+    pub fn extension(&self, part: Part) -> Option<&'static str> {
+        of(part, &self.extensions)
     }
 
     /// What stands in the way of its seeing to `part`, if that can be helped.

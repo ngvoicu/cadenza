@@ -596,6 +596,98 @@ fn a_form_is_not_asked_for_where_nobody_is_to_fill_it_in() {
     assert!(words(&host.told).contains(r#""action":"decline""#));
 }
 
+#[test]
+fn a_question_in_a_method_of_the_agents_own_is_a_form_like_any_other() {
+    let cancelled = r#"Answer: {"outcome":"cancelled"}"#;
+    for way in BOTH {
+        let mut host = Host::started(way, &[], json!({"policy": all_to_host()}));
+
+        // Choices, and the person's own words beside them.
+        host.call("prompt", json!({"text": "own question"}));
+        let asked = host.told("request", json!({"kind": "form", "to": "host"}));
+        assert_eq!(asked["session"], "sess/root:1");
+        assert_eq!(asked["message"], "Please answer the following questions.");
+        let own_words = |name: &str| json!({"name": name, "label": "Other", "required": false, "takes": "text"});
+        assert_eq!(
+            asked["fields"],
+            json!([
+                {
+                    "name": "question_0",
+                    "label": "Which environment?",
+                    "required": false,
+                    "takes": "one",
+                    "choices": [{"value": "Staging", "name": "Staging"}, {"value": "Production", "name": "Production"}],
+                },
+                own_words("question_0_custom"),
+                {
+                    "name": "question_1",
+                    "label": "Which checks?",
+                    "required": false,
+                    "takes": "many",
+                    "choices": [{"value": "Format", "name": "Format"}, {"value": "Tests", "name": "Tests"}],
+                    "least": 0,
+                    "default": [],
+                },
+                own_words("question_1_custom"),
+            ])
+        );
+        let answer = |content: Value| json!({"request": asked["request"], "content": content});
+        assert_eq!(host.refused("answer", answer(json!({"question_0": "Elsewhere"}))), "invalid");
+        let content = json!({"question_0": "Staging", "question_1": ["Tests"], "question_1_custom": "Lint"});
+        assert_eq!(host.call("answer", answer(content)), json!({}));
+        host.told("request_closed", json!({"request": asked["request"], "by": "host", "outcome": "answered"}));
+        host.told("turn", json!({"ending": "finished"}));
+        let expected =
+            r#"{"outcome":"accepted","answers":{"Which checks?":["Tests","Lint"],"Which environment?":["Staging"]}}"#;
+        assert!(words(&host.told).contains(expected), "{way:?}: {}", words(&host.told));
+
+        // Declined.
+        host.call("prompt", json!({"text": "own question"}));
+        let asked = host.told("request", json!({"kind": "form", "to": "host"}));
+        assert_eq!(host.call("answer", json!({"request": asked["request"]})), json!({}));
+        host.told("request_closed", json!({"request": asked["request"], "by": "host", "outcome": "declined"}));
+        host.told("turn", json!({"ending": "finished"}));
+        assert!(words(&host.told).contains(cancelled), "{way:?}");
+
+        // Stopped with the turn.
+        let before = host.told.len();
+        host.call("prompt", json!({"text": "own question cancel"}));
+        let asked = host.told("request", json!({"kind": "form", "to": "host"}));
+        assert_eq!(host.call("cancel", json!({})), json!({}));
+        host.told("request_closed", json!({"request": asked["request"], "by": "host", "outcome": "cancelled"}));
+        host.told("turn", json!({"ending": "cancelled"}));
+        assert!(words(&host.told[before..]).contains(cancelled), "{way:?}");
+
+        // One that cannot be answered gets an error, and nobody is asked.
+        let before = host.told.len();
+        assert_eq!(host.turn("own question bad"), "finished");
+        assert!(host.told[before..].iter().all(|told| told["method"] != "request"), "{way:?}");
+        assert!(words(&host.told[before..]).contains("-32602"), "{way:?}: {}", words(&host.told[before..]));
+
+        host.call("close", json!({}));
+        assert_eq!(host.ended().0, 0, "{way:?}");
+
+        // Nobody is asked where forms are refused either, and the agent is told so.
+        let mut host = Host::started(way, &[], json!({"policy": {"requests": {"forms": "refuse"}}}));
+        assert_eq!(host.turn("own question"), "finished");
+        assert!(host.told.iter().all(|told| told["method"] != "request"), "{way:?}");
+        assert!(words(&host.told).contains("-32602"), "{way:?}: {}", words(&host.told));
+        host.call("close", json!({}));
+        assert_eq!(host.ended().0, 0, "{way:?}");
+    }
+
+    let mut policy = all_to_host();
+    policy["requests"]["timeout"] = json!(1);
+    let mut host = Host::started(Way::Headless, &[], json!({"policy": policy}));
+    host.call("prompt", json!({"text": "own question"}));
+    host.told("request", json!({"kind": "form", "to": "host"}));
+    host.told("turn", json!({"ending": "finished"}));
+    assert_eq!(closed(&host), ["timeout", "declined"]);
+    assert!(words(&host.told).contains(cancelled));
+    host.call("close", json!({}));
+    assert_eq!(host.ended().0, 0);
+}
+
 /// How the only request there was came to its end: who closed it, and to what.
 #[track_caller]
 fn closed(host: &Host) -> [&str; 2] {
@@ -870,7 +962,7 @@ fn once_the_host_is_gone_nothing_is_left_behind() {
 
 /// Whether anything runs that has `argument` in its command.
 fn is_running(argument: &str) -> bool {
-    let all = Command::new("ps").args(["-A", "-o", "command"]).output().unwrap().stdout;
+    let all = Command::new("ps").args(["-A", "-ww", "-o", "command"]).output().unwrap().stdout;
     String::from_utf8_lossy(&all).contains(argument)
 }
 
@@ -1000,7 +1092,7 @@ fn a_server_of_the_host_is_not_taken_to_work_until_the_host_says_so() {
     assert_eq!(host.refused("release", json!({"accept": ["server"]})), "invalid");
     host.call("release", json!({"accept": ["servers"]}));
     assert_eq!((host.turn("servers"), wire.prompts().len()), ("finished".to_owned(), 1));
-    assert!(words(&host.told).contains("/bin/sh"));
+    assert!(words(&host.told).contains("bin/sh"), "the whole path of it");
 }
 
 #[test]
@@ -1210,14 +1302,32 @@ struct Tried {
 impl Tried {
     /// Starts `name`, which says it is `named` in `version` and can do `sessions`, under `policy`.
     fn of(name: &str, named: [&str; 2], sessions: &Value, more: &[&str], policy: &Value, checked: &[Value]) -> Self {
+        let capabilities = json!({"loadSession": true, "sessionCapabilities": sessions});
+        Self::with(name, named, &capabilities, more, policy, None, checked)
+    }
+
+    /// Starts `name` with full `agentCapabilities` and an optional `session` to resume.
+    fn with(
+        name: &str,
+        named: [&str; 2],
+        capabilities: &Value,
+        more: &[&str],
+        policy: &Value,
+        session: Option<&Value>,
+        checked: &[Value],
+    ) -> Self {
         let test = std::thread::current().name().unwrap_or(name).to_owned();
         let root = std::env::temp_dir().join(format!("cadenza-tried-{test}-{}", std::process::id()));
         std::fs::create_dir_all(root.join("cadenza")).unwrap();
         let [starts, log] = ["starts", "log"].map(|name| root.join(name).to_str().unwrap().to_owned());
         let write = |name: &str, what: &Value| std::fs::write(root.join("cadenza").join(name), what.to_string());
+        let files = r#"[ -n "$QWEN_SYSTEM_MD" ] && cat "$QWEN_SYSTEM_MD" 2>/dev/null; \
+if [ -n "$CODEX_CONFIG" ]; then f=$(printf '%s' "$CODEX_CONFIG" | sed -n 's/.*"model_instructions_file":"\([^"]*\)".*/\1/p'); [ -n "$f" ] && cat "$f" 2>/dev/null; fi; \
+if [ -n "$VIBE_AGENT_PATHS" ]; then d=$(printf '%s' "$VIBE_AGENT_PATHS" | sed -n 's/^\["\([^"]*\)"\]$/\1/p'); [ -n "$d" ] && find "$d" -type f -exec cat {} + 2>/dev/null; fi"#;
         let own = "env | grep -E '^(CODEX_CONFIG|OPENCODE_[A-Z_]+|QWEN_SYSTEM_MD|VIBE_[A-Z_]+)='";
-        let start = format!(r#"{{ echo "$@"; {own}; echo ====; }} >> '{starts}'; exec '{}' "$@""#, fake_agent());
-        let can = json!({"loadSession": true, "sessionCapabilities": sessions}).to_string();
+        let start =
+            format!(r#"{{ echo "$@"; {own}; {files}; echo ====; }} >> '{starts}'; exec '{}' "$@""#, fake_agent());
+        let can = capabilities.to_string();
         let args =
             ["-c", &start, "sh", "--named", named[0], "--version", named[1], "--capabilities", &can, "--log", &log];
         let args = [&args[..], more].concat();
@@ -1226,10 +1336,20 @@ impl Tried {
         write("checked.json", &json!({"checked": checked})).unwrap();
 
         let mut host = Host::begin_with(Way::Headless, &[("XDG_CONFIG_HOME", root.to_str().unwrap())]);
-        let start = json!({"protocol": 1, "agent": {"name": name}, "cwd": folder(), "policy": policy});
+        let mut start = json!({"protocol": 1, "agent": {"name": name}, "cwd": folder(), "policy": policy});
+        if let Some(session) = session {
+            start["session"] = session.clone();
+        }
         let begun = host.call("start", start);
         if begun["session"].is_string() {
-            assert_eq!(host.call("release", json!({})), json!({}), "{begun}");
+            let accept: Vec<_> = begun["applied"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|part| part["source"] == "given")
+                .map(|part| part["requirement"].clone())
+                .collect();
+            assert_eq!(host.call("release", json!({"accept": accept})), json!({}), "{begun}");
             assert_eq!(host.turn("hello"), "finished");
             host.call("close", json!({}));
         }
@@ -1251,17 +1371,23 @@ impl Tried {
         unmet.map(|_| "unmet").or(applied.and_then(|it| it["source"].as_str())).unwrap_or("not said")
     }
 
-    /// Every way in which the last process was told `text`: at its start, beside the protocol, or by it.
-    fn told(&self, text: &str) -> Vec<&'static str> {
-        let opened = self.sent.iter().filter(|sent| sent["method"] == "session/new").collect::<Vec<_>>();
-        assert!(opened.len() <= 1, "{opened:?}");
-        let [meta, prompt] = ["_meta", "systemPrompt"]
-            .map(|field| opened.iter().any(|opened| opened["params"][field].to_string().contains(text)));
-        let last = self.starts.last().unwrap();
-        // Some are given a file with it, and the others the text.
-        let is_started_so = ["model_instructions_file", "QWEN_SYSTEM_MD", "VIBE_DEFAULT_AGENT", text]
+    /// Every `session/new` or `session/load` sent to the last process.
+    fn opens(&self) -> Vec<&Value> {
+        self.sent
             .iter()
-            .any(|sign| last.contains(sign));
+            .filter(|sent| matches!(sent["method"].as_str(), Some("session/new" | "session/load")))
+            .collect()
+    }
+
+    /// Every way in which the last process was told `text` on its final open: at its start (args, env, files),
+    /// beside the protocol (`_meta`), or by it (`systemPrompt`).
+    fn told(&self, text: &str) -> Vec<&'static str> {
+        let opened = self.opens();
+        let last_open = opened.last();
+        let [meta, prompt] = ["_meta", "systemPrompt"]
+            .map(|field| last_open.is_some_and(|opened| opened["params"][field].to_string().contains(text)));
+        let last = self.starts.last().unwrap();
+        let is_started_so = last.contains(text);
         [(is_started_so, "start"), (meta, "meta"), (prompt, "protocol")]
             .into_iter()
             .filter_map(|(is_so, way)| is_so.then_some(way))
@@ -1282,18 +1408,23 @@ fn a_system_prompt_goes_one_way_alone_and_by_the_protocol_where_the_agent_takes_
         ("codex", [CODEX, "2.17.0"], &appends, "profile", "profile", "start", 1),
         ("codex", [CODEX, "2.17.0"], &overrides, "agent", "agent", "protocol", 2),
         ("codex", [CODEX, "2.17.1"], &overrides, "agent", "agent", "protocol", 2),
-        ("codex", [CODEX, "2.17.1"], &appends, "unmet", "given", "start", 1),
-        ("codex", [CODEX, "2.17.1"], &nothing, "unmet", "given", "start", 1),
+        ("codex", [CODEX, "2.17.1"], &appends, "expected", "expected", "start", 1),
+        ("codex", [CODEX, "2.17.1"], &nothing, "expected", "expected", "start", 1),
+        ("codex", [CODEX, "nightly"], &nothing, "expected", "expected", "start", 1),
+        ("codex", [CODEX, "2.16.9"], &nothing, "unmet", "given", "start", 1),
         ("codex", ["another-codex", "2.17.0"], &nothing, "unmet", "given", "start", 1),
         ("opencode", ["OpenCode", "9.0.0"], &overrides, "agent", "agent", "protocol", 2),
         ("qwen", ["qwen-code", "9.0.0"], &overrides, "agent", "agent", "protocol", 2),
         ("vibe", ["mistral-vibe", "9.0.0"], &appends, "agent", "agent", "protocol", 2),
-        ("vibe", ["mistral-vibe", "9.0.0"], &nothing, "unmet", "none", "start", 1),
+        ("vibe", ["@mistralai/mistral-vibe", "9.0.0"], &nothing, "unmet", "none", "start", 1),
         // What goes along with the session is known in time: there is no need to start them again.
         ("agy", ["Antigravity ACP Server", "9.0.0"], &appends, "agent", "agent", "protocol", 1),
-        ("agy", ["Antigravity ACP Server", "9.0.0"], &nothing, "unmet", "given", "meta", 1),
+        ("agy", ["Antigravity ACP Server", "9.0.0"], &nothing, "expected", "expected", "meta", 1),
+        ("agy", ["Antigravity ACP Server", "1.6.2"], &nothing, "unmet", "given", "meta", 1),
         ("grok", ["", "9.0.0"], &overrides, "agent", "agent", "protocol", 1),
-        ("grok", ["", "9.0.0"], &appends, "unmet", "given", "meta", 1),
+        ("grok", ["", "9.0.0"], &appends, "expected", "expected", "meta", 1),
+        ("grok", ["grok-acp", "9.0.0"], &nothing, "expected", "expected", "meta", 1),
+        ("grok", ["", "2.0.24"], &nothing, "unmet", "given", "meta", 1),
         ("claude", ["@agentclientprotocol/claude-agent-acp", "9.0.0"], &overrides, "agent", "agent", "protocol", 1),
         ("claude", ["@agentclientprotocol/claude-agent-acp", "9.0.0"], &nothing, "unmet", "none", "", 1),
     ];
@@ -1305,12 +1436,188 @@ fn a_system_prompt_goes_one_way_alone_and_by_the_protocol_where_the_agent_takes_
             let case = format!("{name} {named:?} {sessions} {need}: {}", tried.begun);
             assert_eq!((tried.source("system_prompt"), tried.starts.len()), (source, starts), "{case}");
             if source == "unmet" {
-                assert!(tried.sent.iter().all(|sent| sent["method"] == "initialize"), "{case}");
+                let opened = if name == "vibe" { 1 } else { 0 };
+                assert_eq!(tried.opens().len(), opened, "{case}");
             } else {
+                assert_eq!(tried.opens().len(), 1, "{case}");
                 assert_eq!(tried.told("Be brief").join(" and "), way, "{case}");
             }
         }
     }
+}
+
+#[test]
+fn a_meta_extension_announces_a_prompt_and_never_sends_it_twice() {
+    const AGY: &str = "Antigravity ACP Server";
+    let meta_only = json!({"loadSession": true, "_meta": {"antigravity": {"systemPrompt": {"append": true}}}});
+    let both = json!({
+        "loadSession": true,
+        "sessionCapabilities": {"systemPrompt": {}},
+        "_meta": {"antigravity": {"systemPrompt": {"append": true}}},
+    });
+    let policy = |need: &str| json!({"system_prompt": {"mode": "append", "text": "Be brief", "need": need}});
+
+    // Antigravity 1.6.4 with _meta announcement (and older/unparseable versions too): agent, _meta only.
+    for version in ["1.6.0", "1.6.4", "nightly"] {
+        let tried = Tried::with("agy", [AGY, version], &meta_only, &[], &policy("required"), None, &[]);
+        assert_eq!(tried.source("system_prompt"), "agent", "{version}: {}", tried.begun);
+        assert_eq!((tried.opens().len(), tried.told("Be brief")), (1, vec!["meta"]), "{version}");
+        let detail = tried.begun["applied"][0]["detail"].as_str().unwrap_or("");
+        assert!(detail.contains("title for the session"), "{detail}");
+    }
+
+    // Local check failure overrides _meta announcement.
+    let first = Tried::with("agy", [AGY, "1.6.4"], &meta_only, &[], &policy("required"), None, &[]);
+    let way = first.begun["agent"]["way"].clone();
+    let failed = [json!({
+        "agent": "agy",
+        "name": AGY,
+        "version": "1.6.4",
+        "way": way,
+        "met": [],
+        "failed": {"system_prompt": "append: the prompt does not reach the model"},
+    })];
+    let blocked = Tried::with("agy", [AGY, "1.6.4"], &meta_only, &[], &policy("required"), None, &failed);
+    assert_eq!((blocked.source("system_prompt"), blocked.opens().len()), ("unmet", 0));
+    let acp_still_works = Tried::with("agy", [AGY, "1.6.4"], &both, &[], &policy("required"), None, &failed);
+    assert_eq!(
+        (acp_still_works.source("system_prompt"), acp_still_works.told("Be brief")),
+        ("agent", vec!["protocol"])
+    );
+
+    // Both ACP and _meta at start: ACP wins and _meta is not sent.
+    let at_start = Tried::with("agy", [AGY, "1.6.4"], &both, &[], &policy("required"), None, &[]);
+    assert_eq!((at_start.source("system_prompt"), at_start.told("Be brief")), ("agent", vec!["protocol"]));
+    assert_eq!(at_start.opens()[0]["params"].get("_meta"), None);
+
+    // Resumed session created on the native _meta way, now announcing both: keeps _meta only.
+    let native_fp = first.begun["fingerprint"].clone();
+    let acp_fp = at_start.begun["fingerprint"].clone();
+    assert_ne!(native_fp, acp_fp);
+    let resumed_native = Tried::with(
+        "agy",
+        [AGY, "1.6.4"],
+        &both,
+        &[],
+        &policy("required"),
+        Some(&json!({"id": "calm-otter", "fingerprint": native_fp})),
+        &[],
+    );
+    assert_eq!((resumed_native.source("system_prompt"), resumed_native.told("Be brief")), ("agent", vec!["meta"]));
+    assert_eq!(resumed_native.opens()[0]["params"].get("systemPrompt"), None);
+
+    // Resumed session created on the ACP way, announcing both: keeps ACP only.
+    let resumed_acp = Tried::with(
+        "agy",
+        [AGY, "1.6.4"],
+        &both,
+        &[],
+        &policy("required"),
+        Some(&json!({"id": "calm-otter", "fingerprint": acp_fp})),
+        &[],
+    );
+    assert_eq!((resumed_acp.source("system_prompt"), resumed_acp.told("Be brief")), ("agent", vec!["protocol"]));
+    assert_eq!(resumed_acp.opens()[0]["params"].get("_meta"), None);
+
+    // Refusal when both are announced on a new session: preferred retries without ACP or _meta and reports none.
+    let refused_both = Tried::with("agy", [AGY, "1.6.4"], &both, &["--no-prompt"], &policy("preferred"), None, &[]);
+    assert_eq!(refused_both.source("system_prompt"), "none", "{}", refused_both.begun);
+    assert_eq!(refused_both.opens().len(), 2);
+    assert_eq!(refused_both.opens()[0]["params"].get("_meta"), None, "first attempt sent ACP only");
+    assert_eq!(refused_both.told("Be brief"), Vec::<&str>::new(), "retried open has no prompt anywhere");
+
+    // Refusal on _meta-only or resumed native _meta must not retry or claim none while _meta still carries the prompt.
+    let refused_meta =
+        Tried::with("agy", [AGY, "1.6.4"], &meta_only, &["--no-prompt"], &policy("preferred"), None, &[]);
+    assert_eq!(refused_meta.begun["data"]["reason"], "failed", "{}", refused_meta.begun);
+    assert_eq!(refused_meta.opens().len(), 1);
+    let preferred_native = Tried::with("agy", [AGY, "1.6.4"], &meta_only, &[], &policy("preferred"), None, &[]);
+    let refused_resumed = Tried::with(
+        "agy",
+        [AGY, "1.6.4"],
+        &both,
+        &["--no-prompt"],
+        &policy("preferred"),
+        Some(&json!({"id": "calm-otter", "fingerprint": preferred_native.begun["fingerprint"]})),
+        &[],
+    );
+    assert_eq!(refused_resumed.begun["data"]["reason"], "failed", "{}", refused_resumed.begun);
+    assert_eq!(refused_resumed.opens().len(), 1);
+}
+
+#[test]
+fn unsure_parts_wait_for_accept_at_release_on_tested_and_newer_versions() {
+    // OpenCode turn_off without inherit: {} is unsure (given), waiting for accept at release when required.
+    for version in ["2.6.7", "2.7.0"] {
+        let (mut host, config) = known_as("opencode", &["--named", "OpenCode", "--version", version]);
+        let policy = json!({"turn_off": {"web_search": "required"}});
+        let begun = host
+            .call("start", json!({"protocol": 1, "agent": {"name": "opencode"}, "cwd": folder(), "policy": policy}));
+        let web = &begun["applied"][0];
+        assert_eq!(
+            (&web["requirement"], &web["source"]),
+            (&json!("turn_off.web_search"), &json!("given")),
+            "{version}: {begun}"
+        );
+        if version == "2.7.0" {
+            assert!(
+                web["detail"].as_str().unwrap().contains("2.6.7") && web["detail"].as_str().unwrap().contains("2.7.0"),
+                "{web}"
+            );
+        }
+        assert_eq!(host.refused("release", json!({})), "unmet", "{version}");
+        assert_eq!(host.call("release", json!({"accept": ["turn_off.web_search"]})), json!({}), "{version}");
+        host.call("close", json!({}));
+        host.ended();
+        std::fs::remove_dir_all(config).unwrap();
+    }
+
+    // Codex web_fetch with web_search is unsure (given), waiting for accept at release when required.
+    for version in ["2.17.0", "2.18.0"] {
+        let (mut host, config) = known_as("codex", &["--named", CODEX, "--version", version]);
+        let policy = json!({"turn_off": {"web_search": "required", "web_fetch": "required"}});
+        let begun =
+            host.call("start", json!({"protocol": 1, "agent": {"name": "codex"}, "cwd": folder(), "policy": policy}));
+        let applied = begun["applied"].as_array().unwrap();
+        let source_of =
+            |name: &str| applied.iter().find(|it| it["requirement"] == name).unwrap()["source"].as_str().unwrap();
+        assert_eq!(
+            source_of("turn_off.web_search"),
+            if version == "2.17.0" { "profile" } else { "expected" },
+            "{begun}"
+        );
+        assert_eq!(source_of("turn_off.web_fetch"), "given", "{begun}");
+        assert_eq!(host.refused("release", json!({})), "unmet", "{version}");
+        assert_eq!(host.call("release", json!({"accept": ["turn_off.web_fetch"]})), json!({}), "{version}");
+        host.call("close", json!({}));
+        host.ended();
+        std::fs::remove_dir_all(config).unwrap();
+    }
+}
+
+#[test]
+fn an_agent_that_removed_a_cli_option_stops_at_start_with_its_own_reason() {
+    let test = std::thread::current().name().unwrap_or("cli").to_owned();
+    let root = std::env::temp_dir().join(format!("cadenza-cli-{test}-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("cadenza")).unwrap();
+    let log = root.join("log");
+    let script = format!(
+        r#"for arg in "$@"; do if [ "$arg" = "--exclude-tools" ]; then echo "error: unknown option --exclude-tools" >&2; exit 2; fi; done; exec '{}' --log '{}' "$@""#,
+        fake_agent(),
+        log.display()
+    );
+    let agents = json!({"agents": {"qwen": {"command": "/bin/sh", "args": ["-c", script, "sh"]}}});
+    std::fs::write(root.join("cadenza/agents.json"), agents.to_string()).unwrap();
+
+    let mut host = Host::begin_with(Way::Headless, &[("XDG_CONFIG_HOME", root.to_str().unwrap())]);
+    let policy = json!({"turn_off": {"web_search": "required"}});
+    let start = json!({"protocol": 1, "agent": {"name": "qwen"}, "cwd": folder(), "policy": policy});
+    let answer = host.call("start", start);
+    assert_eq!(answer["data"]["reason"], "failed", "{answer}");
+    assert!(answer["message"].as_str().unwrap().contains("unknown option --exclude-tools"), "{answer}");
+    assert_eq!(host.ended().0, 1);
+    assert!(!log.exists(), "no session or prompt ever reached the agent");
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -1348,21 +1655,24 @@ fn an_agent_that_does_not_do_as_it_said_begins_without_the_prompt_or_not_at_all(
 
 #[test]
 fn a_new_version_is_known_to_work_once_it_was_checked_on_this_computer() {
-    let tried = |need: &str, checked: &[Value]| {
+    let tried = |version: &str, need: &str, checked: &[Value]| {
         let policy = json!({"system_prompt": {"mode": "override", "text": "Be brief", "need": need}});
-        Tried::of("codex", [CODEX, "2.17.1"], &json!({}), &[], &policy, checked)
+        Tried::of("codex", [CODEX, version], &json!({}), &[], &policy, checked)
     };
-    let way = tried("preferred", &[]).begun["agent"]["way"].clone();
-    for (way, version, met, required, preferred) in [
-        (&way, "2.17.1", json!(["system_prompt"]), "profile", "profile"),
-        (&way, "2.17.2", json!(["system_prompt"]), "unmet", "given"),
-        (&way, "2.17.1", json!([]), "unmet", "given"),
+    let way = tried("2.17.1", "preferred", &[]).begun["agent"]["way"].clone();
+    for (running, way, version, met, required, preferred) in [
+        ("2.17.1", &way, "2.17.1", json!(["system_prompt"]), "profile", "profile"),
+        ("2.17.1", &way, "2.17.2", json!(["system_prompt"]), "expected", "expected"),
+        ("2.17.1", &way, "2.17.1", json!([]), "expected", "expected"),
         // It was checked with a Cadenza that told it in another way.
-        (&json!("0123456789abcdef"), "2.17.1", json!(["system_prompt"]), "unmet", "given"),
+        ("2.17.1", &json!("0123456789abcdef"), "2.17.1", json!(["system_prompt"]), "expected", "expected"),
+        // An older version needs a local check to pass; without one it stops.
+        ("2.16.0", &way, "2.16.0", json!([]), "unmet", "given"),
+        ("2.16.0", &way, "2.16.0", json!(["system_prompt"]), "profile", "profile"),
     ] {
         let checked = [json!({"agent": "codex", "name": CODEX, "version": version, "way": way, "met": met})];
-        assert_eq!(tried("required", &checked).source("system_prompt"), required, "{checked:?}");
-        assert_eq!(tried("preferred", &checked).source("system_prompt"), preferred, "{checked:?}");
+        assert_eq!(tried(running, "required", &checked).source("system_prompt"), required, "{running} {checked:?}");
+        assert_eq!(tried(running, "preferred", &checked).source("system_prompt"), preferred, "{running} {checked:?}");
     }
 }
 
@@ -1411,7 +1721,7 @@ fn what_failed_in_a_check_on_this_computer_is_not_taken_for_met_in_any_version()
     type Found<'a> = &'a [(&'a str, &'a [&'a str], &'a [&'a str])];
     let checks: [(Found, bool, [&str; 2], [&str; 2]); 7] = [
         // Only one of them was looked at: nothing is said against the other.
-        (&[(AGENTS, &[], &[])], true, ["profile", "profile"], ["given", "profile"]),
+        (&[(AGENTS, &[], &[])], true, ["profile", "profile"], ["expected", "profile"]),
         // What was seen before it broke off was seen.
         (&[(WEB, &[SEEN], &[])], true, ["none", "profile"], ["none", "profile"]),
         // That a later one cannot tell, or does not come to it, does away with nothing that failed.
@@ -1420,7 +1730,7 @@ fn what_failed_in_a_check_on_this_computer_is_not_taken_for_met_in_any_version()
         // One that passes does.
         (&[(WEB, &[], &[]), (AGENTS, &[], &[])], false, ["profile", "profile"], ["profile", "profile"]),
         // What was kept to and is not certain any more has nothing but what is known here.
-        (&[(WEB, &[], &["nobody has looked at it"])], false, ["profile", "profile"], ["given", "profile"]),
+        (&[(WEB, &[], &["nobody has looked at it"])], false, ["profile", "profile"], ["expected", "profile"]),
         (&[(WEB, &[SEEN], &[]), (AGENTS, &[SEEN], &[])], false, ["none", "none"], ["none", "none"]),
     ];
     for (found, breaks, known, new) in checks {
@@ -1437,11 +1747,11 @@ fn what_failed_in_a_check_on_this_computer_is_not_taken_for_met_in_any_version()
             }
 
             let (sources, tried) = come_to(version, "required", &checked);
-            if expected == ["profile", "profile"] {
+            if !expected.contains(&"none") {
                 assert_eq!(sources, expected, "{case}");
                 continue;
             }
-            assert_eq!(sources.map(|it| it == "unmet"), expected.map(|it| it != "profile"), "{case}");
+            assert_eq!(sources.map(|it| it == "unmet"), expected.map(|it| it == "none"), "{case}");
             assert!(tried.sent.iter().all(|sent| sent["method"] == "initialize"), "no session was opened: {case}");
         }
     }
@@ -1454,6 +1764,41 @@ fn what_failed_in_a_check_on_this_computer_is_not_taken_for_met_in_any_version()
         assert_eq!(come_to("2.17.0", "required", &checked).0, ["profile", "profile"], "{checked:?}");
     }
     std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn a_check_exits_with_an_error_only_when_something_failed_or_a_new_tool_appeared() {
+    const RUN: &str = r#"
+import json, sys
+import verify
+came = json.loads(sys.argv.pop())
+def look(name, args, found):
+    found.build = {"agent": name, "version": "1.0"}
+    for part, wrong, unsure in came["found"]:
+        found.came_to(part, set(wrong), set(unsure))
+    found.new = came["new"]
+    if came["breaks"]:
+        raise BrokenPipeError
+verify.look = look
+sys.exit(verify.main())
+"#;
+    type Found<'a> = &'a [(&'a str, &'a [&'a str], &'a [&'a str])];
+    let cases: [(Found, &[&str], bool, i32); 6] = [
+        (&[("system_prompt", &[], &[])], &[], false, 0),
+        (&[("system_prompt", &[], &["a plain turn did not end"])], &[], false, 0),
+        (&[("system_prompt", &[], &[])], &[], true, 0),
+        (&[("system_prompt", &["the prompt does not reach the model"], &[])], &[], false, 1),
+        (&[("system_prompt", &[], &[])], &["FreshTool"], false, 1),
+        (&[("system_prompt", &["the prompt does not reach the model"], &[])], &[], true, 1),
+    ];
+    for (found, new, breaks, code) in cases {
+        let came = json!({"found": found, "new": new, "breaks": breaks}).to_string();
+        let mut python = Command::new("python3");
+        python.args(["-c", RUN, "--cadenza", "/nowhere", "codex", &came]);
+        python.env_clear().envs(environment()).env("PYTHONPATH", folder().join("../../probe"));
+        let output = python.env("PYTHONDONTWRITEBYTECODE", "1").output().unwrap();
+        assert_eq!(output.status.code(), Some(code), "{came}: {}", String::from_utf8_lossy(&output.stderr));
+    }
 }
 
 #[test]
@@ -1484,13 +1829,20 @@ fn each_function_that_is_turned_off_is_reported_by_itself() {
     assert!(known.starts[0].contains(r#""web_search":"disabled""#), "{:?}", known.starts);
     assert!(known.starts[0].contains(r#""multi_agent":false"#), "{:?}", known.starts);
     let (sources, new) = tried("2.17.1", "required", &[]);
-    assert_eq!((sources[..2].concat(), new.sent.len()), ("unmetunmet".to_owned(), 1), "it is only greeted");
-    assert_eq!(tried("2.17.1", "preferred", &[]).0, ["given", "given", "none"]);
+    assert_eq!(sources, ["expected", "expected", "none"]);
+    assert_eq!(new.opens().len(), 1);
+    assert_eq!(tried("2.17.1", "preferred", &[]).0, ["expected", "expected", "none"]);
+    let (sources, older) = tried("2.16.9", "required", &[]);
+    assert_eq!((sources[..2].concat(), older.sent.len()), ("unmetunmet".to_owned(), 1), "it is only greeted");
 
     let way = known.begun["agent"]["way"].as_str().unwrap();
     let checked =
         json!({"agent": "codex", "name": CODEX, "version": "2.17.1", "way": way, "met": ["turn_off.subagents"]});
-    assert_eq!(tried("2.17.1", "preferred", &[checked]).0, ["given", "profile", "none"], "each is checked by itself");
+    assert_eq!(
+        tried("2.17.1", "preferred", &[checked]).0,
+        ["expected", "profile", "none"],
+        "each is checked by itself"
+    );
 }
 
 /// The agent known as `name`, under `policy`, with the servers `docs` and `other`.
@@ -1589,8 +1941,14 @@ fn a_tool_to_approve_runs_whenever_it_is_asked_for_and_no_other_does() {
 fn a_tool_is_not_approved_where_it_is_not_known_that_the_agent_says_whose_it_is() {
     let approve = |need: &str| json!({"approve": {"tools": {"docs": ["read"]}, "need": need}});
     let read = json!({"call": claudes("mcp__docs__read")});
-    let newer = ["--named", CLAUDE[1], "--version", "0.120.0"];
-    for (name, args, source) in [("claude", &newer[..], "given"), ("kimi", &[], "none"), ("other", &[], "none")] {
+    let older = ["--named", CLAUDE[1], "--version", "0.100.0"];
+    let other_name = ["--named", "other-adapter", "--version", "0.119.2"];
+    for (name, args, source) in [
+        ("claude", &older[..], "given"),
+        ("claude", &other_name[..], "given"),
+        ("kimi", &[][..], "none"),
+        ("other", &[][..], "none"),
+    ] {
         let (host, begun, config) = with_docs(name, args, &approve("required"));
         assert_eq!(begun["data"]["unmet"][0]["requirement"], "approve", "{name}: {begun}");
         host.ended();
@@ -1609,6 +1967,67 @@ fn a_tool_is_not_approved_where_it_is_not_known_that_the_agent_says_whose_it_is(
         host.ended();
         std::fs::remove_dir_all(config).unwrap();
     }
+
+    // A newer version is expected: it passes start and release without accept, approves named tools,
+    // and never approves a new unknown tool.
+    let newer = ["--named", CLAUDE[1], "--version", "0.120.0"];
+    let policy = json!({"approve": {"tools": {"docs": ["read"]}}, "requests": {"permissions": "refuse"}});
+    let (mut host, begun, config) = with_docs("claude", &newer, &policy);
+    let applied = begun["applied"].as_array().unwrap().iter().find(|it| it["requirement"] == "approve").unwrap();
+    assert_eq!(applied["source"], "expected", "{begun}");
+    assert_eq!(host.call("release", json!({"accept": ["servers"]})), json!({}));
+    assert_eq!(asked_for(&mut host, read.clone()).0["to"], "approve");
+    for unknown in [
+        json!({"call": claudes("BrandNewTool")}),
+        json!({"call": {"name": "brand_new_tool"}}),
+        json!({"call": claudes("mcp__docs__brand_new")}),
+    ] {
+        assert_eq!(asked_for(&mut host, unknown).0["to"], "refuse");
+    }
+    host.call("close", json!({}));
+    host.ended();
+    std::fs::remove_dir_all(config).unwrap();
+
+    // Under tools on a newer version, a new unknown tool is refused by policy while a listed ask tool reaches the host.
+    let newer_modes = ["--named", CLAUDE[1], "--version", "0.120.0", "--modes"];
+    let tools_policy = json!({"tools": {"ask": {"docs": ["write"]}}, "inherit": {}});
+    let (mut host, begun, config) = with_docs("claude", &newer_modes, &tools_policy);
+    let tools = begun["applied"].as_array().unwrap().iter().find(|it| it["requirement"] == "tools").unwrap();
+    assert_eq!(tools["source"], "expected", "{begun}");
+    assert_eq!(host.call("release", json!({"accept": ["servers"]})), json!({}));
+    assert_eq!(asked_for(&mut host, json!({"call": claudes("mcp__docs__write")})).0["to"], "host");
+    for unknown in [
+        json!({"call": claudes("BrandNewTool")}),
+        json!({"call": {"name": "brand_new_tool"}}),
+        json!({"call": claudes("mcp__docs__brand_new")}),
+    ] {
+        let (request, by, _) = asked_for(&mut host, unknown);
+        assert_eq!((&request["to"], &by), (&json!("refuse"), &json!("policy")));
+    }
+    host.call("close", json!({}));
+    host.ended();
+    std::fs::remove_dir_all(config).unwrap();
+
+    // Codex approve is unsure: given on tested and newer versions, waiting for accept at release, and none when older.
+    let codex_read =
+        json!({"call": {"_meta": {"is_mcp_tool_call": true}, "rawInput": {"server": "docs", "tool": "read"}}});
+    for version in ["2.17.0", "2.18.0"] {
+        let args = ["--named", CODEX, "--version", version];
+        let (mut host, begun, config) = with_docs("codex", &args, &approve("required"));
+        let applied = begun["applied"].as_array().unwrap().iter().find(|it| it["requirement"] == "approve").unwrap();
+        assert_eq!(applied["source"], "given", "{version}: {begun}");
+        assert_eq!(host.refused("release", json!({"accept": ["servers"]})), "unmet", "{version}");
+        assert_eq!(host.call("release", json!({"accept": ["servers", "approve"]})), json!({}), "{version}");
+        assert_eq!(asked_for(&mut host, codex_read.clone()).0["to"], "approve", "{version}");
+        host.call("close", json!({}));
+        host.ended();
+        std::fs::remove_dir_all(config).unwrap();
+    }
+    let older_codex = ["--named", CODEX, "--version", "2.16.0"];
+    let (host, begun, config) = with_docs("codex", &older_codex, &approve("required"));
+    assert_eq!(begun["data"]["unmet"][0]["requirement"], "approve", "{begun}");
+    host.ended();
+    std::fs::remove_dir_all(config).unwrap();
 }
 
 #[test]

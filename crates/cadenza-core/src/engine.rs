@@ -371,9 +371,9 @@ impl Engine {
 
     pub fn hear(&mut self, event: Event) -> Option<News> {
         match event {
-            Event::Connected { sign_ins, can, build } => {
+            Event::Connected { sign_ins, can, build, extensions } => {
                 (self.is_connected, self.sign_ins, self.can) = (true, sign_ins, can);
-                if !self.take_stock(build) {
+                if !self.take_stock(build, &extensions) {
                     return None;
                 }
                 self.leave_out_servers();
@@ -542,6 +542,8 @@ impl Engine {
         }
         let all = self.transcript.sessions().chain(self.session.subagents()).chain([session]);
         self.left.extend(all.map(|left| (left.clone(), session.clone())));
+        // A subagent may have asked, and nobody sees it any more.
+        self.close(By::Person, Outcome::Cancelled, |prompt, _| prompt.wait.id.is_some());
     }
 
     /// What `session` says counts again, and what all beneath it says. It may have been beneath
@@ -809,9 +811,10 @@ impl Engine {
     }
 
     fn turn_ended(&mut self, ending: Ending) {
-        // The turn's own prompts end with it. A subagent may go on, and its prompts with it.
+        // The turn's own prompts end with it, and those that name no session. A subagent may go on, and its
+        // prompts with it.
         self.close(By::Agent, Outcome::Cancelled, |prompt, session| {
-            prompt.wait.id.is_some() && prompt.wait.session.as_ref() == session.id()
+            prompt.wait.id.is_some() && prompt.wait.session.as_ref().is_none_or(|of| Some(of) == session.id())
         });
         self.notice = None;
         if let Ending::Failed(why) = &ending {
@@ -1158,7 +1161,7 @@ mod tests {
         let told = Told::default();
         let mut engine = Engine::new("fake".to_owned(), Vec::new(), None, told.clone());
         let sign_ins = vec![SignIn { id: "browser".into(), name: "A browser".to_owned(), command: None }];
-        engine.hear(Event::Connected { sign_ins, can: ALL, build: Build::default() });
+        engine.hear(Event::Connected { sign_ins, can: ALL, build: Build::default(), extensions: Vec::new() });
         engine.hear(Event::Opened("s".into(), Vec::new()));
         assert_eq!(told.take(), [Command::Open(None, Terms::default())]);
         (engine, told)
@@ -1184,7 +1187,12 @@ mod tests {
             Some(mode) => engine.back_in(mode.to_owned()),
             None => engine,
         };
-        engine.hear(Event::Connected { sign_ins: Vec::new(), can: ALL, build: Build::default() });
+        engine.hear(Event::Connected {
+            sign_ins: Vec::new(),
+            can: ALL,
+            build: Build::default(),
+            extensions: Vec::new(),
+        });
         engine.hear(Event::Opened("s".into(), modes("wide")));
         assert!(matches!(told.0.borrow_mut().remove(0), Command::Open(Some(_), _)));
         (engine, told)
@@ -1484,6 +1492,7 @@ mod tests {
             sign_ins: Vec::new(),
             can: Can { load: false, ..ALL },
             build: Build::default(),
+            extensions: Vec::new(),
         });
         assert_eq!((told.take(), root(&engine)), (vec![], "error fake cannot go on with earlier sessions.".to_owned()));
         assert_eq!(why(engine.open(Some("s".into()))), "fake cannot go on with earlier sessions.");
@@ -1495,11 +1504,11 @@ mod tests {
     #[test]
     fn a_question_is_answered_or_left() {
         let (mut engine, _) = opened();
-        let ask = |engine: &mut Engine, has_form: bool| {
+        let ask_of = |engine: &mut Engine, session: Option<&str>, has_form: bool| {
             let (sender, answered) = mpsc::channel();
             let field = Field::new("a", "A", true, Input::text(None, Holds::Text { least: 0, most: 9 }));
             let what = Asked::Question {
-                session: Some("s".into()),
+                session: session.map(Into::into),
                 message: "Which?".to_owned(),
                 form: has_form.then(|| Form::new(vec![field])),
                 answer: Answer::new(move |answer| drop(sender.send(answer))),
@@ -1507,6 +1516,7 @@ mod tests {
             engine.hear(Event::Ask(Ask { id: 7, what }));
             answered
         };
+        let ask = |engine: &mut Engine, has_form: bool| ask_of(engine, Some("s"), has_form);
         let answered = ask(&mut engine, true);
         assert!(engine.paste("b"));
         [Key::Confirm, Key::Confirm].into_iter().for_each(|key| engine.answer(key));
@@ -1520,6 +1530,17 @@ mod tests {
 
         let answered = ask(&mut engine, false);
         assert_eq!(answered.try_recv(), Err(TryRecvError::Disconnected), "it is not shown as another");
+        assert!(!engine.is_asking());
+
+        // One that names no session ends with the turn. One of a subagent does not, but ends when the session is left.
+        engine.say(By::Person, "Go", Vec::new()).unwrap();
+        engine.hear(subagent("s", "a", Doing::Working));
+        let [of_none, of_subagent] = [None, Some("a")].map(|session| ask_of(&mut engine, session, true));
+        engine.hear(Event::TurnEnded(Ending::Finished));
+        assert_eq!(of_none.try_recv(), Err(TryRecvError::Disconnected));
+        assert_eq!(of_subagent.try_recv(), Err(TryRecvError::Empty));
+        engine.open(None).unwrap();
+        assert_eq!(of_subagent.try_recv(), Err(TryRecvError::Disconnected));
         assert!(!engine.is_asking());
     }
 
@@ -1547,7 +1568,12 @@ mod tests {
         let mut engine = Engine::new("fake".to_owned(), Vec::new(), None, told.clone());
         let command = SignInCommand { args: vec!["--login".to_owned()], env: Default::default() };
         let sign_in = SignIn { id: "code".into(), name: "A code".to_owned(), command: Some(command.clone()) };
-        engine.hear(Event::Connected { sign_ins: vec![sign_in], can: ALL, build: Build::default() });
+        engine.hear(Event::Connected {
+            sign_ins: vec![sign_in],
+            can: ALL,
+            build: Build::default(),
+            extensions: Vec::new(),
+        });
         engine.hear(Event::SignInNeeded("Who?".to_owned()));
         told.take();
         assert_eq!(engine.prompt().unwrap().runs, None);
@@ -1565,7 +1591,12 @@ mod tests {
     fn what_a_session_had_in_it_changes_nothing_of_what_is_so_now() {
         let told = Told::default();
         let mut engine = Engine::new("fake".to_owned(), Vec::new(), Some("s".into()), told.clone());
-        engine.hear(Event::Connected { sign_ins: Vec::new(), can: ALL, build: Build::default() });
+        engine.hear(Event::Connected {
+            sign_ins: Vec::new(),
+            can: ALL,
+            build: Build::default(),
+            extensions: Vec::new(),
+        });
         engine.hear(Event::Update("s".into(), said(Speaker::Person, "Mend it")));
         engine.hear(Event::Update("s".into(), said(Speaker::Agent, "Done")));
         assert_eq!(root(&engine), "none");
@@ -1603,7 +1634,12 @@ mod tests {
         for (reach, given) in [(false, 1), (true, 2)] {
             let told = Told::default();
             let mut engine = Engine::new("fake".to_owned(), servers.clone(), None, told.clone());
-            engine.hear(Event::Connected { sign_ins: Vec::new(), can: Can { reach, ..ALL }, build: Build::default() });
+            engine.hear(Event::Connected {
+                sign_ins: Vec::new(),
+                can: Can { reach, ..ALL },
+                build: Build::default(),
+                extensions: Vec::new(),
+            });
             assert_eq!(
                 told.take(),
                 [Command::Open(None, Terms { servers: servers[..given].to_vec(), ..Terms::default() })]
