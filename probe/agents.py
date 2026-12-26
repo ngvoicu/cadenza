@@ -35,6 +35,11 @@ os.execv({program!r}, [{program!r}, *sys.argv[1:]])
 """
 
 
+# What Codex offers goes by the model. With the second, the newer kind, it starts other agents in another way and calls
+# most of its tools from code.
+MODELS = {"codex": ["one", "gpt-6.3-astra"]}
+
+
 class Agent(NamedTuple):
     """How one is started with the provider: its program and arguments, its environment, the folder of
     the person's settings, what is in it, and its own call that runs a command."""
@@ -46,8 +51,8 @@ class Agent(NamedTuple):
     shell: dict
 
 
-def bound(name, url, box, find):
-    """The agent of this name, or none if it is not installed."""
+def bound(name, url, box, find, model="one"):
+    """The agent of this name, or none if it is not installed. `model` is for those in `MODELS`."""
     touch = f"touch {box.work}/ran"
     v1 = f"{url}/v1"
     match name:
@@ -64,7 +69,7 @@ def bound(name, url, box, find):
             provider = f'name = "Sim"\nbase_url = "{v1}"\nwire_api = "responses"\nenv_key = "SIM_KEY"\n'
             # The box holds it already, and one sandbox cannot be made inside of another.
             free = 'sandbox_mode = "danger-full-access"\napproval_policy = "never"\n'
-            files = {"config.toml": f'model = "one"\nmodel_provider = "sim"\n{free}[model_providers.sim]\n{provider}'}
+            files = {"config.toml": f'model = "{model}"\nmodel_provider = "sim"\n{free}[model_providers.sim]\n{provider}'}
             shell = {"name": "exec_command", "input": {"cmd": touch}}
             return Agent([find("codex-acp")], {"SIM_KEY": "x", "NO_BROWSER": "1"}, ".codex", files, shell)
         case "grok":

@@ -193,7 +193,9 @@ fn codex(policy: &Policy, folder: &Path) -> Native {
             Part::Off(Function::Subagents),
             "a title for the session is asked for by the person's own settings",
         );
+        // The newer models start agents without the features, and the person may have turned those on.
         config["features"] = json!({"multi_agent": false, "multi_agent_v2": false});
+        config["agents"] = json!({"enabled": false});
     }
     if config != json!({}) {
         native.set("CODEX_CONFIG", config.to_string());
@@ -805,8 +807,8 @@ mod tests {
         let codex = told("codex", &without(&["web_search"]));
         assert_eq!(json_in(&codex, "CODEX_CONFIG"), json!({"web_search": "disabled"}));
         let codex = told("codex", &without(&["subagents"]));
-        let features = json!({"features": {"multi_agent": false, "multi_agent_v2": false}});
-        assert_eq!(json_in(&codex, "CODEX_CONFIG"), features);
+        let features = json!({"multi_agent": false, "multi_agent_v2": false});
+        assert_eq!(json_in(&codex, "CODEX_CONFIG"), json!({"features": features, "agents": {"enabled": false}}));
         let grok = told("grok", &without(&["web_search"]));
         assert_eq!((grok.before, grok.env.len()), (vec!["--disable-web-search".to_owned()], 0));
         let grok = told("grok", &without(&["subagents"]));
@@ -866,7 +868,8 @@ mod tests {
         let env =
             |name: &str| (name == "CODEX_CONFIG").then(|| r#"{"model": "o", "features": {"a": true}}"#.to_owned());
         let started = told("codex", &without(&["subagents"])).start(&agent, env);
-        let expected = json!({"model": "o", "features": {"a": true, "multi_agent": false, "multi_agent_v2": false}});
+        let features = json!({"a": true, "multi_agent": false, "multi_agent_v2": false});
+        let expected = json!({"model": "o", "features": features, "agents": {"enabled": false}});
         assert_eq!(serde_json::from_str::<Json>(&started.env["CODEX_CONFIG"]).unwrap(), expected);
         assert_eq!(started.args, agent.args);
         let started = told("grok", &without(&["subagents"])).start(&agent, env);

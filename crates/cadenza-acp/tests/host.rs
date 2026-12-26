@@ -1684,7 +1684,7 @@ fn check(file: &Path, version: &str, way: &Value, found: &[(&str, &[&str], &[&st
 import json, sys
 import verify
 came = json.loads(sys.argv.pop())
-def look(name, args, found):
+def look(name, model, args, found):
     found.build = came["build"]
     for part, wrong, unsure in came["found"]:
         found.came_to(part, set(wrong), set(unsure))
@@ -1768,12 +1768,43 @@ fn what_failed_in_a_check_on_this_computer_is_not_taken_for_met_in_any_version()
 }
 
 #[test]
+fn what_a_check_finds_with_one_model_stands_beside_what_it_finds_with_another() {
+    const BOTH: &str = r#"
+import json, sys
+from verify import Found
+came = Found()
+for wrong, unsure in json.loads(sys.argv[1]):
+    found = Found()
+    found.came_to("tools", set(wrong), set(unsure))
+    came.beside(found)
+print(json.dumps(came.parts["tools"]))
+"#;
+    let (kept, unsure, wrong) = (json!([[], []]), json!([[], ["it was not called"]]), json!([["it is there"], []]));
+    for (one, other, expected) in [
+        (&kept, &kept, json!("")),
+        (&kept, &unsure, json!("")),
+        (&unsure, &unsure, json!(null)),
+        (&kept, &wrong, json!("it is there")),
+        (&unsure, &wrong, json!("it is there")),
+    ] {
+        for found in [json!([one, other]), json!([other, one])] {
+            let mut python = Command::new("python3");
+            python.args(["-c", BOTH, &found.to_string()]);
+            python.env_clear().envs(environment()).env("PYTHONPATH", folder().join("../../probe"));
+            let output = python.env("PYTHONDONTWRITEBYTECODE", "1").output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap(), expected, "{found}");
+        }
+    }
+}
+
+#[test]
 fn a_check_exits_with_an_error_only_when_something_failed_or_a_new_tool_appeared() {
     const RUN: &str = r#"
 import json, sys
 import verify
 came = json.loads(sys.argv.pop())
-def look(name, args, found):
+def look(name, model, args, found):
     found.build = {"agent": name, "version": "1.0"}
     for part, wrong, unsure in came["found"]:
         found.came_to(part, set(wrong), set(unsure))
@@ -1828,7 +1859,7 @@ fn each_function_that_is_turned_off_is_reported_by_itself() {
     let (sources, known) = tried("2.17.0", "required", &[]);
     assert_eq!(sources, ["profile", "profile", "none"]);
     assert!(known.starts[0].contains(r#""web_search":"disabled""#), "{:?}", known.starts);
-    assert!(known.starts[0].contains(r#""multi_agent":false"#), "{:?}", known.starts);
+    assert!(known.starts[0].contains(r#""agents":{"enabled":false}"#), "{:?}", known.starts);
     let (sources, new) = tried("2.17.1", "required", &[]);
     assert_eq!(sources, ["expected", "expected", "none"]);
     assert_eq!(new.opens().len(), 1);

@@ -258,8 +258,9 @@ python3 probe/verify.py --cadenza target/release/cadenza-acp --record ~/.config/
 
 This is optional: it turns `expected` into `profile`, or into `none`. The script runs the installed agent in an empty
 profile with a simulated model. It first looks at what the agent does without a policy, and then checks that each option
-does what it is for, and nothing else. What comes of it is written to `checked.json`, for that version and that way of
-passing the option, and Cadenza reads it at the next start.
+does what it is for, and nothing else. Codex is checked with two models, because its tools depend on the model: an
+option has to work with one of them and fail with neither. What comes of it is written to `checked.json`, for that
+version and that way of passing the option, and Cadenza reads it at the next start.
 
 | What the check saw | In `checked.json` | What Cadenza then does |
 |---|---|---|
@@ -385,4 +386,4 @@ need `claude-agent-acp` on `PATH`.
 - Policies on real accounts, except for one turn each with Claude and Codex. Refusing, cancelling and resuming under
   a policy were not tried on an account.
 - Hydra and acpx with real accounts, and their shared sessions, extensions and flows.
-- Linux and Windows.
+- Real agents on Linux. Windows is not supported.

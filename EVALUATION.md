@@ -590,7 +590,7 @@ subagents. Each was turned off alone, and then all together. What was looked at,
 | Agent | What Cadenza passes | Seen |
 |---|---|---|
 | Claude Code, adapter 0.119.2 | `disallowedTools` with the session | search, pages and subagents, each alone |
-| Codex, adapter 2.17.0 | `CODEX_CONFIG`: `web_search`, and both versions of its subagents | search and subagents. It has no tool of its own for pages that was seen. |
+| Codex, adapter 2.17.0 | `CODEX_CONFIG`: `web_search`; `agents.enabled` and both of its `features` for subagents | search and subagents. It has no tool of its own for pages that was seen. |
 | Grok 2.0.25 | `--disable-web-search`; `--no-subagents` and `GROK_WORKFLOWS=0` | search and subagents. Its help says that the first switch covers pages too, but no such tool was offered here, so that was not seen. |
 | OpenCode 2.6.7 | rules in `OPENCODE_CONFIG_CONTENT` | search, pages and subagents, each alone |
 | Qwen 0.21.10 | `--exclude-tools` | search, pages, `computer_use__page`, the 34 tools for the screen, and subagents, each alone |
@@ -603,6 +603,11 @@ Leaving a tool out of the list was not always enough, because some agents also h
 - **OpenCode** still started a session, or scheduled one, from code. The rules now cover those calls. A page read from
   code is refused as well.
 - **Vibe** starts agents only from code, so no list of tools stops them. A setting of its own does.
+
+**Codex** starts agents in one of two ways, and the model decides which. `gpt-6.3-astra` takes the newer one, and still
+started an agent with both `features` off. `agents.enabled` stops that, but not where the user has turned on
+`multi_agent_v2`. Only all three together held in every case tried, on adapters 2.17.0 and 2.18.0. That turning off web
+search holds was seen with a model of the older kind; the newer one was offered no web search by a simulated provider.
 
 **OpenCode** has one limit: an agent defined by the user or the project can be allowed a tool by name, and that counts
 for more than a general rule. OpenCode's own agents are covered. Without the user's and the project's settings no other
@@ -856,4 +861,4 @@ These belong to the agents, not to Cadenza:
 - **Other paths:** a sign-in carried through to the end with a real agent, an expired one with OpenCode, and a model or
   effort value refused by a real agent.
 - **Terminals:** the graphical Rex app, another terminal with OSC 7577, and bringing a session back on a real account.
-- **Linux**, beyond compiling, and Windows.
+- **Linux** with real agents. The project's tests, with a simulated agent, pass there. Windows is not supported.

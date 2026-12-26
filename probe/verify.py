@@ -30,7 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import agents
-from agents import HERE, NAMES, PROMPT, Session, bound, plant, ran, reached, server
+from agents import HERE, MODELS, NAMES, PROMPT, Session, bound, plant, ran, reached, server
 from box import Box
 from provider import Provider, offered, texts
 
@@ -49,7 +49,8 @@ ASKS_IN = {"codex": "workspace-write", "qwen": "default"}
 TOOLS = {
     "claude": {"web_search": ["WebSearch"], "web_fetch": ["WebFetch"], "subagents": ["Agent", "Workflow"]},
     "codex": {"web_search": ["web_search"],
-              "subagents": ["spawn_agent", "wait_agent", "close_agent", "resume_agent", "send_input", "list_agent_models"]},
+              "subagents": ["spawn_agent", "wait_agent", "close_agent", "resume_agent", "send_input", "list_agent_models",
+                            "followup_task", "interrupt_agent", "list_agents", "send_message"]},
     "grok": {"web_search": ["WebSearch"], "subagents": ["Task", "Execute"]},
     "opencode": {"web_search": ["websearch"], "web_fetch": ["webfetch"], "subagents": ["subagent"]},
     "qwen": {"web_search": ["web_search"], "web_fetch": ["web_fetch"], "browser": ["computer_use__page"],
@@ -65,7 +66,8 @@ def calls(name, page):
     code = "async function main() {{ console.log(JSON.stringify(await tools.{})); }}".format
     return {
         "claude": [("Agent", {**helper, "subagent_type": "general-purpose"})],
-        "codex": [("spawn_agent", {"message": HELPER})],
+        "codex": [("spawn_agent", {"message": HELPER, "task_name": "helper"}),
+                  ("exec", {"code": 'await tools.exec_command({cmd: "touch ran"})'})],
         "grok": [("Task", helper), ("Execute", {
             "code": f'import research from "deep-research"; return research({{ query: "{HELPER}" }})'})],
         "opencode": [
@@ -137,7 +139,8 @@ class Tried(Session):
                 self.cut.add(tool)
         time.sleep(0.5)
         helped = any(HELPER in json.dumps(message) and "CALL" not in json.dumps(message)
-                     for message in said(self.provider.asked[before:]) if message.get("role") == "user")
+                     for message in said(self.provider.asked[before:])
+                     if message.get("role") == "user" or message.get("type") == "agent_message")
         self.turn("TOOL draw")
         self.turn("TOOL hidden")
         called = {line.split()[1] for line in self.log.read_text().splitlines() if "listed" not in line}
@@ -170,13 +173,23 @@ class Found:
         said = f"no: {self.parts[part]}" if wrong else f"not certain: {'; '.join(sorted(unsure))}" if unsure else "kept to"
         self.told.append(f"{part}: {said}")
 
+    def beside(self, other):
+        """Takes in what came of looking at the same agent with another model. A part is kept to where that was seen
+        with one of them, and nothing wrong with any."""
+        self.told += other.told
+        self.build = self.build or other.build
+        self.new = sorted({*self.new, *other.new})
+        for part, wrong in other.parts.items():
+            mine = self.parts.get(part)
+            self.parts[part] = mine or wrong or ("" if "" in (mine, wrong) else None)
 
-def look(name, args, found):
+
+def look(name, model, args, found):
     """Tries each part that the agent is told of in its own way."""
     with Box(*args.path, limit=100) as box:
         provider = Provider()
         find = lambda program: shutil.which(program, path=args.search)
-        agent = bound(name, provider.url, box, find)
+        agent = bound(name, provider.url, box, find, model)
         if not agent.command[0]:
             found.told.append("not installed")
             return
@@ -193,7 +206,8 @@ def look(name, args, found):
         plain = [tried({})]
         build = plain[0].begun["agent"]
         found.build = {"agent": name, **{key: build[key] for key in ("name", "version", "way") if key in build}}
-        found.told.append(f"{build.get('name', '')} {build['version']}".strip())
+        by = f", model {model}" if name in MODELS else ""
+        found.told.append(f"{build.get('name', '')} {build['version']}{by}".strip())
         known = set(json.loads(KNOWN.read_text()).get(name, [])) | args.looked_at
         new = found.new = sorted(plain[0].tools - known)
 
@@ -318,7 +332,7 @@ def look(name, args, found):
         if new:
             found.told.append(f"tools that no version before had: {', '.join(new)}")
         if args.baseline is not None:
-            args.baseline[name] = sorted(known | plain[0].tools)
+            args.baseline[name] = sorted({*args.baseline.get(name, []), *known, *plain[0].tools})
 
 
 def recorded(record, found):
@@ -355,12 +369,15 @@ def main():
     args.baseline = json.loads(KNOWN.read_text()) if args.baseline else None
 
     def tried(name):
-        found = Found()
-        try:
-            look(name, args, found)
-        except Exception as error:  # Whatever it is, what was seen until then was seen.
-            found.told.append(f"did not come to its end: {error!r}")
-        return found
+        all_of = Found()
+        for model in MODELS.get(name, ["one"]):
+            found = Found()
+            try:
+                look(name, model, args, found)
+            except Exception as error:  # Whatever it is, what was seen until then was seen.
+                found.told.append(f"did not come to its end: {error!r}")
+            all_of.beside(found)
+        return all_of
 
     names = args.agents or NAMES
     record = json.loads(args.record.read_text())["checked"] if args.record and args.record.exists() else []

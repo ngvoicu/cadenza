@@ -29,8 +29,8 @@ You need Rust 1.95 or later, and at least one [agent](#agents).
 cargo install --git https://github.com/ngvoicu/cadenza cadenza-acp --locked
 ```
 
-Cadenza is developed and tested on macOS. On Linux it is only checked to compile. Windows is not
-supported.
+Cadenza is developed on macOS and tried there with real agents. On Linux the project's tests pass, with a simulated
+agent. Windows is not supported.
 
 ## Use
 

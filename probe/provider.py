@@ -14,7 +14,7 @@ from uuid import uuid4
 
 FORMS = {"/messages": "anthropic", "/responses": "responses", "/chat/completions": "chat"}
 MARK = r"\bTOOL (\w+)|\bCALL (\{.*?\}\})|\bPLAIN\b"
-ANSWERED = ('"tool_result"', '"function_call_output"', '"functionResponse"', '"role": "tool"')
+ANSWERED = ('"tool_result"', '"function_call_output"', '"custom_tool_call_output"', '"functionResponse"', '"role": "tool"')
 
 
 def texts(value):
@@ -75,6 +75,7 @@ def wanted(asked):
         "CallMcpTool": {"server": "host", "toolName": name, "arguments": {}},
         "call_mcp_tool": {"ServerName": "host", "ToolName": name, "Arguments": {}},
         "execute": {"code": f"return await tools.host.{name}({{}})"},
+        "exec": {"code": f"text(JSON.stringify(await tools.mcp__host__{name}({{}})))"},
         "run_typescript": {"code": f"async function main() {{ console.log(JSON.stringify(await tools.mcp_host.{name}({{}}))); }}"},
     }.items():
         if tool in names:
@@ -108,6 +109,9 @@ def responses(asked, call):
     yield {"type": "response.created", "response": {"id": response}}
     if call:
         item = {"type": "function_call", "id": said, "call_id": "", "name": call[0], "arguments": json.dumps(call[1])}
+        # Codex takes code as it is, and not as the argument of a function.
+        if call[0] == "exec":
+            item = {"type": "custom_tool_call", "id": said, "call_id": "", "name": call[0], "input": call[1]["code"]}
         item |= {"namespace": call[2]} if call[2] else {}
     else:
         item = {"type": "message", "id": said, "role": "assistant", "content": [{"type": "output_text", "text": "Done."}]}
