@@ -7,7 +7,7 @@ The first part says what each agent can do through Cadenza, and how much of it a
 
 ## Agent capability matrix
 
-Checked from 22 to 25 December 2026 on macOS. The header has the versions that were tried, which are not the only ones
+Checked from 22 to 26 December 2026 on macOS. The header has the versions that were tried, which are not the only ones
 that work: a newer one [is not refused](#when-an-agent-is-updated). Where two versions of an agent gave different
 results, each has its column. The links lead to what was done and what came out.
 
@@ -35,11 +35,11 @@ and page reading with all of these but Codex and Grok.
 | – | the agent was not seen to have such a tool |
 | ❔ | not tried |
 
-| Tried on | Antigravity<br>1.6.3 | Claude Code<br>2.1.355,<br>adapter 0.119.2 | Codex<br>0.179.0,<br>adapter 2.17.0 | Devin<br>3000.18.2 | Grok<br>2.0.25 | Kimi<br>2.10.2 | Muse<br>1.5.4 | OpenCode<br>2.6.7 | Qwen<br>0.21.10 | Qwen<br>0.31.0 | Vibe<br>3.2.7 |
+| Tried on | Antigravity<br>1.6.3 <sup>47</sup> | Claude Code<br>2.1.355,<br>adapter 0.119.2 | Codex<br>0.179.0,<br>adapter 2.17.0 | Devin<br>3000.18.2 | Grok<br>2.0.25 | Kimi<br>2.10.2 | Muse<br>1.5.4 | OpenCode<br>2.6.7 | Qwen<br>0.21.10 | Qwen<br>0.31.0 | Vibe<br>3.2.7 |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **Checked with**, December 2026 | S 23<br>R 23 | S 23<br>R 23 | S 23<br>R 23 | R 22–23 | S 23, 25<br>R 22–23 | S 23 | S 23 <sup>1</sup><br>R 23 | S 23<br>R 22 | S 23 | S 23 | S 23<br>R 22 |
+| **Checked with**, December 2026 | S 23, 25–26<br>R 23 | S 23<br>R 23 | S 23<br>R 23 | R 22–23 | S 23, 25<br>R 22–23 | S 23 | S 23 <sup>1</sup><br>R 23 | S 23, 25<br>R 22 | S 23 | S 23 | S 23<br>R 22 |
 | **System prompt** | | | | | | | | | | | |
-| [Added to the agent's own](EVALUATION.md#strict-policy) <sup>2</sup> | ✅ S | ✅ S | ✅ S | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ S |
+| [Added to the agent's own](EVALUATION.md#strict-policy) <sup>2</sup> | ✅ S | ✅ S | ✅ S | ❌ | ✅ S <sup>3</sup> | ❌ | ❌ | ✅ S | ❌ | ❌ | ✅ S |
 | [In place of the agent's own](EVALUATION.md#strict-policy) <sup>2</sup> | ❌ | ✅ S R | ✅ S R | ❌ | ✅ S <sup>3</sup> | ❌ | ❌ | ✅ S | ✅ S | ✅ S | ❌ |
 | **Model, effort, mode** | | | | | | | | | | | |
 | [Choose the model](EVALUATION.md#model-effort-and-mode) | ✅ S | ✅ S R | ✅ S R | ✅ R | 📄 <sup>4</sup> | 📄 <sup>4</sup> | 📄 | ✅ S R | 📄 <sup>4</sup> | 📄 <sup>4</sup> | ✅ S |
@@ -77,14 +77,14 @@ and page reading with all of these but Codex and Grok.
 | [Refuse what the host does not answer in time](EVALUATION.md#a-request-that-nobody-answers) <sup>26</sup> | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 |
 | [Says the tool's name and server](EVALUATION.md#whose-a-tool-is-and-approving-it) <sup>27</sup> | ✅ S | ✅ S | ✅ S | ❔ | ✅ S | ❌ <sup>28</sup> | ❔ | ❌ <sup>29</sup> | ✅ S | ✅ S | ✅ S |
 | [Approve only chosen tools of a server](EVALUATION.md#whose-a-tool-is-and-approving-it) <sup>30</sup> | ✅ S | ✅ S | 🟡 S <sup>31</sup> | ❔ <sup>32</sup> | ✅ S | ❌ <sup>28</sup> | ❔ <sup>32</sup> | ❌ <sup>29</sup> | ✅ S <sup>33</sup> | ✅ S <sup>33</sup> | ✅ S <sup>34</sup> |
-| [Its own questions, as a form](EVALUATION.md#questions-and-forms) | ✅ S | ✅ S | ✅ S <sup>35</sup> | ❔ | ✅ S | ✅ S | ❔ | ✅ S | ❌ <sup>36</sup> | ✅ S | ✅ S |
-| [A form of an MCP server](EVALUATION.md#what-the-agent-may-ask-for) | ❌ | ✅ S | ✅ S | ❔ | ❌ | ❌ | ❔ | ❌ <sup>37</sup> | ❌ | ❌ | ❌ |
+| [Its own questions, as a form](EVALUATION.md#questions-and-forms) <sup>46</sup> | ✅ S | ✅ S | ✅ S <sup>35</sup> | ❔ | ✅ S | ✅ S | ❔ | ✅ S | ❌ <sup>36</sup> | ✅ S | ✅ S |
+| [A form of an MCP server](EVALUATION.md#what-the-agent-may-ask-for) | ❌ | ✅ S | ✅ S | ❔ | ✅ S | ❌ | ❔ | ❌ <sup>37</sup> | ❌ | ❌ | ❌ |
 | [Sign in from the host](EVALUATION.md#what-the-agent-may-ask-for) <sup>38</sup> | 📄 | ❌ | 📄 | 📄 | 📄 | ❌ | 📄 | ❌ | 📄 | 📄 | 📄 |
 | **If the host goes away** <sup>39</sup> | | | | | | | | | | | |
 | [Come back to the session, with no prompt sent twice](EVALUATION.md#a-host-that-goes-away) | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 |
 | [After a restart, the history has a prompt that was cut off](EVALUATION.md#a-host-that-goes-away) | ✅ S | ✅ S | ✅ S | ❔ | ✅ S | ✅ S | ❔ | ✅ S | ✅ S | ✅ S | ✅ S |
 | **During the work** | | | | | | | | | | | |
-| [Subagents shown apart](EVALUATION.md#subagents) | ❌ <sup>40</sup> | ✅ S | ✅ S | ❔ | 🟡 S <sup>41</sup> | ❌ <sup>40</sup> | ❔ | 🟡 S <sup>41</sup> | 🟡 S <sup>41</sup> | 🟡 S <sup>41</sup> | ❌ <sup>40</sup> |
+| [Subagents shown apart](EVALUATION.md#subagents) | 🟡 S <sup>48</sup> | ✅ S | ✅ S | ❔ | ✅ S | ❌ <sup>40</sup> | ❔ | ✅ S | 🟡 S <sup>41</sup> | 🟡 S <sup>41</sup> | ❌ <sup>40</sup> |
 | [Stop a turn](EVALUATION.md#driven-by-another-program) | ✅ S | ✅ S | ✅ S | ✅ R | ✅ S R | ✅ S | ✅ R | ✅ S R | ✅ S | ✅ S | ✅ S R |
 | [Resume in a new process](EVALUATION.md#resuming-after-an-effect) <sup>42</sup> | ✅ S R | ✅ S R | ✅ S R | ✅ R | ✅ S R | ✅ S | ✅ S R | ✅ S R | ✅ S | ✅ S | ✅ S R |
 | [Attach a file, as a link](EVALUATION.md#files-and-images) | ✅ S | ✅ S | ✅ S | ✅ R | ✅ S | ✅ S | ❔ | ✅ S R | 🟡 S <sup>43</sup> | 🟡 S <sup>43</sup> | ✅ S |
@@ -97,7 +97,7 @@ What stands behind each ❌ that has no note of its own:
 
 | | Agent | Why |
 |---|---|---|
-| A prompt added | Grok, OpenCode, Qwen | only a way to replace theirs is known |
+| A prompt added | Qwen | only a way to replace theirs is known |
 | A prompt in place of theirs | Antigravity, Vibe | only a way to add to theirs is known |
 | Any prompt, or only the host's tools | Kimi | it ignores its agent file over ACP |
 | The effort | Grok, Muse | they announce none |
@@ -106,7 +106,7 @@ What stands behind each ❌ that has no note of its own:
 | Only the host's tools | Antigravity | what the user has allowed for good still runs |
 | Turn off one function | Antigravity, Kimi | no switch was found |
 | All of the above but the effort | Devin, Muse | no way was found, and what reaches their model cannot be seen |
-| A form of an MCP server | Antigravity, Grok | they cancel it |
+| A form of an MCP server | Antigravity | it cancels it |
 | | Kimi, Qwen, Vibe | they do not support it |
 | Sign in from the host | Claude Code, Kimi | their only way is a command in a terminal |
 | | OpenCode | its way does nothing when a host chooses it |
@@ -115,8 +115,9 @@ What stands behind each ❌ that has no note of its own:
 
 1. With the `echo` provider that Muse has built in, which answers without a model.
 2. What the agent asks a model besides, such as a title for the session, goes without the host's prompt, except with
-    OpenCode. A prompt that Claude Code or Codex took over ACP (all of Claude Code's, and Codex's when added) can no
-    longer be changed [when the session is resumed](EVALUATION.md#moving-a-session-to-another-policy).
+    OpenCode when its prompt is replaced or its tools are limited. A prompt that Claude Code or Codex took over ACP (all
+    of Claude Code's, and Codex's when added), or that Grok took when added, can no longer be changed
+    [when the session is resumed](EVALUATION.md#moving-a-session-to-another-policy).
 3. Signed in with an API key. Not checked with an account.
 4. There was a single model to choose from. For it, Kimi and Qwen 0.31.0 announce no effort.
 5. Devin confirmed the value when it was set directly over ACP. It was not tried through Cadenza.
@@ -146,7 +147,9 @@ What stands behind each ❌ that has no note of its own:
     report says `given`, and a required item waits for `accept` in `release`.
 22. Its tool that runs code goes with them, since code can start agents too.
 23. Asked with a simulated model. On a real account, Grok ran a command without asking.
-24. A model of Muse's approves the calls. In “Deny unmatched actions” Muse refuses them, still without asking.
+24. A model of Muse's approves the calls. In “Deny unmatched actions” Muse refuses them, still without asking. It asks
+    in “Ask before unmatched actions” if it is started [with a variable of its
+    own](EVALUATION.md#muse-grok--23-december).
 25. By default OpenCode does not ask before MCP tools. It does for the tools in `ask`, or with a [rule of the
     user's](EVALUATION.md#opencode).
 26. With `timeout` in the policy. Tried with a simulated model and a permission, with all but Devin and Muse. OpenCode
@@ -162,7 +165,8 @@ What stands behind each ❌ that has no note of its own:
     Codex's settings, it calls that one and says nothing of it. So the report says `given` (on newer versions too), and
     a required `approve` keeps every prompt back until the host has
     [checked its server](crates/cadenza-host/README.md#approving-with-codex).
-32. Not tried, as it was not seen how Devin and Muse say whose a tool is. Until then the report says `none`.
+32. Not tried, so the report says `none`. How Devin says whose a tool is was not seen; Muse 1.5.5 names it in a field
+    that Cadenza does not read yet.
 33. In the mode `default`. In `auto`, in which Qwen begins, a model of its own decides. If that cannot, Qwen asks with
     two ways to say yes once, one of which changes the mode, and Cadenza does not choose between them.
 34. Not if the server or a tool has `-` in its name. Vibe writes it as `_`, so another could be taken for it.
@@ -173,10 +177,9 @@ What stands behind each ❌ that has no note of its own:
 39. The host needs a socket and `on_disconnect: {"wait": …}`, and gives each prompt a
     [`key`](crates/cadenza-host/README.md#sending-a-prompt-only-once). Tried with all but Devin and Muse.
 40. The subagent is shown as a tool that runs. Its result is in the tool's output with Kimi, and not shown with
-    Antigravity and Vibe.
-41. What the subagent says is shown apart. Not reported: when it starts and ends. With OpenCode and Qwen its tools and
-    permission requests are under the main session; with OpenCode, and in Grok's requests, the host gets the
-    [`subagent`](crates/cadenza-host/README.md#whose-a-tool-is) with them.
+    Vibe.
+41. What the subagent says is shown apart. Not reported: when it starts and ends. Its tools and permission requests are
+    under the main session, and the host gets the [`subagent`](crates/cadenza-host/README.md#whose-a-tool-is) with them.
 42. Antigravity and sometimes Codex come back [in another mode](EVALUATION.md#the-mode-after-resuming). Cadenza sets
     the one you ask for.
 43. Qwen drops the link, without a word, if the path has a space or a letter outside ASCII, or if the file is ignored
@@ -184,6 +187,17 @@ What stands behind each ❌ that has no note of its own:
 44. With `embed` in the Host API, for UTF-8 text of up to 64 KiB. In the terminal this is done only with Qwen, and
     shown before you send.
 45. The model has to take images. For Kimi, Qwen and Vibe the test profile said that it does.
+46. What a field or a choice says besides its label is shown under the field, and reaches the host as `detail`.
+    Claude puts the text of each of several questions there.
+47. Cadenza starts it with its automatic update off, and with a `TMPDIR` of its own, which is removed when the session
+    is closed or Cadenza is told to end, though not if Cadenza is killed outright. What you have set stays:
+    `AGY_CLI_DISABLE_AUTO_UPDATE` in your environment or in the agent's `env`, and `TMPDIR` in the agent's `env`. A
+    command that `agy` was running [goes on if `agy` itself is killed](EVALUATION.md#antigravity-164-subagents-questions-and-process).
+    When the model's provider fails, it can end the turn as any other, with the error as the text of its answer, so
+    the turn is `finished`, not failed (1.6.4, with errors 500 and 429).
+48. Its tool calls and permission requests are shown under the subagent, without a title, a start or an end, and the
+    policy's rules for approving hold for them. Antigravity says whose they are only in the id of each call. It does
+    not send what the subagent says, and after resuming it does not send the subagent's calls. Seen with 1.6.4.
 
 For what a policy can ask for, the [report of `start`](crates/cadenza-host/README.md#the-report) says `cadenza` for 🔒,
 `agent` or `profile` for ✅, `given` for ➡️ and `none` for ❌ and –. On a version newer than those in the header, `profile`
@@ -207,8 +221,15 @@ project's folder. Simulated model, 23 December 2026.
 | Qwen 0.21.10 and 0.31.0 | `auto` | **its own model decides** | **its own model decides** | **runs** | `default` |
 | Vibe 3.2.7 | `accept-edits` | asks | asks | **runs** | `ask` |
 | Devin 3000.18.2 | ❔ | asks, on a real account | ❔ | ❔ | ❔ |
-| Muse 1.5.4 | ❔ | **its own model decides**, on a real account | ❔ | ❔ | ❔ |
+| Muse 1.5.4 | ❔ | **its own model decides**, on a real account | ❔ | ❔ | `promptUnmatched` with `MUSE_DISABLE_APPROVAL_JUDGE=1`, on 1.5.5, for a server's tool and a command; ❔ for a file |
 
+- **Devin's way out of its plan mode** offers `plan_bypass`, which turns on bypass, as a one-time answer. Cadenza takes
+  it for a permanent one: no policy, refusal or `timeout` chooses it, and a host is not offered it. Devin's
+  [forms to set up its cloud machines](EVALUATION.md#devins-bypass-option-and-cloud-forms) are rejected without asking
+  anyone. Neither was tried with Devin, which needs a real account.
+- **A question of Antigravity's own** comes as a request for permission, for a call whose id begins with
+  `interaction_`. Its choices are answers, so Cadenza never approves one by itself. None came up with 1.6.4 and a
+  simulated model.
 - **On a real account it can ask less.** Claude's check for `auto` runs on Anthropic's servers and could not be reached
   here, so Claude asked instead. Grok ran a command without asking there too.
 - **The user's settings change it.** What they have allowed for good runs without a question, and what they have

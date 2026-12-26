@@ -28,10 +28,14 @@ pub fn program(command: &str, path: &OsStr, cwd: &Path) -> Option<PathBuf> {
     std::env::split_paths(path).map(|folder| cwd.join(folder).join(command)).find(is_program)
 }
 
-/// Makes a folder that only this user can read and nobody can write to, with `files` in it by their
-/// names.
+/// Makes a folder that only this user can read.
+pub fn make_private_folder(path: &Path) -> io::Result<()> {
+    std::fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+/// Makes a private folder that nobody can write to, with `files` in it by their names.
 pub fn make_closed_folder(path: &Path, files: &[(&str, String)]) -> io::Result<()> {
-    std::fs::DirBuilder::new().mode(0o700).create(path)?;
+    make_private_folder(path)?;
     for (name, text) in files {
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path.join(name))?;
         file.write_all(text.as_bytes())?;
@@ -39,10 +43,24 @@ pub fn make_closed_folder(path: &Path, files: &[(&str, String)]) -> io::Result<(
     std::fs::set_permissions(path, Permissions::from_mode(0o500))
 }
 
-/// Removes what that made.
-pub fn remove_closed_folder(path: &Path) -> io::Result<()> {
+/// Removes a private folder, also where it or a folder in it is closed.
+pub fn remove_private_folder(path: &Path) -> io::Result<()> {
+    std::fs::remove_dir_all(path).or_else(|_| {
+        open_folders(path)?;
+        std::fs::remove_dir_all(path)
+    })
+}
+
+/// Lets this user write to a folder and to all that are in it. A link is not followed.
+fn open_folders(path: &Path) -> io::Result<()> {
     std::fs::set_permissions(path, Permissions::from_mode(0o700))?;
-    std::fs::remove_dir_all(path)
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            open_folders(&entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// What comes in by a socket, what goes out, and what closes it.

@@ -45,6 +45,8 @@ pub struct Native {
     /// Where it offers more tools than there are to be, the names of those that there are: it asks
     /// before the others, and says which one it is.
     pub listed: Option<Vec<String>>,
+    /// The agent keeps the system prompt that a session was made with, and ignores a new one on resume.
+    pub keeps_prompt: bool,
 }
 
 /// The `_meta` extension by which Antigravity announces that it appends a system prompt.
@@ -209,9 +211,14 @@ fn codex(policy: &Policy, folder: &Path) -> Native {
 /// is told. It gives its version, and no name.
 fn grok(policy: &Policy) -> Native {
     let mut native = Native { tested: ("", &["2.0.25"]), ..Native::default() };
+    let seen = "a title for the session is asked for without it; tried with a key, and not with an account";
+    if let Some(text) = prompt(policy, PromptMode::Append) {
+        native.say("rules", json!(text));
+        native.sees_to(Part::SystemPrompt, seen);
+        native.keeps_prompt = true;
+    }
     if let Some(text) = prompt(policy, PromptMode::Override) {
         native.say("systemPromptOverride", json!(text));
-        let seen = "a title for the session is asked for without it; tried with a key, and not with an account";
         native.sees_to(Part::SystemPrompt, seen);
     }
     if native.goes_without_web(policy, "it has one switch for its web search and for reading pages") {
@@ -228,7 +235,8 @@ fn grok(policy: &Policy) -> Native {
 
 /// An agent of its own, the only one there is: that it is there is the sign that all this was read.
 fn opencode(policy: &Policy, folder: &Path) -> Native {
-    let prompt = prompt(policy, PromptMode::Override);
+    let replaced = prompt(policy, PromptMode::Override);
+    let added = prompt(policy, PromptMode::Append);
     let inherit = policy.inherit.as_ref();
 
     let mut native = Native { tested: ("OpenCode", &["2.6.7"]), ..Native::default() };
@@ -254,9 +262,14 @@ fn opencode(policy: &Policy, folder: &Path) -> Native {
         "an agent of its own that the person or the project has set up, and lets it by name, still has it",
     );
     let mut denied: Vec<Json> = off.iter().map(|action| rule(action, "deny")).collect();
-    if prompt.is_some() || policy.tools.is_some() {
+    if let Some(text) = added {
+        config["instructions"] = json!([native.write(folder, "instructions.md", text.to_owned())]);
+        let remark = if policy.tools.is_some() { "" } else { ASIDE };
+        native.sees_to(Part::SystemPrompt, remark);
+    }
+    if replaced.is_some() || policy.tools.is_some() {
         let mut agent = json!({"mode": "primary"});
-        if let Some(text) = prompt {
+        if let Some(text) = replaced {
             agent["system"] = json!(text);
             native.sees_to(Part::SystemPrompt, "");
         }
@@ -293,7 +306,7 @@ fn opencode(policy: &Policy, folder: &Path) -> Native {
     }
     if !off.is_empty() && policy.tools.is_none() {
         // What an agent of its own is let do counts for more than what all of them are.
-        let own: &[&str] = if prompt.is_some() { &[HOST] } else { &["build", "plan"] };
+        let own: &[&str] = if replaced.is_some() { &[HOST] } else { &["build", "plan"] };
         for agent in own.iter().chain(&["general", "explore"]) {
             config["agents"][*agent]["permissions"] = json!(denied);
         }
@@ -762,13 +775,15 @@ mod tests {
         assert_eq!(json_in(&codex, "CODEX_CONFIG"), json!({"model_instructions_file": "/folder/system.md"}));
         assert_eq!((codex.files.len(), &*codex.env["CODEX_PATH"]), (1, ""));
         let grok = told("grok", &strict("override"));
-        assert_eq!(grok.meta["systemPromptOverride"], "Be \"brief\"");
+        assert_eq!((&grok.meta["systemPromptOverride"], grok.keeps_prompt), (&json!("Be \"brief\""), false));
+        let grok_append = told("grok", &strict("append"));
+        assert_eq!((&grok_append.meta["rules"], grok_append.keeps_prompt), (&json!("Be \"brief\""), true));
         let antigravity = told("agy", &strict("append"));
         assert_eq!(antigravity.meta["antigravity"]["systemPrompt"], json!({"append": "Be \"brief\""}));
-        for native in [codex, grok, antigravity] {
+        for native in [codex, grok, grok_append, antigravity] {
             assert_eq!((parts(&native), native.asks_in), (vec![Part::SystemPrompt], None));
         }
-        for (agent, mode) in [("codex", "append"), ("grok", "append"), ("agy", "override")] {
+        for (agent, mode) in [("codex", "append"), ("agy", "override")] {
             assert_eq!(parts(&told(agent, &strict(mode))), [], "{agent}");
         }
     }
@@ -884,6 +899,50 @@ mod tests {
     }
 
     #[test]
+    fn opencode_appends_through_a_private_instructions_file_beside_the_persons_config() {
+        let beside = policy(json!({"system_prompt": {"mode": "append", "text": "Be brief"}}));
+        let native = told("opencode", &beside);
+        assert_eq!(parts(&native), [Part::SystemPrompt]);
+        assert_eq!(native.remark(Part::SystemPrompt), Some(ASIDE));
+        assert_eq!(native.own, None);
+        assert_eq!(native.files, [("instructions.md", "Be brief".to_owned())]);
+        assert_eq!(json_in(&native, "OPENCODE_CONFIG_CONTENT"), json!({"instructions": ["/folder/instructions.md"]}));
+        assert_eq!(native.env.len(), 1);
+
+        let agent = AgentProfile {
+            name: "opencode".to_owned(),
+            command: "opencode".to_owned(),
+            args: vec!["acp".to_owned()],
+            env: BTreeMap::new(),
+            adapter: None,
+        };
+        let env = |name: &str| {
+            (name == "OPENCODE_CONFIG_CONTENT")
+                .then(|| r#"{"model": "sim/one", "instructions": ["/user/extra.md"]}"#.to_owned())
+        };
+        let started = native.start(&agent, env);
+        assert_eq!(
+            serde_json::from_str::<Json>(&started.env["OPENCODE_CONFIG_CONTENT"]).unwrap(),
+            json!({"model": "sim/one", "instructions": ["/user/extra.md", "/folder/instructions.md"]})
+        );
+
+        let strict_append = told("opencode", &strict("append"));
+        assert_eq!(parts(&strict_append), [Part::SystemPrompt, Part::Tools, Part::Settings, Part::Project]);
+        assert_eq!(strict_append.remark(Part::SystemPrompt), Some(""));
+        assert_eq!(strict_append.own, Some("cadenza-host"));
+        assert_eq!(strict_append.files, [("instructions.md", "Be \"brief\"".to_owned())]);
+        let config = json_in(&strict_append, "OPENCODE_CONFIG_CONTENT");
+        assert_eq!(config["instructions"], json!(["/folder/instructions.md"]));
+        assert_eq!(config["agents"]["cadenza-host"]["system"], json!(null));
+        let started = strict_append.start(&agent, env);
+        assert_eq!(
+            serde_json::from_str::<Json>(&started.env["OPENCODE_CONFIG_CONTENT"]).unwrap()["instructions"],
+            json!(["/folder/instructions.md"]),
+            "the person's own OPENCODE_CONFIG_CONTENT is dropped with inherit: {{}}"
+        );
+    }
+
+    #[test]
     fn nothing_is_changed_that_is_not_asked_for() {
         for agent in ["agy", "claude", "codex", "devin", "grok", "kimi", "muse", "opencode", "qwen", "vibe"] {
             let Native { env, args, meta, files, parts, .. } = told(agent, &Policy::default());
@@ -892,8 +951,8 @@ mod tests {
         }
         // It takes no prompt beside its own, and is not said to.
         let beside = policy(json!({"system_prompt": {"mode": "append", "text": "a"}, "inherit": {"settings": true}}));
-        let native = told("opencode", &beside);
-        assert_eq!((native.parts, native.own, native.env.len()), (vec![(Part::Project, "")], None, 2));
+        let native = told("qwen", &beside);
+        assert_eq!((native.parts, native.own, native.env.len()), (vec![], None, 0));
         assert_eq!(told("another", &beside), Native::default());
     }
 

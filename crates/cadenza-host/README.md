@@ -305,8 +305,8 @@ word, not proof.
 
 To move a session to another policy, set `"need": "preferred"` in `session`. The report then says what
 was applied of the new one. What the agent and the model received earlier stays in the history,
-including the user's rules. A prompt passed over ACP (Claude, and Codex with `append`) can no longer be
-changed: the agent keeps the first one, and `system_prompt` is reported as `none`.
+including the user's rules. A prompt passed over ACP (Claude, and Codex with `append`), or added with Grok,
+can no longer be changed: the agent keeps the first one, and `system_prompt` is reported as `none`.
 
 Some agents reopen a session in a different mode from the one it was left in. `settings` shows the
 current mode before `release`. If the mode matters to you, ask for it with `mode` when you resume too:
@@ -358,7 +358,7 @@ meant for programs goes in them. Cadenza never guesses from the title.
 | `name` | the tool's name, without the server's. Left out if the agent does not give it. |
 | `origin` | `server`: of an MCP server. `other_server`: of one that the agent has from elsewhere, such as the user's settings; only Claude says so. `agent`: the agent's own. `unknown`: the agent does not say. |
 | `server` | the name of that server |
-| `subagent` | the subagent that calls it, where the agent only marks the call (Grok's requests, OpenCode). Claude and Codex give a subagent a `session` of its own, and it is that. Antigravity, Kimi and Vibe do not say. |
+| `subagent` | the subagent that calls it, where the agent only marks the call (Grok's requests, Qwen). With Antigravity, Claude, Codex, OpenCode and Grok's other calls, the `session` is the subagent's own. Kimi and Vibe do not say. |
 
 - **`origin` and `server` come together:** a later `tool` with an `origin` and no `server` is of no server.
 - **The reason** for a request, where the agent gives one, is in the `content` of its `tool`.
@@ -371,12 +371,14 @@ meant for programs goes in them. Cadenza never guesses from the title.
 | `kind` | Content | Answer with |
 |---|---|---|
 | `permission` | `tool`, and `options`, each with `id`, `name` and `effect` | `option`: the `id` of one |
-| `form` | `message`, and `fields`, each with `name`, `label`, `required`, `takes` (`text`, `integer`, `number`, `one`, `many`), `choices`, `least`, `most` and `default` | `content`: the values by name |
+| `form` | `message`, and `fields`, each with `name`, `label`, `detail`, `required`, `takes` (`text`, `integer`, `number`, `one`, `many`), `choices`, `least`, `most` and `default`. Each of the `choices` has `value`, `name` and `detail`. `detail` is there only when the agent says more than the label: with Claude's questions, it can be the question itself | `content`: the values by name |
 | `sign_in` | `message`, and `ways`, each with `id`, `name` and `needs_terminal` | `way`: the `id` of one |
 
 - **The host gets only one-time answers:** `allow_once` and `reject_once`. Some agents write permanent
   ones (`allow_always`, `reject_always`) into the project's settings, so only the user can give them, in
   the terminal. To allow something every time, answer every request, or [name the tool](#approving-chosen-tools).
+  Devin calls its `plan_bypass` (leave the plan and bypass all permissions) a one-time answer, but it counts
+  as a permanent one here.
 - **When Cadenza refuses**, by policy or because the host is gone, it chooses `reject_once`. If the agent
   does not offer that, it cancels the request.
 - **An `answer` with none of the three means no.** The permission is cancelled, the form is declined,
@@ -393,6 +395,9 @@ answer closes a request.
 | `terminal` | `request`, then `request_closed` by `person` | `not_yours` |
 | `refuse` | `request`, and at once `request_closed` by `policy` | `closed` |
 | `approve` | the same, for a [tool to approve](#approving-chosen-tools) | `closed` |
+
+Devin's forms to set up its cloud machines ask for secrets, and are rejected with a protocol error: neither the
+host nor the user sees them.
 
 Two kinds of request are settled earlier, because the agent is told at the start what it may ask for:
 

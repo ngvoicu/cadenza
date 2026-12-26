@@ -47,14 +47,24 @@ pub fn sign_in(method: &acp::AuthMethod) -> SignIn {
 }
 
 pub fn permission(option: acp::PermissionOption) -> Permission {
+    let id = option.option_id.to_string();
     let effect = match option.kind {
+        // Devin calls this a one-time answer, among other ways out of its plan mode. All runs from then
+        // on, so it is one for good: the person's alone to give.
+        _ if id == "plan_bypass" => Effect::AllowAlways,
         acp::PermissionOptionKind::AllowOnce => Effect::AllowOnce,
         acp::PermissionOptionKind::AllowAlways => Effect::AllowAlways,
         acp::PermissionOptionKind::RejectOnce => Effect::RejectOnce,
         acp::PermissionOptionKind::RejectAlways => Effect::RejectAlways,
         _ => Effect::Unknown,
     };
-    Permission { id: (&*option.option_id.to_string()).into(), name: option.name, effect }
+    Permission { id: (&*id).into(), name: option.name, effect }
+}
+
+/// Whether a form is one of Devin's to set up its cloud machines. Those ask for secrets, and a field
+/// here shows what is typed in it.
+pub fn is_cloud_setup(meta: Option<&acp::Meta>) -> bool {
+    meta.is_some_and(|meta| meta.keys().any(|key| key.starts_with("cognition.ai/cloudSetup")))
 }
 
 pub fn system_prompt(prompt: SystemPrompt) -> acp::SystemPrompt {
@@ -91,23 +101,35 @@ pub fn value(value: Value) -> SessionConfigOptionValue {
     }
 }
 
-/// The subagent that says `update`, and its title, where the agent tells it as said by the session
-/// itself and only marks it: OpenCode with the subagent's session, Qwen with the tool call it is for.
-pub fn marked(update: &SessionUpdate) -> Option<(SessionId, Option<String>)> {
-    let (SessionUpdate::AgentMessageChunk(chunk) | SessionUpdate::AgentThoughtChunk(chunk)) = update else {
-        return None;
-    };
-    mark(chunk.meta.as_ref())
+/// The subagent marked on `meta` by OpenCode: its parent session (when told), its session, and its title.
+pub fn opencode_child(meta: Option<&acp::Meta>) -> Option<(Option<SessionId>, SessionId, Option<String>)> {
+    let child = meta?.get("opencode/child-session")?;
+    let id = child.get("id")?.as_str()?.into();
+    let parent = child.get("parentID").and_then(serde_json::Value::as_str).map(Into::into);
+    let title = child.get("title").and_then(serde_json::Value::as_str).filter(|title| !title.trim().is_empty());
+    Some((parent, id, title.map(str::to_owned)))
 }
 
-fn mark(meta: Option<&acp::Meta>) -> Option<(SessionId, Option<String>)> {
-    let meta = meta?;
-    let (id, title) = match meta.get("opencode/child-session") {
-        Some(child) => (child.get("id"), child.get("title")),
+/// The subagent that says `update`, with its parent (when told) and its title, where the agent tells it
+/// as said by the session itself and only marks it: OpenCode with the subagent's session, Qwen with the
+/// tool call it is for. With `child_updates`, OpenCode's marked tool updates belong to that session too.
+pub fn marked(update: &SessionUpdate, child_updates: bool) -> Option<(Option<SessionId>, SessionId, Option<String>)> {
+    match update {
+        SessionUpdate::AgentMessageChunk(chunk) | SessionUpdate::AgentThoughtChunk(chunk) => mark(chunk.meta.as_ref()),
+        SessionUpdate::ToolCall(call) if child_updates => opencode_child(call.meta.as_ref()),
+        SessionUpdate::ToolCallUpdate(call) if child_updates => opencode_child(call.meta.as_ref()),
+        _ => None,
+    }
+}
+
+fn mark(meta: Option<&acp::Meta>) -> Option<(Option<SessionId>, SessionId, Option<String>)> {
+    opencode_child(meta).or_else(|| {
+        let meta = meta?;
         // Grok says it of what a subagent asks, and then of the session itself too.
-        None => (meta.get("parentToolCallId").or(meta.get("x.ai/requestingSessionId")), meta.get("subagentType")),
-    };
-    Some((id?.as_str()?.into(), title.and_then(|title| title.as_str()).map(str::to_owned)))
+        let id = meta.get("parentToolCallId").or(meta.get("x.ai/requestingSessionId"))?.as_str()?;
+        let title = meta.get("subagentType").and_then(serde_json::Value::as_str);
+        Some((None, id.into(), title.map(str::to_owned)))
+    })
 }
 
 /// None when there is nothing in it for the core.
@@ -138,7 +160,7 @@ pub fn update(update: SessionUpdate) -> Option<Update> {
         SessionUpdate::ToolCall(it) => Update::Tool(ToolCall {
             id: call(&it.tool_call_id),
             tool: tool(it.name, it.meta.as_ref(), it.raw_input.as_ref()),
-            subagent: mark(it.meta.as_ref()).map(|(subagent, _)| subagent),
+            subagent: mark(it.meta.as_ref()).map(|(_, subagent, _)| subagent),
             title: it.title,
             status: status(it.status),
             is_read: it.kind == ToolKind::Read,
@@ -299,7 +321,7 @@ pub fn change(update: acp::ToolCallUpdate) -> (CallId, ToolChange) {
     let title = fields.title.and_then(|title| if is_input(&title) { name() } else { Some(title) });
     let change = ToolChange {
         tool: tool(fields.name, meta, fields.raw_input.as_ref()),
-        subagent: mark(meta).map(|(subagent, _)| subagent),
+        subagent: mark(meta).map(|(_, subagent, _)| subagent),
         title,
         status: fields.status.map(status),
         is_read: fields.kind.map(|kind| kind == ToolKind::Read),
@@ -389,17 +411,19 @@ fn doing(state: &StateUpdate) -> Doing {
 pub fn form(schema: &ElicitationSchema) -> Option<Form> {
     let required = schema.required.as_deref().unwrap_or_default();
     let fields = schema.properties.iter().map(|(name, property)| {
-        let (title, input) = field(property)?;
-        Some(Field::new(name, title.unwrap_or(name), required.contains(name), input))
+        let (title, description, input) = field(property)?;
+        let field = Field::new(name, title.as_deref().unwrap_or(name), required.contains(name), input);
+        Some(field.detailed(description.as_deref().unwrap_or_default()))
     });
     Some(Form::new(fields.collect::<Option<_>>()?))
 }
 
-/// The input a property is filled in with, and its title.
-fn field(property: &ElicitationPropertySchema) -> Option<(Option<&str>, Input)> {
+/// The input a property is filled in with, its title and its description.
+fn field(property: &ElicitationPropertySchema) -> Option<(&Option<String>, &Option<String>, Input)> {
     let choice = |label: &str, value: &str| form::Choice::new(label, form::Value::Text(value.to_owned()));
     let titled = |options: &[acp::EnumOption]| -> Vec<form::Choice> {
-        options.iter().map(|option| choice(&option.title, &option.value)).collect()
+        let detail = |option: &acp::EnumOption| option.description.clone().unwrap_or_default();
+        options.iter().map(|option| choice(&option.title, &option.value).detailed(&detail(option))).collect()
     };
     let plain = |values: &[String]| -> Vec<form::Choice> { values.iter().map(|value| choice(value, value)).collect() };
     Some(match property {
@@ -413,20 +437,22 @@ fn field(property: &ElicitationPropertySchema) -> Option<(Option<&str>, Input)> 
             } else {
                 Input::one(choices, schema.default.clone().map(form::Value::Text).as_ref())
             };
-            (schema.title.as_deref(), input)
+            (&schema.title, &schema.description, input)
         }
         ElicitationPropertySchema::Integer(schema) => {
             let (least, most) = (schema.minimum.unwrap_or(i64::MIN), schema.maximum.unwrap_or(i64::MAX));
             let default = schema.default.map(|value| value.to_string());
-            (schema.title.as_deref(), Input::text(default, Holds::Integer { least, most }))
+            (&schema.title, &schema.description, Input::text(default, Holds::Integer { least, most }))
         }
         ElicitationPropertySchema::Number(schema) => {
             let least = schema.minimum.unwrap_or(f64::NEG_INFINITY);
             let most = schema.maximum.unwrap_or(f64::INFINITY);
             let default = schema.default.map(|value| value.to_string());
-            (schema.title.as_deref(), Input::text(default, Holds::Number { least, most }))
+            (&schema.title, &schema.description, Input::text(default, Holds::Number { least, most }))
         }
-        ElicitationPropertySchema::Boolean(schema) => (schema.title.as_deref(), Input::yes_or_no(schema.default)),
+        ElicitationPropertySchema::Boolean(schema) => {
+            (&schema.title, &schema.description, Input::yes_or_no(schema.default))
+        }
         ElicitationPropertySchema::Array(schema) => {
             let choices = match &schema.items {
                 MultiSelectItems::String(items) => plain(&items.values),
@@ -436,7 +462,7 @@ fn field(property: &ElicitationPropertySchema) -> Option<(Option<&str>, Input)> 
             let bound = |bound: Option<u64>, none| bound.map_or(none, |bound| usize::try_from(bound).unwrap_or(none));
             let (least, most) = (bound(schema.min_items, 0), bound(schema.max_items, usize::MAX));
             let default = schema.default.as_deref().unwrap_or_default();
-            (schema.title.as_deref(), Input::many(choices, default, least, most))
+            (&schema.title, &schema.description, Input::many(choices, default, least, most))
         }
         _ => return None,
     })
@@ -500,17 +526,27 @@ mod tests {
 
     #[test]
     fn what_a_subagent_says_is_told_by_the_mark_on_it() {
-        let marked = |kind: &str, meta: Json| {
+        let marked = |kind: &str, meta: Json, child_updates: bool| {
             let update = json!({"sessionUpdate": kind, "content": text("a"), "_meta": meta});
-            super::marked(&serde_json::from_value(update).expect("an update"))
+            super::marked(&serde_json::from_value(update).expect("an update"), child_updates)
         };
-        let of = |id: &str, title: &str| Some((id.into(), Some(title.to_owned())));
+        let of = |parent: Option<&str>, id: &str, title: &str| {
+            Some((parent.map(Into::into), id.into(), Some(title.to_owned())))
+        };
         let opencode = json!({"opencode/child-session": {"id": "ses_2", "parentID": "ses_1", "title": "Helper"}});
-        assert_eq!(marked("agent_message_chunk", opencode), of("ses_2", "Helper"));
+        assert_eq!(marked("agent_message_chunk", opencode.clone(), false), of(Some("ses_1"), "ses_2", "Helper"));
         let qwen = json!({"parentToolCallId": "call_1", "subagentType": "general-purpose"});
-        assert_eq!(marked("agent_thought_chunk", qwen.clone()), of("call_1", "general-purpose"));
-        assert_eq!(marked("user_message_chunk", qwen), None);
-        assert_eq!(marked("agent_message_chunk", json!({"usage": {"inputTokens": 1}})), None);
+        assert_eq!(marked("agent_thought_chunk", qwen.clone(), false), of(None, "call_1", "general-purpose"));
+        assert_eq!(marked("user_message_chunk", qwen.clone(), false), None);
+        assert_eq!(marked("agent_message_chunk", json!({"usage": {"inputTokens": 1}}), false), None);
+
+        let tool = |meta: Json, child_updates: bool| {
+            let update = json!({"sessionUpdate": "tool_call", "toolCallId": "1", "title": "a", "_meta": meta});
+            super::marked(&serde_json::from_value(update).expect("an update"), child_updates)
+        };
+        assert_eq!(tool(opencode.clone(), false), None);
+        assert_eq!(tool(opencode, true), of(Some("ses_1"), "ses_2", "Helper"));
+        assert_eq!(tool(qwen, true), None);
     }
 
     #[test]

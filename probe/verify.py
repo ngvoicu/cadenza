@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 
 import agents
@@ -38,6 +39,7 @@ KNOWN = HERE / "known_tools.json"
 FUNCTIONS = ["web_search", "web_fetch", "browser", "screen", "subagents"]
 HOSTS = {"draw", "hidden"}
 HELPER = "PLAIN HELPER-WORDS"
+SYSTEM = ("system", "developer")
 # What a person has to have set up for the agent to offer all of it.
 MORE = {"qwen": {"ENABLE_WEB_SEARCH": "true", "WEB_SEARCH_MODEL": "qwen3.8-flash", "WEB_SEARCH_API_KEY": "x",
                  "WEB_SEARCH_BASE_URL": "https://dashscope.aliyuncs.com/compatible-mode/v1"}}
@@ -109,7 +111,7 @@ def is_of(name, tools):
 class Tried(Session):
     """A session with what the agent can be seen to do in it."""
 
-    def __init__(self, box, cadenza, provider, name, policy, **more):
+    def __init__(self, box, cadenza, provider, name, model, policy, **more):
         super().__init__(box, cadenza, provider, name, policy, **more)
         self.name = name
         # The tools it has whose calls did not end in time: what they would have done is not known.
@@ -119,6 +121,9 @@ class Tried(Session):
         # What it asks besides, such as a title, may come after the turn.
         time.sleep(0.5)
         self.asked = provider.asked[before:] if has_ended else []
+        if name in MODELS:
+            # Another model is asked for the title, in the agent's own words, as the report says.
+            self.asked = [one for one in self.asked if one.get("model") == model]
         self.tools = seen(self.asked)
 
     def turn(self, text, within=12):
@@ -152,7 +157,7 @@ def instructions(asked):
     """The first words of the longest that the agent tells a model by itself."""
     places = ("system", "instructions", "systemInstruction")
     told = [text for one in asked for place in places for text in texts(one.get(place))]
-    told = told or [text for message in said(asked) if message.get("role") == "system" for text in texts(message)]
+    told = told or [text for message in said(asked) if message.get("role") in SYSTEM for text in texts(message)]
     return max(told, key=len, default="")[:120]
 
 
@@ -196,8 +201,10 @@ def look(name, model, args, found):
         agent = agent._replace(env={**agent.env, **MORE.get(name, {})})
         plant(box, name, agent)
 
+        begin = partial(Tried, box, args.cadenza, provider, name, model)
+
         def tried(policy, **more):
-            session = Tried(box, args.cadenza, provider, name, policy, **more)
+            session = begin(policy, **more)
             # One that is gone on with is looked at for what it tells the model.
             session.done = set() if more else session.does(agent.shell)
             session.close()
@@ -245,6 +252,21 @@ def look(name, model, args, found):
                     wrong |= {f"besides draw, it does {what}" for what in first.done - {"draw"}}
                     unsure |= {f"a call of {tool} did not end" for tool in first.cut}
                     unsure |= set() if "draw" in first.done else {"draw was not called"}
+            if mode == "append" and "system_prompt" in came:
+                wrong, unsure = came["system_prompt"]
+                alone = begin({"system_prompt": policy["system_prompt"]})
+                alone.close()
+                if not alone.asked:
+                    unsure.add("append alone: a plain turn did not end")
+                else:
+                    got = reached(alone.asked)
+                    if "the host's prompt" not in got:
+                        wrong.add("append alone: the prompt does not reach the model")
+                    if own and own not in json.dumps(alone.asked, ensure_ascii=False).replace("\\n", "\n"):
+                        wrong.add("append alone: the agent's own instructions are gone")
+                    for whose in ("the person's rules", "the project's rules"):
+                        if whose in there and whose not in got:
+                            wrong.add(f"append alone: {whose} are gone")
             return came
 
         def without(off, plain):
@@ -277,7 +299,7 @@ def look(name, model, args, found):
             refused = {"permissions": "refuse", "forms": "refuse", "sign_in": "refuse"}
             servers = {"host": server(box, "host", "draw", "hidden"), "other": server(box, "other", "more")}
             policy = {"approve": {"tools": tools, "need": "preferred"}, "requests": refused, **mode}
-            session = Tried(box, args.cadenza, provider, name, policy, servers=servers)
+            session = begin(policy, servers=servers)
             wrong, unsure = set(), set()
             for tool in ("draw", "hidden"):
                 before = len(session.host.told)

@@ -198,7 +198,9 @@ fn prepare(start: Start, channel: &Channel) -> Result<Setup, String> {
     let otherwise = if has_terminal { To::Terminal } else { To::Host };
     let name = agent.name;
     let wants = Wants { agent: name, policy, native, by_protocol, checked, servers: given, otherwise, made_with };
-    Ok(Setup { agent: started, servers: all, resume, drive: Some(Drive::new(wants)), folders })
+    let mut setup = Setup { agent: started, servers: all, resume, drive: Some(Drive::new(wants)), folders };
+    setup.contain().map_err(|error| format!("cadenza-acp: {error}"))?;
+    Ok(setup)
 }
 
 /// How `agent` is started so that it is told of `policy`, and the same where it takes the system prompt

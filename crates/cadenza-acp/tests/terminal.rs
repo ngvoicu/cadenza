@@ -347,6 +347,98 @@ fn a_question_in_a_method_of_the_agents_own_is_answered_declined_dismissed_and_s
 }
 
 #[test]
+fn an_mcp_form_and_resolved_interactions_work_in_the_terminal() {
+    let asked = "blocked question Deploy settings";
+    // Fields are sorted alphabetically by BTreeMap: confirm, env, replicas.
+    let mut terminal = started("mcp elicit");
+    terminal.wait_root(asked);
+    terminal.wait_screen("Environment*");
+    terminal.press(&format!("{DOWN}{RIGHT}{RIGHT}{DOWN}3{DOWN}{ENTER}"));
+    terminal.wait_root(r#"done Answer: {"outcome":"accept","content":{"confirm":false,"env":"prod","replicas":3}}"#);
+
+    let mut terminal = started("mcp elicit");
+    terminal.wait_root(asked);
+    terminal.press(&format!("{}{ENTER}", DOWN.repeat(4)));
+    terminal.wait_root(r#"done Answer: {"outcome":"decline"}"#);
+
+    let mut terminal = started("mcp elicit");
+    terminal.wait_root(asked);
+    terminal.press(ESC);
+    terminal.wait_root(r#"done Answer: {"outcome":"cancel"}"#);
+
+    let mut terminal = started("mcp elicit cancel");
+    terminal.wait_root(asked);
+    terminal.press(CTRL_C);
+    terminal.wait_root("idle");
+    terminal.wait_screen(r#"Answer: {"outcome":"cancel"}"#);
+
+    // An open question resolved by the agent closes cleanly without hanging.
+    let mut terminal = started("own question resolve");
+    terminal.wait_root("done Resolved: {\"code\":-32800,\"message\":\"Request cancelled\"}");
+    let (_, log) = terminal.leave();
+    assert!(root(&log).iter().any(|line| line.starts_with("blocked question")), "{log:?}");
+}
+
+#[test]
+fn xai_subagents_have_status_records_and_keep_titles_on_resume() {
+    let mut terminal = started("xai subagents");
+    terminal.wait_root("done All helpers done");
+    terminal.wait_screen("[Check drawings]");
+    let (_, log) = terminal.leave();
+    let of =
+        |id: &str| -> Vec<&str> { log.iter().filter_map(|line| line.strip_prefix(id)?.strip_prefix(": ")).collect() };
+    assert_eq!(
+        of("agent-1"),
+        [
+            "working [Check drawings]",
+            "working [Check drawings] host__draw",
+            "working [Check drawings]",
+            "done [Check drawings] Drawing ok.",
+            "clear"
+        ]
+    );
+    assert_eq!(of("agent-2"), ["working [Failing helper]", "error [Failing helper] API error", "clear"]);
+    assert_eq!(of("agent-3"), ["working [Cancelled helper]", "clear"]);
+
+    // On resume, replayed subagent entries show the subagent title without active OSC 7501 records.
+    let mut resumed = Terminal::resume("xai-earlier");
+    resumed.wait_root("idle");
+    resumed.wait_screen("[Check drawings]");
+    resumed.wait_screen("Looks right.");
+    let (_, log) = resumed.leave();
+    assert!(!log.iter().any(|record| record.contains("agent-")), "replayed subagents are not active: {log:?}");
+}
+
+#[test]
+fn what_is_said_of_a_field_is_under_it_and_of_its_choices_while_it_is_filled_in() {
+    let mut terminal = started("described question");
+    terminal.wait_root("blocked question Please answer the following questions.");
+    for seen in ["Which environment?", "Which checks?", "Staging: The test servers"] {
+        terminal.wait_screen(seen);
+    }
+    terminal.wait("no choices of a field that is not being filled in", |held| !held.shows("Format: rustfmt"));
+    terminal.press(&format!("{RIGHT}{DOWN}"));
+    terminal.wait_screen("Format: rustfmt");
+    terminal.wait("none left of the field before", |held| !held.shows("Staging: The test servers"));
+    terminal.press(ESC);
+    terminal.wait_root(r#"done Answer: {"action":"cancel"}"#);
+}
+
+#[test]
+fn a_way_into_bypass_is_there_for_the_person() {
+    let mut terminal = started("leave plan");
+    terminal.wait_screen("Yes, implement plan and bypass permissions");
+    terminal.press(&format!("{DOWN}{ENTER}"));
+    terminal.wait_screen(r#"Chose "plan_bypass""#);
+}
+
+#[test]
+fn an_agent_that_tries_its_model_again_is_seen_to() {
+    let mut terminal = started("retrying");
+    terminal.wait_screen("Trying the model again: HTTP 429");
+}
+
+#[test]
 fn signing_in_blocks_until_it_is_done() {
     let mut terminal = Terminal::start(&["--auth"]);
     terminal.wait_root("blocked auth Sign in to fake_agent");
@@ -625,6 +717,22 @@ fn an_agent_that_is_listed_is_started_by_its_name() {
     let mut terminal = start(&["devin"]);
     terminal.wait_screen("agents.json: missing field `command`");
     assert_eq!(terminal.ended(), (2, Vec::new()));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn antigravity_that_the_person_starts_is_told_not_to_update_itself() {
+    let folder = installed("antigravity", &[]);
+    std::fs::create_dir(folder.join("cadenza")).unwrap();
+    let list = format!(r#"{{"agents": {{"agy": {{"command": {:?}}}}}}}"#, fake_agent());
+    std::fs::write(folder.join("cadenza/agents.json"), list).unwrap();
+    let env = [("XDG_CONFIG_HOME", folder.to_str().unwrap())];
+    let mut terminal = Terminal::run_client(&["agy"], &env, Some(FULL_REPLY), "");
+    terminal.wait_root("idle");
+    terminal.press(&format!("environment{ENTER}"));
+    terminal.wait_root(r#"done {"AGY_CLI_DISABLE_AUTO_UPDATE":"true","OSC7577_TOKEN":""}"#);
+    terminal.press(&format!("/quit{ENTER}"));
+    assert_eq!(terminal.ended().0, 0);
     std::fs::remove_dir_all(folder).unwrap();
 }
 

@@ -443,6 +443,9 @@ impl Engine {
         if let Some(prompt) = &policy.system_prompt {
             let mode = if prompt.mode == PromptMode::Append { "beside its own" } else { "in place of its own" };
             let (source, why) = match drive.by_native(Part::SystemPrompt, prompt.need, extensions) {
+                Some((source, _)) if source != Source::None && drive.wants.native.keeps_prompt && is_of_another => {
+                    (Source::None, format!("{name} goes on with the one that the session was made with"))
+                }
                 Some(outcome) => outcome,
                 None if is_taken && is_of_another => {
                     (Source::None, format!("{name} goes on with the one that the session was made with"))
@@ -1300,6 +1303,44 @@ mod tests {
             engine.hear(connected(ALL));
             assert!(sources(&engine).contains(&(Part::SystemPrompt, source)));
         }
+    }
+
+    #[test]
+    fn a_native_prompt_that_stays_with_the_session_is_none_when_resumed_under_another_policy() {
+        let policy = json!({"system_prompt": {"mode": "append", "text": "a", "need": "preferred"}});
+        let print = Drive::new(wants(policy.clone())).fingerprint().to_owned();
+        let kept = Native {
+            parts: vec![(Part::SystemPrompt, "")],
+            tested: ("Fake", &["1"]),
+            keeps_prompt: true,
+            ..Native::default()
+        };
+        let no_acp = Can { be_told: false, be_told_anew: false, ..ALL };
+        for (fingerprint, expected) in
+            [(Some(print.clone()), Source::Profile), (Some("other".to_owned()), Source::None), (None, Source::None)]
+        {
+            let made_with = Some(MadeWith { fingerprint, need: Need::Preferred });
+            let (mut engine, _) =
+                engine(Wants { native: kept.clone(), made_with, ..wants(policy.clone()) }, Vec::new());
+            engine.hear(connected(no_acp));
+            assert!(sources(&engine).contains(&(Part::SystemPrompt, expected)));
+        }
+        // A failed local check keeps its own reason rather than being overwritten by the resume note.
+        let failed = Checked {
+            agent: "fake".to_owned(),
+            name: "Fake".to_owned(),
+            version: "1".to_owned(),
+            way: String::new(),
+            met: Vec::new(),
+            failed: [(Part::SystemPrompt.name().to_owned(), "append: missing".to_owned())].into(),
+        };
+        let made_with = Some(MadeWith { fingerprint: Some("other".to_owned()), need: Need::Preferred });
+        let (mut engine, _) =
+            engine(Wants { native: kept, checked: vec![failed], made_with, ..wants(policy) }, Vec::new());
+        engine.hear(connected(no_acp));
+        let prompt = engine.drive().unwrap().applied().iter().find(|it| it.part == Part::SystemPrompt).unwrap();
+        assert_eq!(prompt.source, Source::None);
+        assert!(prompt.why.contains("append: missing"), "{}", prompt.why);
     }
 
     #[test]

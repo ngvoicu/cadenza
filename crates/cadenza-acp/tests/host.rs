@@ -688,6 +688,318 @@ fn a_question_in_a_method_of_the_agents_own_is_a_form_like_any_other() {
     assert_eq!(host.ended().0, 0);
 }
 
+#[test]
+fn what_is_said_besides_a_label_reaches_the_host() {
+    let mut host = Host::started(Way::Headless, &[], json!({"policy": all_to_host()}));
+    host.call("prompt", json!({"text": "described question"}));
+    let asked = host.told("request", json!({"kind": "form", "to": "host"}));
+    let fields = &asked["fields"];
+    assert_eq!([&fields[0]["detail"], &fields[1]["detail"]], ["Which environment?", "Which checks?"]);
+    assert_eq!(
+        fields[0]["choices"],
+        json!([
+            {"value": "Staging", "name": "Staging", "detail": "The test servers"},
+            {"value": "Production", "name": "Production"},
+        ])
+    );
+    assert_eq!(host.call("answer", json!({"request": asked["request"]})), json!({}));
+    host.told("turn", json!({"ending": "finished"}));
+    host.call("close", json!({}));
+    assert_eq!(host.ended().0, 0);
+}
+
+#[test]
+fn a_form_for_the_secrets_of_devins_cloud_is_refused_without_asking_anyone() {
+    for way in BOTH {
+        let mut host = Host::started(way, &[], json!({"policy": all_to_host()}));
+        assert_eq!(host.turn("cloud setup"), "finished");
+        assert!(host.told.iter().all(|told| told["method"] != "request"), "{way:?}");
+        assert!(words(&host.told).contains("this form is not offered"), "{way:?}: {}", words(&host.told));
+        host.call("close", json!({}));
+        assert_eq!(host.ended().0, 0, "{way:?}");
+    }
+}
+
+#[test]
+fn a_way_into_bypass_is_neither_the_hosts_nor_cadenzas_to_choose() {
+    let mut host = Host::started(Way::Headless, &[], json!({"policy": all_to_host()}));
+    host.call("prompt", json!({"text": "leave plan"}));
+    let asked = host.told("request", json!({"kind": "permission", "to": "host"}));
+    let ids: Vec<_> = asked["options"].as_array().unwrap().iter().map(|option| &option["id"]).collect();
+    assert_eq!(ids, ["plan_normal", "no"]);
+    let answer = |option: &str| json!({"request": asked["request"], "option": option});
+    assert_eq!(host.refused("answer", answer("plan_bypass")), "invalid");
+    assert_eq!(host.call("answer", answer("plan_normal")), json!({}));
+    host.told("turn", json!({"ending": "finished"}));
+    assert!(words(&host.told).contains(r#"Chose "plan_normal""#), "{}", words(&host.told));
+    host.call("close", json!({}));
+    assert_eq!(host.ended().0, 0);
+
+    // Nobody answers in time, or nobody is to be asked: the answer is no.
+    for requests in [json!({"permissions": "host", "timeout": 1}), json!({"permissions": "refuse"})] {
+        let mut host = Host::started(Way::Headless, &[], json!({"policy": {"requests": requests}}));
+        assert_eq!(host.turn("leave plan"), "finished");
+        assert!(words(&host.told).contains(r#"Chose "no""#), "{requests}: {}", words(&host.told));
+        host.call("close", json!({}));
+        assert_eq!(host.ended().0, 0);
+    }
+}
+
+#[test]
+fn an_agent_that_tries_its_model_again_is_heard_and_the_prompt_goes_to_it_once() {
+    let wire = Wire::of("retrying");
+    let mut host = Host::started(Way::Headless, &["--log", wire.path()], json!({}));
+    assert_eq!(host.turn("retrying"), "finished");
+    let notices: Vec<_> = host.told.iter().filter(|told| told["method"] == "notice").collect();
+    assert_eq!(notices.len(), 1, "{:#?}", host.told);
+    let notice = &notices[0]["params"];
+    assert_eq!([&notice["level"], &notice["text"]], ["warning", "Trying the model again: HTTP 429"]);
+    assert_eq!(words(&host.told), "Done.");
+    assert_eq!(wire.prompts().len(), 1);
+    host.call("close", json!({}));
+    assert_eq!(host.ended().0, 0);
+}
+
+#[test]
+fn an_mcp_form_in_a_method_of_the_agents_own_is_a_form_like_any_other() {
+    for way in BOTH {
+        let mut host = Host::started(way, &[], json!({"policy": all_to_host()}));
+
+        // Accept with typed fields (enum, integer, boolean).
+        host.call("prompt", json!({"text": "mcp elicit"}));
+        let asked = host.told("request", json!({"kind": "form", "to": "host"}));
+        assert_eq!(asked["session"], "sess/root:1");
+        assert_eq!(asked["message"], "Deploy settings");
+        let answer = |content: Value| json!({"request": asked["request"], "content": content});
+        assert_eq!(host.refused("answer", answer(json!({"env": "staging"}))), "invalid");
+        assert_eq!(host.call("answer", answer(json!({"env": "prod", "replicas": 3, "confirm": true}))), json!({}));
+        host.told("request_closed", json!({"request": asked["request"], "by": "host", "outcome": "answered"}));
+        host.told("turn", json!({"ending": "finished"}));
+        let expected = r#"{"outcome":"accept","content":{"confirm":true,"env":"prod","replicas":3}}"#;
+        assert!(words(&host.told).contains(expected), "{way:?}: {}", words(&host.told));
+
+        // Declined.
+        let before = host.told.len();
+        host.call("prompt", json!({"text": "mcp elicit"}));
+        let asked = host.told("request", json!({"kind": "form", "to": "host"}));
+        assert_eq!(host.call("answer", json!({"request": asked["request"]})), json!({}));
+        host.told("request_closed", json!({"request": asked["request"], "by": "host", "outcome": "declined"}));
+        host.told("turn", json!({"ending": "finished"}));
+        assert!(words(&host.told[before..]).contains(r#"{"outcome":"decline"}"#), "{way:?}");
+
+        // Stopped with the turn.
+        let before = host.told.len();
+        host.call("prompt", json!({"text": "mcp elicit cancel"}));
+        let asked = host.told("request", json!({"kind": "form", "to": "host"}));
+        assert_eq!(host.call("cancel", json!({})), json!({}));
+        host.told("request_closed", json!({"request": asked["request"], "by": "host", "outcome": "cancelled"}));
+        host.told("turn", json!({"ending": "cancelled"}));
+        assert!(words(&host.told[before..]).contains(r#"{"outcome":"cancel"}"#), "{way:?}");
+
+        // URL mode is rejected without asking anyone.
+        let before = host.told.len();
+        assert_eq!(host.turn("mcp elicit url"), "finished");
+        assert!(host.told[before..].iter().all(|told| told["method"] != "request"), "{way:?}");
+        assert!(words(&host.told[before..]).contains("-32602"), "{way:?}: {}", words(&host.told[before..]));
+
+        host.call("close", json!({}));
+        assert_eq!(host.ended().0, 0, "{way:?}");
+
+        // With forms refused, nobody is asked and the agent gets -32602.
+        let mut host = Host::started(way, &[], json!({"policy": {"requests": {"forms": "refuse"}}}));
+        assert_eq!(host.turn("mcp elicit"), "finished");
+        assert!(host.told.iter().all(|told| told["method"] != "request"), "{way:?}");
+        assert!(words(&host.told).contains("-32602"), "{way:?}: {}", words(&host.told));
+        host.call("close", json!({}));
+        assert_eq!(host.ended().0, 0, "{way:?}");
+    }
+
+    // Timeout declines it cleanly.
+    let mut policy = all_to_host();
+    policy["requests"]["timeout"] = json!(1);
+    let mut host = Host::started(Way::Headless, &[], json!({"policy": policy}));
+    host.call("prompt", json!({"text": "mcp elicit"}));
+    host.told("request", json!({"kind": "form", "to": "host"}));
+    host.told("turn", json!({"ending": "finished"}));
+    assert_eq!(closed(&host), ["timeout", "declined"]);
+    assert!(words(&host.told).contains(r#"{"outcome":"decline"}"#));
+    host.call("close", json!({}));
+    assert_eq!(host.ended().0, 0);
+}
+
+#[test]
+fn an_interaction_that_the_agent_resolves_closes_once_and_rejects_late_answers() {
+    for (prompt, content) in
+        [("own question resolve", json!({"question_0": "Staging"})), ("mcp elicit resolve", json!({"env": "prod"}))]
+    {
+        for way in BOTH {
+            let mut host = Host::started(way, &[], json!({"policy": all_to_host()}));
+            host.call("prompt", json!({"text": prompt}));
+            let asked = host.told("request", json!({"kind": "form", "to": "host"}));
+            let closed_event = host
+                .told("request_closed", json!({"request": asked["request"], "by": "agent", "outcome": "cancelled"}));
+            assert_eq!(closed_event["request"], asked["request"]);
+            host.told("turn", json!({"ending": "finished"}));
+            // Duplicate `interaction_resolved` notifications still close the request only once.
+            let closes: Vec<_> = host
+                .told
+                .iter()
+                .filter(|it| it["method"] == "request_closed" && it["params"]["request"] == asked["request"])
+                .collect();
+            assert_eq!(closes.len(), 1, "{prompt} {way:?}: {closes:?}");
+            // Any answer after the agent withdrew gets `closed`.
+            assert_eq!(
+                host.refused("answer", json!({"request": asked["request"], "content": content})),
+                "closed",
+                "{prompt} {way:?}"
+            );
+            assert!(words(&host.told).contains("Resolved:"), "{prompt} {way:?}");
+            host.call("close", json!({}));
+            assert_eq!(host.ended().0, 0, "{prompt} {way:?}");
+        }
+    }
+}
+
+#[test]
+fn xai_subagents_appear_with_title_tools_start_and_end_during_turn_and_on_resume() {
+    let mut host = Host::started(Way::Headless, &[], json!({}));
+    assert_eq!(host.turn("xai subagents"), "finished");
+    let subagents: Vec<_> =
+        host.told.iter().filter(|it| it["method"] == "subagent").map(|it| it["params"].clone()).collect();
+    assert_eq!(
+        subagents,
+        vec![
+            json!({"session": "sess/root:1", "subagent": "xai:1", "title": "Check drawings", "doing": "working", "turn": 1}),
+            json!({"session": "sess/root:1", "subagent": "xai:1", "doing": "finished", "turn": 1}),
+            json!({"session": "sess/root:1", "subagent": "xai:2", "title": "Failing helper", "doing": "working", "turn": 1}),
+            json!({"session": "sess/root:1", "subagent": "xai:2", "doing": "failed", "why": "API error", "turn": 1}),
+            json!({"session": "sess/root:1", "subagent": "xai:3", "title": "Cancelled helper", "doing": "working", "turn": 1}),
+            json!({"session": "sess/root:1", "subagent": "xai:3", "doing": "cancelled", "turn": 1}),
+        ]
+    );
+    let sub_tool = host.told.iter().find(|it| it["method"] == "tool" && it["params"]["session"] == "xai:1").unwrap();
+    assert_eq!(sub_tool["params"]["title"], "host__draw");
+    let sub_msg = host.told.iter().find(|it| it["method"] == "message" && it["params"]["session"] == "xai:1").unwrap();
+    assert_eq!(sub_msg["params"]["text"], "Drawing ok.");
+    // State right after turn end has root done, agent-1 done, agent-2 error, and agent-3 cleared.
+    let state = host.told("state", json!({}));
+    let records = state["records"].as_array().unwrap();
+    assert!(
+        records.iter().all(|r| r["state"] != "working"),
+        "no finished or cancelled subagent stays working: {records:?}"
+    );
+    assert_eq!(records.len(), 3, "root + completed + failed; cancelled is gone: {records:?}");
+    host.call("close", json!({}));
+    assert_eq!(host.ended().0, 0);
+
+    // Resume replays `_x.ai/session/update` with history: true and leaves no active subagent.
+    let mut resumed = Host::started(Way::Headless, &[], json!({"session": {"id": "xai-earlier"}}));
+    let subagents: Vec<_> =
+        resumed.told.iter().filter(|it| it["method"] == "subagent").map(|it| it["params"].clone()).collect();
+    assert_eq!(
+        subagents,
+        vec![
+            json!({"session": "xai-earlier", "subagent": "xai:old", "title": "Check drawings", "doing": "working", "history": true}),
+            json!({"session": "xai-earlier", "subagent": "xai:old", "doing": "finished", "history": true}),
+        ]
+    );
+    let sub_tool =
+        resumed.told.iter().find(|it| it["method"] == "tool" && it["params"]["session"] == "xai:old").unwrap();
+    assert_eq!((&sub_tool["params"]["title"], &sub_tool["params"]["history"]), (&json!("host__draw"), &json!(true)));
+    let sub_msg =
+        resumed.told.iter().find(|it| it["method"] == "message" && it["params"]["session"] == "xai:old").unwrap();
+    assert_eq!((&sub_msg["params"]["text"], &sub_msg["params"]["history"]), (&json!("Looks right."), &json!(true)));
+    let records =
+        resumed.told.iter().rfind(|it| it["method"] == "state").unwrap()["params"]["records"].as_array().unwrap();
+    assert_eq!(records.len(), 1, "only root idle on resume: {records:?}");
+    resumed.call("close", json!({}));
+    assert_eq!(resumed.ended().0, 0);
+}
+
+#[test]
+fn grok_appended_prompt_goes_in_rules_and_stays_with_the_session_on_resume() {
+    let append = |text: &str, need: &str| json!({"system_prompt": {"mode": "append", "text": text, "need": need}});
+    let override_ = |text: &str, need: &str| json!({"system_prompt": {"mode": "override", "text": text, "need": need}});
+    let nothing = json!({});
+    let appends = json!({"systemPrompt": {}});
+
+    // New Grok 2.0.25 session with append sends _meta.rules and reports profile.
+    let first = Tried::of("grok", ["", "2.0.25"], &nothing, &[], &append("Be brief", "required"), &[]);
+    assert_eq!((first.source("system_prompt"), first.told("Be brief")), ("profile", vec!["meta"]));
+    assert_eq!(first.opens()[0]["params"]["_meta"], json!({"rules": "Be brief"}));
+    let fp = first.begun["fingerprint"].clone();
+
+    // Resume with matching fingerprint keeps profile.
+    let same = Tried::with(
+        "grok",
+        ["", "2.0.25"],
+        &json!({"loadSession": true}),
+        &[],
+        &append("Be brief", "required"),
+        Some(&json!({"id": "calm-otter", "fingerprint": fp})),
+        &[],
+    );
+    assert_eq!((same.source("session"), same.source("system_prompt")), ("given", "profile"));
+
+    // Resume with another policy's fingerprint or without a fingerprint reports system_prompt as none
+    // because Grok keeps the rules the session was created with.
+    for session in [
+        json!({"id": "calm-otter", "fingerprint": "0123456789abcdef", "need": "preferred"}),
+        json!({"id": "calm-otter", "need": "preferred"}),
+    ] {
+        let required = Tried::with(
+            "grok",
+            ["", "2.0.25"],
+            &json!({"loadSession": true}),
+            &[],
+            &append("Other", "required"),
+            Some(&session),
+            &[],
+        );
+        assert_eq!((required.source("system_prompt"), required.opens().len()), ("unmet", 0), "{session}");
+
+        let preferred = Tried::with(
+            "grok",
+            ["", "2.0.25"],
+            &json!({"loadSession": true}),
+            &[],
+            &append("Other", "preferred"),
+            Some(&session),
+            &[],
+        );
+        assert_eq!((preferred.source("session"), preferred.source("system_prompt")), ("none", "none"), "{session}");
+        let detail = preferred.begun["applied"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|it| it["requirement"] == "system_prompt")
+            .unwrap()["detail"]
+            .as_str()
+            .unwrap();
+        assert!(detail.contains("goes on with the one that the session was made with"), "{detail}");
+    }
+
+    // Moving from append to override still applies systemPromptOverride on resume.
+    let to_override = Tried::with(
+        "grok",
+        ["", "2.0.25"],
+        &json!({"loadSession": true}),
+        &[],
+        &override_("New override", "preferred"),
+        Some(&json!({"id": "calm-otter", "fingerprint": fp, "need": "preferred"})),
+        &[],
+    );
+    assert_eq!((to_override.source("session"), to_override.source("system_prompt")), ("none", "profile"));
+    assert_eq!(to_override.opens()[0]["params"]["_meta"], json!({"systemPromptOverride": "New override"}));
+
+    // Newer Grok without ACP reports expected on new session, and ACP systemPrompt wins over _meta.rules.
+    let newer = Tried::of("grok", ["", "2.1.0"], &nothing, &[], &append("Be brief", "required"), &[]);
+    assert_eq!((newer.source("system_prompt"), newer.told("Be brief")), ("expected", vec!["meta"]));
+    let by_acp = Tried::of("grok", ["", "2.1.0"], &appends, &[], &append("Be brief", "required"), &[]);
+    assert_eq!((by_acp.source("system_prompt"), by_acp.told("Be brief")), ("agent", vec!["protocol"]));
+    assert_eq!(by_acp.opens()[0]["params"].get("_meta"), None);
+}
+
 /// How the only request there was came to its end: who closed it, and to what.
 #[track_caller]
 fn closed(host: &Host) -> [&str; 2] {
@@ -1324,6 +1636,7 @@ impl Tried {
         let write = |name: &str, what: &Value| std::fs::write(root.join("cadenza").join(name), what.to_string());
         let files = r#"[ -n "$QWEN_SYSTEM_MD" ] && cat "$QWEN_SYSTEM_MD" 2>/dev/null; \
 if [ -n "$CODEX_CONFIG" ]; then f=$(printf '%s' "$CODEX_CONFIG" | sed -n 's/.*"model_instructions_file":"\([^"]*\)".*/\1/p'); [ -n "$f" ] && cat "$f" 2>/dev/null; fi; \
+if [ -n "$OPENCODE_CONFIG_CONTENT" ]; then f=$(printf '%s' "$OPENCODE_CONFIG_CONTENT" | sed -n 's/.*"instructions":\["\([^"]*\)".*/\1/p'); [ -n "$f" ] && cat "$f" 2>/dev/null; fi; \
 if [ -n "$VIBE_AGENT_PATHS" ]; then d=$(printf '%s' "$VIBE_AGENT_PATHS" | sed -n 's/^\["\([^"]*\)"\]$/\1/p'); [ -n "$d" ] && find "$d" -type f -exec cat {} + 2>/dev/null; fi"#;
         let own = "env | grep -E '^(CODEX_CONFIG|OPENCODE_[A-Z_]+|QWEN_SYSTEM_MD|VIBE_[A-Z_]+)='";
         let start =
@@ -1893,6 +2206,136 @@ fn with_docs_at(way: Way, name: &str, args: &[&str], policy: &Value) -> (Host, V
 
 const CLAUDE: [&str; 4] = ["--named", "@agentclientprotocol/claude-agent-acp", "--version", "0.119.2"];
 
+const ANTIGRAVITY: [&str; 4] = ["--named", "Antigravity ACP Server", "--version", "1.6.4"];
+/// The session of the subagent that the fake agent puts in front of the ids of calls.
+const CHILD: &str = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+
+/// As Antigravity says that it calls a tool of a server.
+fn antigravitys(server: &str, tool: &str) -> Value {
+    json!({"name": "call_mcp_tool", "rawInput": {"ServerName": server, "ToolName": tool}})
+}
+
+/// What the host was told by `method`, of each the field `field`.
+fn each(told: &[Value], method: &str, field: &str) -> Vec<Value> {
+    told.iter().filter(|told| told["method"] == method).map(|told| told["params"][field].clone()).collect()
+}
+
+#[test]
+fn what_antigravitys_subagent_calls_and_asks_for_is_told_as_its_own() {
+    let policy = json!({"approve": {"tools": {"docs": ["read"]}}});
+    let (mut host, _, config) = with_docs("agy", &ANTIGRAVITY, &policy);
+    host.call("release", json!({"accept": ["servers"]}));
+    let read = antigravitys("docs", "read");
+
+    let call = format!("{CHILD}:call_1");
+    let (request, by, chosen) = asked_for(&mut host, json!({"call": read, "ask": read, "id": call}));
+    // It is approved as one of the session's own is.
+    assert_eq!((&request["session"], &request["to"], &by), (&json!(CHILD), &json!("approve"), &json!("policy")));
+    assert_eq!(chosen, "0 allow_once");
+    assert_eq!(each(&host.told, "subagent", "subagent"), [CHILD]);
+    assert_eq!(each(&host.told, "tool", "session"), [CHILD]);
+    assert_eq!(each(&host.told, "tool", "id"), [call]);
+
+    // A colon makes no subagent of an id by itself.
+    host.told.clear();
+    host.seen = 0;
+    let (request, ..) = asked_for(&mut host, json!({"call": read, "ask": read, "id": "docs:call_2"}));
+    assert_eq!(request["session"], "sess/root:1");
+    assert_eq!(each(&host.told, "tool", "session"), ["sess/root:1"]);
+    host.call("close", json!({}));
+    assert_eq!(host.ended().0, 0);
+    std::fs::remove_dir_all(config).unwrap();
+}
+
+#[test]
+fn a_question_of_antigravitys_own_is_not_approved_whatever_it_says_that_it_calls() {
+    let policy = json!({"approve": {"tools": {"docs": ["read"]}}});
+    let (mut host, _, config) = with_docs("agy", &ANTIGRAVITY, &policy);
+    host.call("release", json!({"accept": ["servers"]}));
+    let read = antigravitys("docs", "read");
+    for id in ["interaction_1".to_owned(), format!("{CHILD}:interaction_2")] {
+        let (request, by, chosen) = asked_for(&mut host, json!({"call": read, "ask": read, "id": id}));
+        assert_eq!((&request["to"], &by, &*chosen), (&json!("host"), &json!("host"), "1 reject_once"), "{id}");
+        assert_eq!(request["tool"]["name"], Value::Null, "{id}");
+    }
+    host.call("close", json!({}));
+    assert_eq!(host.ended().0, 0);
+    std::fs::remove_dir_all(config).unwrap();
+}
+
+#[test]
+fn the_ids_of_another_agents_calls_say_nothing_but_which_call_it_is() {
+    let mut host = Host::started(Way::Headless, &[], json!({}));
+    let (request, ..) = asked_for(&mut host, json!({"id": format!("{CHILD}:call_1")}));
+    assert_eq!(request["session"], "sess/root:1");
+    assert_eq!(each(&host.told, "subagent", "subagent"), Vec::<Value>::new());
+}
+
+#[test]
+fn a_permission_that_antigravity_no_longer_waits_for_is_closed_once() {
+    let (mut host, config) = known_as("agy", &ANTIGRAVITY);
+    host.call("start", json!({"protocol": 1, "agent": {"name": "agy"}, "cwd": folder()}));
+    host.call("release", json!({}));
+    host.call("prompt", json!({"text": "stop an antigravity subagent"}));
+    let request = host.told("request", json!({"session": CHILD}));
+    host.call("cancel", json!({}));
+    host.told("request_closed", json!({"request": request["request"]}));
+    host.told("turn", json!({"ending": "cancelled"}));
+    assert_eq!(host.refused("answer", json!({"request": request["request"], "option": "yes"})), "closed");
+    assert_eq!(closed(&host), ["agent", "cancelled"]);
+    host.call("close", json!({}));
+    assert_eq!(host.ended().0, 0);
+    std::fs::remove_dir_all(config).unwrap();
+}
+
+#[test]
+fn antigravity_does_not_update_itself_and_what_is_temporary_goes_with_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (mut host, config) = known_as("agy", &[]);
+    host.call("start", json!({"protocol": 1, "agent": {"name": "agy"}, "cwd": folder()}));
+    host.call("release", json!({}));
+    host.turn("environment");
+    let environment: Value = serde_json::from_str(&words(&host.told)).unwrap();
+    assert_eq!(environment["AGY_CLI_DISABLE_AUTO_UPDATE"], "true");
+
+    host.told.clear();
+    host.seen = 0;
+    host.turn("temporary folder");
+    let folder = PathBuf::from(words(&host.told));
+    assert!(folder.as_os_str().len() < 40, "too long for the sockets made in it: {folder:?}");
+    assert_eq!(std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
+    assert!(folder.join("left").exists());
+    host.call("close", json!({}));
+    assert_eq!(host.ended().0, 0);
+    assert!(!folder.exists(), "it stays behind");
+    std::fs::remove_dir_all(config).unwrap();
+}
+
+#[test]
+fn what_the_person_has_set_for_antigravity_stands() {
+    let (_, config) = known_as("agy", &[]);
+    let own = config.join("temporary");
+    std::fs::create_dir_all(&own).unwrap();
+    let agents = json!({"agents": {"agy": {"command": fake_agent(), "env": {"TMPDIR": own}}}});
+    std::fs::write(config.join("cadenza/agents.json"), agents.to_string()).unwrap();
+    let env = [("XDG_CONFIG_HOME", config.to_str().unwrap()), ("AGY_CLI_DISABLE_AUTO_UPDATE", "0")];
+    let mut host = Host::begin_with(Way::Headless, &env);
+    host.call("start", json!({"protocol": 1, "agent": {"name": "agy"}, "cwd": folder()}));
+    host.call("release", json!({}));
+    host.turn("environment");
+    let environment: Value = serde_json::from_str(&words(&host.told)).unwrap();
+    assert_eq!(environment["AGY_CLI_DISABLE_AUTO_UPDATE"], "0");
+    host.told.clear();
+    host.seen = 0;
+    host.turn("temporary folder");
+    assert_eq!(PathBuf::from(words(&host.told)), own);
+    host.call("close", json!({}));
+    assert_eq!(host.ended().0, 0);
+    assert!(own.join("left").exists(), "what is the person's is not removed");
+    std::fs::remove_dir_all(config).unwrap();
+}
+
 /// As Claude says which tool it is.
 fn claudes(name: &str) -> Value {
     json!({"name": name, "_meta": {"claudeCode": {"toolName": name}}})
@@ -2273,4 +2716,157 @@ fn the_example_in_python_fills_in_a_form_with_and_without_a_terminal() {
         terminal.wait_screen(line);
     }
     assert_eq!(terminal.ended().0, 0);
+}
+
+/// What OpenCode announces, by which its subagents are told of in its own way.
+const CHILD_UPDATES: [&str; 2] =
+    ["--capabilities", r#"{"loadSession": true, "_meta": {"opencode/child-session-updates": true}}"#];
+
+#[test]
+fn opencode_child_session_updates_carry_state_tools_and_permissions_under_the_subagent() {
+    let mut host = Host::started(Way::Beside, &CHILD_UPDATES, json!({"policy": {"requests": {"permissions": "host"}}}));
+    let turn = host.call("prompt", json!({"text": "opencode subagents"}))["turn"].clone();
+    let asked = host.told("request", json!({"kind": "permission"}));
+    assert_eq!(asked["session"], "ses_child_1", "{asked}");
+    assert_eq!(asked["tool"]["id"], "ses_child_1:call_3", "{asked}");
+    assert_eq!(asked["tool"]["subagent"], json!(null), "already under the subagent session: {asked}");
+    host.terminal().wait("child blocked on permission", |held| {
+        held.records.get("agent-1").is_some_and(|record| record.state == "blocked")
+    });
+    host.call("answer", json!({"request": asked["request"], "option": "yes"}));
+    assert_eq!(host.told("turn", json!({"turn": turn, "state": "ended"}))["ending"], "finished");
+
+    let of = |method: &str| -> Vec<Value> {
+        host.told.iter().filter(|told| told["method"] == method).map(|told| told["params"].clone()).collect()
+    };
+    let subagents = of("subagent");
+    assert_eq!(
+        subagents,
+        [
+            json!({"session": "sess/root:1", "subagent": "ses_child_1", "title": "Shell Helper", "doing": "working", "turn": 1}),
+            json!({"session": "ses_child_1", "subagent": "ses_child_2", "title": "Inner Helper", "doing": "working", "turn": 1}),
+            json!({"session": "ses_child_1", "subagent": "ses_child_2", "title": "Inner Helper", "doing": "failed", "why": "Bad request", "turn": 1}),
+            json!({"session": "sess/root:1", "subagent": "ses_child_3", "title": "Stopped Helper", "doing": "working", "turn": 1}),
+            json!({"session": "sess/root:1", "subagent": "ses_child_3", "title": "Stopped Helper", "doing": "cancelled", "turn": 1}),
+            json!({"session": "sess/root:1", "subagent": "ses_child_1", "title": "Shell Helper", "doing": "finished", "turn": 1}),
+        ]
+    );
+    let tools = of("tool");
+    assert!(tools.iter().all(|tool| tool["session"] == "ses_child_1" && tool["subagent"].is_null()), "{tools:?}");
+    let said: Vec<_> =
+        of("message").into_iter().map(|it| (it["session"].clone(), it["by"].clone(), it["text"].clone())).collect();
+    assert_eq!(
+        said,
+        [
+            (json!("ses_child_1"), json!("thought"), json!("Checking.")),
+            (json!("ses_child_1"), json!("agent"), json!("Subagent done.")),
+            (json!("sess/root:1"), json!("agent"), json!("Main done")),
+        ]
+    );
+    host.terminal().wait_screen("[Shell Helper] Subagent done.");
+    host.terminal().wait_root("done Main done");
+    host.terminal().wait("child states final", |held| {
+        held.records.get("agent-1").is_some_and(|record| record.state == "done")
+            && held.records.get("agent-1/agent-2").is_some_and(|record| record.state == "error")
+            && !held.records.contains_key("agent-3")
+    });
+}
+
+#[test]
+fn opencode_subagent_permission_survives_the_end_of_the_main_turn() {
+    let mut host =
+        Host::started(Way::Headless, &CHILD_UPDATES, json!({"policy": {"requests": {"permissions": "host"}}}));
+    let turn = host.call("prompt", json!({"text": "opencode subagent after turn"}))["turn"].clone();
+    let asked = host.told("request", json!({"kind": "permission"}));
+    assert_eq!(asked["session"], "ses_child_bg", "{asked}");
+    assert_eq!(host.told("turn", json!({"turn": turn, "state": "ended"}))["ending"], "finished");
+    let closed_early = host.told.iter().any(|told| told["method"] == "request_closed");
+    assert!(!closed_early, "a subagent's permission survives the main turn ending: {:?}", host.told);
+    assert_eq!(host.call("answer", json!({"request": asked["request"], "option": "yes"})), json!({}));
+    assert_eq!(host.told("message", json!({"session": "ses_child_bg"}))["text"], "Bg allowed.");
+    let finished = host.told("subagent", json!({"subagent": "ses_child_bg", "doing": "finished"}));
+    assert_eq!(finished["session"], "sess/root:1");
+}
+
+#[test]
+fn opencode_child_session_replay_on_load_keeps_ids_and_leaves_nothing_active() {
+    let mut host = Host::begin(Way::Beside);
+    let begun = host.start(&["--child-history"], json!({"session": {"id": "calm-otter"}}));
+    assert_eq!(begun["session"], "calm-otter", "{begun}");
+
+    let history_subagents: Vec<_> =
+        host.told.iter().filter(|told| told["method"] == "subagent").map(|told| told["params"].clone()).collect();
+    assert_eq!(
+        history_subagents,
+        [
+            json!({"session": "calm-otter", "subagent": "ses_child_1", "title": "Shell Helper", "doing": "working", "history": true}),
+            json!({"session": "calm-otter", "subagent": "ses_child_1", "title": "Shell Helper", "doing": "finished", "history": true}),
+            json!({"session": "calm-otter", "subagent": "ses_child_old", "title": "Interrupted Helper", "doing": "working", "history": true}),
+        ]
+    );
+    let history_tool =
+        host.told.iter().find(|told| told["method"] == "tool" && told["params"]["session"] == "ses_child_1").unwrap();
+    assert_eq!(history_tool["params"]["id"], "ses_child_1:call_1");
+    assert_eq!(history_tool["params"]["history"], true);
+    assert_eq!(history_tool["params"]["subagent"], json!(null));
+    host.terminal().wait_screen("[Shell Helper] Past helper output.");
+    host.terminal()
+        .wait("only root idle after load", |held| held.records.len() == 1 && held.root().as_deref() == Some("idle"));
+
+    // A live follow-up on the same child session ID reuses it without duplicating.
+    host.call("release", json!({}));
+    assert_eq!(host.turn("opencode subagent followup"), "finished");
+    host.terminal().wait_screen("[Shell Helper] Round 2.");
+    host.terminal().wait("same child record finished", |held| {
+        held.records.get("agent-1").is_some_and(|record| record.state == "done")
+            && !held.records.contains_key("agent-2")
+            && !held.records.contains_key("agent-3")
+    });
+}
+
+#[test]
+fn opencode_append_prompt_uses_a_private_file_beside_the_persons_config_and_switches_to_acp() {
+    let config = std::env::temp_dir().join(format!("cadenza-opencode-append-{}", std::process::id()));
+    std::fs::create_dir_all(config.join("cadenza")).unwrap();
+    let agents = json!({"agents": {"opencode": {"command": fake_agent(), "args": ["--named", "OpenCode", "--version", "2.6.7"]}}});
+    std::fs::write(config.join("cadenza/agents.json"), agents.to_string()).unwrap();
+
+    let user_cfg = r#"{"model":"sim/one","instructions":["/user/extra.md"]}"#;
+    let mut host = Host::begin_with(
+        Way::Headless,
+        &[("XDG_CONFIG_HOME", config.to_str().unwrap()), ("OPENCODE_CONFIG_CONTENT", user_cfg)],
+    );
+    let policy = json!({"system_prompt": {"mode": "append", "text": "Be brief."}});
+    let begun =
+        host.call("start", json!({"protocol": 1, "agent": {"name": "opencode"}, "cwd": folder(), "policy": policy}));
+    assert_eq!(begun["applied"][0]["requirement"], "system_prompt", "{begun}");
+    assert_eq!(begun["applied"][0]["source"], "profile", "{begun}");
+    host.call("release", json!({}));
+
+    host.turn("environment");
+    let environment: Value = serde_json::from_str(&words(&host.told)).unwrap();
+    let content: Value = serde_json::from_str(environment["OPENCODE_CONFIG_CONTENT"].as_str().unwrap()).unwrap();
+    let instructions = content["instructions"].as_array().unwrap();
+    assert_eq!(content["model"], "sim/one");
+    assert_eq!(instructions.len(), 2, "{content}");
+    assert_eq!(instructions[0], "/user/extra.md");
+    let file = PathBuf::from(instructions[1].as_str().unwrap());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Be brief.");
+    assert_eq!(environment.get("OPENCODE_CONFIG_DIR"), None, "the person's settings stay");
+
+    host.call("close", json!({}));
+    assert_eq!(host.ended().0, 0);
+    assert!(!file.exists(), "the private file is removed when the session ends");
+    std::fs::remove_dir_all(config).unwrap();
+
+    // When a future OpenCode announces ACP systemPrompt (append), it restarts and sends it over ACP alone.
+    let appends = json!({"systemPrompt": {}});
+    let tried = Tried::of("opencode", ["OpenCode", "9.0.0"], &appends, &[], &policy, &[]);
+    assert_eq!((tried.source("system_prompt"), tried.starts.len()), ("agent", 2));
+    assert_eq!(tried.told("Be brief."), ["protocol"]);
+
+    // Newer OpenCode without ACP announcement uses the private instructions file as `expected`.
+    let newer = Tried::of("opencode", ["OpenCode", "2.7.0"], &json!({}), &[], &policy, &[]);
+    assert_eq!((newer.source("system_prompt"), newer.starts.len()), ("expected", 1));
+    assert_eq!(newer.told("Be brief."), ["start"]);
 }

@@ -1,6 +1,6 @@
 # Evaluation
 
-What was tried with Cadenza, on which versions, and what came out. The runs are from 20 to 25 December 2026, on
+What was tried with Cadenza, on which versions, and what came out. The runs are from 20 to 26 December 2026, on
 macOS and Apple silicon.
 
 For the short answer, agent by agent, see the [agent capability matrix](COMPATIBILITY.md#agent-capability-matrix).
@@ -125,7 +125,16 @@ server once and to answer only with the value it returned.
 | Resumed in a new process | full history, the name from the first prompt, no command run again |
 
 Muse's help explains the missing question: a model approves the calls (`--approval-judge`, on by default). `muse acp`
-does not accept the option that turns it off.
+does not accept the option that turns it off, but it reads `MUSE_DISABLE_APPROVAL_JUDGE=1` from its environment.
+
+**With that variable,** Muse 1.5.5, directly over ACP on the account, 25 December, in “Ask before unmatched actions”:
+
+- It asked for a tool of the test MCP server and for a shell command. What was refused with `reject_once` did not run,
+  and what was allowed with `allow_once` ran once.
+- The tool call names a server's tool in ACP's `name`, as `mcp__probe__ping`. The request itself has only the call's ID.
+- `muse acp -c reasoning_effort="low"` starts, but nothing over ACP or in Muse's export shows which effort was used. So
+  Cadenza does not offer it.
+- Muse's settings, sign-in and list of trusted folders were the same afterwards.
 
 **Grok 2.0.25** with `grok-4.7` opened the session and started the test server, but the account had reached its usage
 limit. One later turn went through: it ran `touch` without asking and created the file. The others ended with `failed`
@@ -235,9 +244,10 @@ By default OpenCode does not ask. The permission results above use such rules, a
 - **MCP servers are shared by all sessions of a process.** A session created with an empty list used the server given to
   another one in the same folder. Cadenza gives the same list to every session of a process. A new process without the
   server no longer had it.
-- **Subagents** share the main session's ID. Cadenza [tells their text apart](#subagents), but their tools and requests
-  are shown as the main agent's. According to the code, Esc and the end of the turn also cancel a subagent's open
-  request; this was not reproduced with OpenCode.
+- **Subagents** report their own start, tools, thoughts, text, nested children, permissions and end through
+  `opencode/session/child_update` once the client announces `clientCapabilities._meta["opencode/child-session-updates"]`
+  (see [Subagents](#subagents)). A subagent's permission request now stays open under the subagent's session after the
+  main turn ends.
 
 ## Driven by another program
 
@@ -280,9 +290,12 @@ Forms refused were compared with forms sent to the host, with a simulated model 
 - **Permissions** for a tool of the host were asked for in the same way, and the tool ran after approval.
 - **Claude** no longer offers `AskUserQuestion` to the model. The other tools stayed the same, as they did with every
   agent. According to the adapter's code, it also stops offering to retry on another model when the first one declines.
-- **A form asked for by an MCP server** reaches the host only with Claude and Codex. With forms refused, Claude declines
-  it and Codex cancels it, without the host. Antigravity and Grok cancel it either way, and Kimi, Qwen 0.21.10 and Vibe
-  do not support it.
+- **A form asked for by an MCP server** reaches the host with Claude, Codex and Grok (25 December, through
+  `_x.ai/mcp/elicit`). With Grok, the server receives `accept` with the filled content, `decline` when declined or when
+  `timeout` runs out, `cancel` or `decline` when the turn is cancelled (depending on whether `session/cancel` reaches
+  Grok first), and `cancel` with `"forms": "refuse"` without asking anyone. With forms refused, Claude declines it and
+  Codex cancels it, without the host. Antigravity cancels it either way, and Kimi, Qwen 0.21.10 and Vibe do not support
+  it.
 - **OpenCode** tells the server that it takes forms, but does not pass them on. The turn waits until it is cancelled.
 - **Devin and Muse** were only greeted. What they do without forms during a turn was not tried.
 
@@ -402,7 +415,7 @@ What the [report](crates/cadenza-host/README.md#the-report) says for each requir
 
 | Requirement | `agent` | `profile` | `none` |
 |---|---|---|---|
-| Prompt added | Claude, Codex | Antigravity, Vibe | the others |
+| Prompt added | Claude, Codex | Antigravity, Grok, OpenCode, Vibe | the others |
 | Prompt replaced | Claude | Codex, Grok, OpenCode, Qwen | the others |
 | Only the host's tools | – | Claude, OpenCode, Qwen, Vibe | the others |
 | Without the user's settings, without the project's | – | Claude, OpenCode, Qwen | the others |
@@ -412,7 +425,9 @@ The report was compared with the requests that reached the model, for all but De
 - **Without a policy**, as a control, the user's rules reached the model with every agent, and the project's with all
   but Grok and Vibe. The agent's own shell command, called by the model, ran with every one.
 - **The host's prompt** reached the model exactly where the report says `agent` or `profile`, also after resuming in a
-  new process.
+  new process. With Grok 2.0.25 (25 December), an added prompt goes in `_meta.rules` (appended inside `<human_rules>`),
+  keeping Grok's own instructions, the user's rules and, when the folder is trusted, the project's rules, without
+  writing files; secondary requests for the session title and dashboard summary go without it.
 - **Where tools are `none`** and were asked for with `"need": "preferred"`, Codex (which had full access in the test
   profile) and Grok still ran their own command. Antigravity and Kimi do ask first, and Cadenza refused every request,
   so not even the allowed tool ran.
@@ -429,6 +444,16 @@ The report was compared with the requests that reached the model, for all but De
 | A host's server that does not start | `given`; prompts wait for the host to accept |
 | Rules of the user and the project, skills from three places, a file given through `OPENCODE_CONFIG` | none in the requests. In the control run, without a policy, all of them appeared. |
 | A synthetic key saved with `opencode auth login` | reached the provider, so sign-in is kept |
+
+**OpenCode 2.6.7 with `append`** (25 December, simulated model): Cadenza writes the prompt to a private temporary file
+and passes its path in `OPENCODE_CONFIG_CONTENT.instructions`.
+
+- Alone, OpenCode's own prompt, the host's prompt, the user's and project's rules, and the user's existing
+  `OPENCODE_CONFIG_CONTENT` (including its own `instructions` entries) all reached the model, with no files written in
+  the project or settings. The separate `title` request went without the host's prompt, so the report notes it.
+- Together with `inherit: {}` and `tools`, personal and project rules and the user's `OPENCODE_CONFIG_CONTENT` were
+  left out, `title` was disabled, and OpenCode's own prompt and the host's prompt reached the model once.
+- `probe/verify.py` passed all seven OpenCode checks, including `append` alone and resumed.
 
 Why some limits exist:
 
@@ -482,12 +507,20 @@ stops with `session: none`. With `"need": "preferred"`:
 | Agent | Prompt at the model, after moving to another prompt | After moving to no policy |
 |---|---|---|
 | OpenCode 2.6.7 · Antigravity 1.6.3 · Qwen 0.21.10 and 0.31.0 · Vibe 3.2.7 | the new one | the agent's own |
-| Codex, adapter 2.17.0, with `override` · Grok 2.0.25 | the new one | still the host's old one |
-| Claude, adapter 0.119.2, both ways · Codex with `append` | still the old one, reported as `none` | still the old one |
+| Codex, adapter 2.17.0, with `override` · Grok 2.0.25, with `override` | the new one | still the host's old one |
+| Claude, adapter 0.119.2, both ways · Codex with `append` · Grok 2.0.25, with `append` | still the old one, reported as `none` | still the old one |
+
+- **Grok with `append` (25 December):** moving from no policy or from `override` to `append` also keeps the session's
+  original prompt, reported as `none`; moving from `append` to `override` replaces it, reported as `profile`.
 
 - **Tools** were those of the new policy with Claude, OpenCode and Qwen. With Vibe that holds only if the first policy
   was strict too; otherwise its report says `none`.
 - **From no policy to a strict one,** the user's and the project's rules stayed in the history with Claude and OpenCode.
+- **OpenCode 2.6.7 with `append`** (`OPENCODE_CONFIG_CONTENT.instructions`, 25 December): OpenCode keeps the first
+  turn's instructions in the initial system message for prompt-cache stability. Moving to another `append` prompt, to
+  `override`, or to no policy adds a `<system-update>` message withdrawing the earlier instructions file and, for
+  `append`, introducing the new one; the earlier text stays in the first system message. Moving from `override` to
+  `append` replaces the base prompt with OpenCode's own and delivers the new instructions in `<system-update>`.
 - Kimi has nothing to change, since it takes neither a prompt nor a list of tools. Devin and Muse were not tried.
 
 ## Checks for the capability matrix
@@ -632,24 +665,73 @@ Claude's: `question_0` for the choices and `question_0_custom` for the user's ow
 `timeout` treat it like any other form. With `"forms": "refuse"` the model is still offered the tool, and reads that it
 failed.
 
-Grok waits 30 minutes for the answer, unless its own settings say otherwise, and then goes on as if it was declined. It
-does not take the question back over ACP, so the form stays open until the turn ends.
+Grok waits 30 minutes for the answer, unless its own settings say otherwise (`toolset.ask_user_question.timeout_secs`),
+and then goes on as if it was declined. It sends `interaction_resolved` with `tool_call_id` in
+`_x.ai/session_notification` (twice on timeout); Cadenza closes the open form once as cancelled by the agent, and any
+answer sent after gets `closed`.
 
 A form asked for by an MCP server is [another matter](#what-the-agent-may-ask-for). Qwen 0.31.0, not listed there,
 answers the server with “Method not found”.
+
+**What is said besides a label.** A field or a choice of a form may have a `description`. 25 December, Claude adapter
+0.119.2, two questions from the simulated model: each question's text is only in the description of its field, and the
+notes on the options are in theirs. Both texts and all the notes reached the host as `detail`, and were on the screen:
+the text of each question under its field, the notes of the choices under the field being filled in. The tool call above
+the form also listed the two texts, apart from the fields. Grok's `description` of an option goes the same way (tried
+with a unit test, not with Grok).
+
+### Devin's bypass option and cloud forms
+
+Not tried with Devin, which needs a real account. What it sends was taken from the code of T3 Code (e4be48b9) and Orca
+(0255b727), and from the strings in Devin 3000.18.13, and tried with the agent of the tests:
+
+- **`plan_bypass`**, one of the `allow_once` answers to leaving plan mode. The host got only the other answers, and
+  could not choose it; with no answer in time, or with permissions refused, the answer was `reject_once`. The user can
+  choose it in the terminal.
+- **A form with `_meta` keys `cognition.ai/cloudSetup…`**, which asks for secrets, got a protocol error. Neither the host
+  nor the user was asked. Orca also refuses every other Devin form that is not one of its `ask_user_question`; Cadenza
+  shows those.
 
 ### Subagents
 
 | Agent | What the host sees |
 |---|---|
 | Claude, Codex | the subagent with its title and state, and its text apart |
-| OpenCode, Qwen 0.21.10 and 0.31.0 | its title and its text apart. No state; its tools and permission requests are under the main session, with OpenCode marked as `subagent`. |
-| Grok | its text and its tools apart, without title or state, which Grok sends in notifications of its own. Its requests are under the main session, marked as `subagent`. |
-| Antigravity, Kimi | a tool that runs; with Kimi, its result is the tool's |
+| OpenCode 2.6.7 | its title, state, tools, thoughts, text, nested subagents and permission requests under its own session |
+| Qwen 0.21.10 and 0.31.0 | its title and its text apart. No state; its tools and permission requests are under the main session. |
+| Grok | its title, state (started, completed, failed, cancelled), tools and text apart, from `_x.ai/session_notification` during a turn and `_x.ai/session/update` on resume (25 December). Its permission requests are under the main session, marked as `subagent`. |
+| Antigravity | a tool that runs, and the subagent's tool calls and permission requests [under the subagent](#antigravity-164-subagents-questions-and-process). Its text is not sent. |
+| Kimi | a tool that runs, and its result is the tool's |
 | Vibe | a tool that runs, “Starting helper”, without the subagent's result. Its model starts one from code. |
 
-OpenCode and Qwen send a subagent's text under the main session, with a mark in `_meta`. Cadenza did not read the mark
-and mixed this text with the agent's answer, `done` included. It does now, and a test covers it.
+Qwen sends a subagent's text under the main session, with a mark in `_meta`. Cadenza reads that mark so it is not mixed
+with the agent's answer, `done` included, and a test covers it.
+
+**OpenCode 2.6.7** (25 December, simulated model, through `cadenza-acp --headless` and directly over ACP): when the
+client announces `clientCapabilities._meta["opencode/child-session-updates"] = true`, OpenCode sends
+`opencode/session/child_update` notifications with `parentSessionId`, `childSessionId`, `title`, status changes
+(`created`, `running`, `completed`, `interrupted`, `failed` with `error.message`) and inner updates (`tool_call`,
+`tool_call_update`, `agent_thought_chunk`, `agent_message_chunk`). Permission requests still arrive under the root
+`sessionId` with `toolCall._meta["opencode/child-session"]`, which Cadenza attributes to the child session.
+
+- Checked on OpenCode 2.6.7: a subagent's permission request survived the end of the main turn and completed after
+  `allow_once`; `reject_once` ended the subagent as `cancelled` (`interrupted`); a simulated 400 error ended it as
+  `failed` with its message; a depth-2 nested subagent reported under `agent-1/agent-2`; and a new subagent started
+  after `session/load` reported the same way.
+- On `session/load`, OpenCode 2.6.7 replayed only the main session's updates (no `opencode/session/child_update`), and
+  reusing a pre-load child by `sessionID` in a new process emitted no `opencode/session/child_update` (in the same
+  process, a follow-up round did). Replay of `opencode/session/child_update` during `session/load`, including an
+  unfinished `running` child and a live follow-up on the same child ID, was checked with the simulated agent: IDs and
+  titles match, nothing is duplicated, and nothing stays active after load.
+- Sending `clientCapabilities._meta["opencode/child-session-updates"] = true` was checked with Antigravity, Claude,
+  Codex, Grok, Kimi, Qwen and Vibe with no error or change in behaviour (Devin and Muse were not tried).
+
+### A model call that is tried again
+
+25 December, Vibe 3.2.7, simulated model that answered 429 or 500 once. Vibe sends `_session/retrying` with `sessionId`,
+`category` (`rate_limited`, `server_error`) and `detail` (`HTTP 429`, `HTTP 500`), and asks the model again by itself.
+Through Cadenza, with the 429, the host got a `notice` and the terminal showed “Trying the model again: HTTP 429”. The
+prompt was in each later request to the model once. The other agents were not tried.
 
 ## New versions of an agent
 
@@ -820,6 +902,32 @@ with spaces, diacritics, `#` and `%`, one that is ignored and one outside the fo
   code was identical to the original, and a file copied with its icon, as Finder does, was sent as a file.
 - **The file list** took 0.2 s in a project with 41,127 files. It stops at 100,000.
 
+## Antigravity 1.6.4: subagents, questions and process
+
+25 and 26 December, with a simulated model that made the main session start a subagent. Seen over ACP, and then
+through `cadenza-acp --headless`.
+
+- **A subagent's calls and permission requests** arrive under the main session. Their id is `<session of the
+  subagent>:<id of the call>`. The calls of the main session have no such front: they are a UUID alone, or the id the
+  model gave. Cadenza shows them under the subagent, and `approve` still approves a tool of the host's server there.
+  The text of the subagent is not sent, and a subagent of a subagent has only its own id in front.
+- **After `session/load`** nothing of the subagent is sent again: only the main session's history, with the
+  `invoke_subagent` call. `session/list` names the main session alone.
+- **Cancelling while a subagent's permission was asked:** Antigravity marked the call `failed` and ended the turn as
+  `cancelled`, but never withdrew the request. Cadenza closes it then: the person and the host are told once, and a
+  later answer gets `closed`.
+- **`interaction_` requests:** none came up, with its `ask_question` tool (which uses a form, or plain words when
+  forms are not offered) nor in plan mode. That Cadenza never approves one was checked with the simulated agent only.
+- **The provider fails** (errors 500 and 429): the turn ends with `end_turn` and the error is the text of the answer,
+  so the host is told `finished`. With 429 this took 149 seconds, after 12 requests.
+- **The temporary folder** was the one in `TMPDIR` for the commands of the main session and of subagents. Antigravity
+  itself talks to its worker over a port on this computer, and worked with a `TMPDIR` of 250 bytes. Cadenza's own is
+  short all the same, so that sockets that commands make in it fit in the 104 bytes of macOS.
+- **What is left behind.** After `close`, a closed input, `SIGINT`, `SIGTERM`, `SIGHUP` or `SIGKILL` of Cadenza, no
+  process of Antigravity or of its commands was left, and the folder was gone, except after `SIGKILL`. When `agy`
+  itself was killed, the command it was running went on: Antigravity gives each its own process group, and Cadenza
+  cannot tell which were its own.
+
 ## Agent behaviour worth knowing
 
 These belong to the agents, not to Cadenza:
@@ -852,12 +960,13 @@ These belong to the agents, not to Cadenza:
 - **On real accounts, for Antigravity, Claude and Codex:** refusing, cancelling and the rest of the full flow. Under a
   policy: refusing, cancelling and resuming, a Claude turn after the connectors were turned off, and what the account
   brings with other agents.
-- **Grok's replaced prompt** on a real account.
+- **Grok's added and replaced prompt** on a real account.
 - **Muse and Devin** in the configuration comparison, since they could not be connected to a simulated model.
 - **Attachments** with Muse, and with a real model for all but Devin and OpenCode.
 - **The browser** with Muse, and with a real model for all but Devin, OpenCode and Vibe.
 - **Controlling the screen**, by an agent itself or through an MCP server.
 - **Questions, forms and subagents** with Devin and Muse.
+- **Devin's `plan_bypass` and cloud forms,** and what Devin does after its form is refused.
 - **Other paths:** a sign-in carried through to the end with a real agent, an expired one with OpenCode, and a model or
   effort value refused by a real agent.
 - **Terminals:** the graphical Rex app, another terminal with OSC 7577, and bringing a session back on a real account.

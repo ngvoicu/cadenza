@@ -39,12 +39,11 @@ pub struct Setup {
     pub resume: Option<Resume>,
     /// What another program wants of it, if one drives it.
     pub drive: Option<Drive>,
-    /// What the agent reads in place of the person's own, if anything.
+    /// What the agent reads in place of the person's own, or writes its temporary files in, if anything.
     pub folders: Vec<PrivateFolder>,
 }
 
-/// What an agent reads in place of the person's own: a folder that nobody writes to, there for as
-/// long as this is.
+/// A folder of the agent's that only this user can read, there for as long as this is.
 pub struct PrivateFolder(PathBuf);
 
 impl PrivateFolder {
@@ -54,16 +53,30 @@ impl PrivateFolder {
         std::env::temp_dir().join(format!("cadenza-{}-{}", process::id(), now.as_nanos()))
     }
 
-    /// At `path`, with `files` in it by their names.
+    /// What an agent reads in place of the person's own: nobody writes to it. At `path`, with `files`
+    /// in it by their names.
     pub fn new(path: PathBuf, files: &[(&str, String)]) -> io::Result<Self> {
         platform::make_closed_folder(&path, files)?;
+        Ok(Self(path))
+    }
+
+    /// An empty one for the temporary files of an agent, in the folder `theirs` for such files. Its path
+    /// is short, as that of a socket made there cannot be long: the folder that macOS gives each person
+    /// has a long one, so this is made in `/tmp` in place of that one.
+    pub fn temporary(theirs: &Path) -> io::Result<Self> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let is_of_macos = theirs.ends_with("T")
+            && ["/var/folders", "/private/var/folders"].iter().any(|folders| theirs.starts_with(folders));
+        let within = if is_of_macos { Path::new("/tmp") } else { theirs };
+        let path = within.join(format!("cdz-{:x}-{:x}", process::id(), now.subsec_nanos()));
+        platform::make_private_folder(&path)?;
         Ok(Self(path))
     }
 }
 
 impl Drop for PrivateFolder {
     fn drop(&mut self) {
-        platform::remove_closed_folder(&self.0).ok();
+        platform::remove_private_folder(&self.0).ok();
     }
 }
 
@@ -81,6 +94,27 @@ impl Process {
 }
 
 impl Setup {
+    /// Adds what Antigravity is started with whatever is wanted of it, unless the person has set it:
+    /// it is not to update itself while it runs, and it has a temporary folder of its own, which goes
+    /// with it. Any other agent is left as it is.
+    pub fn contain(&mut self) -> io::Result<()> {
+        const NO_UPDATE: &str = "AGY_CLI_DISABLE_AUTO_UPDATE";
+        // The temporary folder that the system sets for every program is not taken for one of theirs.
+        const TEMPORARY: &str = "TMPDIR";
+        if self.agent.name != "agy" {
+            return Ok(());
+        }
+        if std::env::var_os(NO_UPDATE).is_none() {
+            self.agent.env.entry(NO_UPDATE.to_owned()).or_insert_with(|| "true".to_owned());
+        }
+        if !self.agent.env.contains_key(TEMPORARY) {
+            let folder = PrivateFolder::temporary(&std::env::temp_dir())?;
+            self.agent.env.insert(TEMPORARY.to_owned(), folder.0.to_string_lossy().into_owned());
+            self.folders.push(folder);
+        }
+        Ok(())
+    }
+
     /// Starts the agent in `cwd`, which tells what it says by `tell`.
     pub fn begin(self, cwd: PathBuf, tell: impl Fn(Event) + Send + Sync + 'static) -> (Engine, Process) {
         let mut agent = self.agent;
@@ -227,6 +261,31 @@ mod tests {
 
     fn launch(args: &[&str]) -> Result<Launch, String> {
         Launch::from_args(args.iter().map(OsString::from), &agents())
+    }
+
+    #[test]
+    fn what_is_temporary_is_where_the_person_wants_it_and_goes_even_if_a_command_closed_it() {
+        let theirs = PrivateFolder::temporary(Path::new("/var/folders/ab/cd/T/")).unwrap();
+        assert_eq!(theirs.0.parent(), Some(Path::new("/tmp")));
+        assert_eq!(
+            PrivateFolder::temporary(Path::new("/private/var/folders/ab/cd/T")).unwrap().0.parent(),
+            Some(Path::new("/tmp"))
+        );
+        let folder = PrivateFolder::temporary(&theirs.0).unwrap();
+        let path = folder.0.clone();
+        assert_eq!(path.parent(), Some(&*theirs.0));
+        // As a command may leave it: a file in a folder that nobody can write to, and a link to elsewhere.
+        std::fs::write(theirs.0.join("kept"), "").unwrap();
+        std::fs::create_dir_all(path.join("a/b")).unwrap();
+        std::fs::write(path.join("a/b/file"), "").unwrap();
+        std::os::unix::fs::symlink(&theirs.0, path.join("a/link")).unwrap();
+        for closed in ["a/b", "a"] {
+            let mut permissions = std::fs::metadata(path.join(closed)).unwrap().permissions();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(path.join(closed), permissions).unwrap();
+        }
+        drop(folder);
+        assert!(!path.exists() && theirs.0.join("kept").exists());
     }
 
     #[test]

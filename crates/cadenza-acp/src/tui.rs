@@ -86,13 +86,15 @@ fn run_in(terminal: &mut DefaultTerminal, session: Session) -> io::Result<Ended>
             }
             let Some(chosen) = agents.pop() else { return Ok(Ended::default()) };
             let chosen = launch.insert(chosen);
-            Setup {
+            let mut setup = Setup {
                 agent: chosen.agent.clone(),
                 servers,
                 resume: chosen.resume.clone(),
                 drive: None,
                 folders: Vec::new(),
-            }
+            };
+            setup.contain()?;
+            setup
         }
         Session::Hosted(hosted) => {
             let hears = sender.clone();

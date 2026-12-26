@@ -328,6 +328,7 @@ impl Engine {
         let row = |text: &str, at: usize, chosen: Option<usize>| Row {
             text: text::line(text),
             is_current: Some(at) == chosen,
+            details: Vec::new(),
         };
         let (asks, said, call, rows, problem) = match &prompt.panel {
             Panel::Permission { call, options, chosen, .. } => {
@@ -488,13 +489,21 @@ impl Engine {
         let turn = self.turn.map(|(turn, _)| turn);
         self.happened(|| Happening::Told { session: session.clone(), turn, update: update.clone() });
         // What is told of a session before it is open has happened long ago: it is shown, and
-        // changes nothing of what is so now.
+        // changes nothing of what is so now. Still note a subagent's title so its history shows it.
         if self.session.is_open() {
             self.session.apply(session, &update);
+        } else if let Update::Subagent { session: child, title, .. } = &update {
+            let known = Update::Subagent { session: child.clone(), title: title.clone(), doing: None };
+            self.session.apply(session, &known);
         }
         self.transcript.apply(session, &self.session, &update);
-        // What it asked before it was stopped is answered as cancelled, by being dropped.
-        if let Update::Subagent { session: child, doing: Some(Doing::Ended(Ending::Cancelled)), .. } = &update {
+        // What it asked before it was stopped or failed is answered as cancelled, by being dropped.
+        if let Update::Subagent {
+            session: child,
+            doing: Some(Doing::Ended(Ending::Cancelled | Ending::Failed(_))),
+            ..
+        } = &update
+        {
             self.close(By::Agent, Outcome::Cancelled, |prompt, _| prompt.wait.session.as_ref() == Some(child));
         }
         if self.session.id().is_some_and(|own| own != session) {
@@ -1424,6 +1433,12 @@ mod tests {
 
         engine.hear(subagent("a", "b", Doing::Ended(Ending::Cancelled)));
         assert_eq!((a.try_recv(), b.try_recv()), (Err(TryRecvError::Empty), Err(TryRecvError::Disconnected)));
+        engine.hear(subagent("a", "c", Doing::Working));
+        let (ask, c) = permission(4, "c");
+        engine.hear(ask);
+        engine.hear(subagent("a", "c", Doing::Ended(Ending::Failed("No".to_owned()))));
+        assert_eq!((a.try_recv(), c.try_recv()), (Err(TryRecvError::Empty), Err(TryRecvError::Disconnected)));
+        engine.hear(subagent("a", "c", Doing::Ended(Ending::Cancelled)));
         assert_eq!(engine.records().len(), 2, "the session's and that of the one that still asks");
         engine.answer(Key::Down);
         engine.answer(Key::Confirm);
@@ -1482,6 +1497,23 @@ mod tests {
         engine.hear(Event::Update("b".into(), said(Speaker::Agent, "Before")));
         engine.hear(Event::Opened("b".into(), Vec::new()));
         assert_eq!(words(&engine), ["Before"]);
+    }
+
+    #[test]
+    fn a_replayed_subagent_keeps_its_title_in_history_and_does_not_stay_active() {
+        let (mut engine, _) = opened();
+        engine.open(Some("earlier".into())).unwrap();
+        let started =
+            Update::Subagent { session: "child".into(), title: Some("Helper".to_owned()), doing: Some(Doing::Working) };
+        engine.hear(Event::Update("earlier".into(), started));
+        engine.hear(Event::Update("child".into(), said(Speaker::Agent, "Past words")));
+        engine.hear(Event::Opened("earlier".into(), Vec::new()));
+
+        let entries = engine.transcript().entries();
+        let entry = entries.iter().find(|entry| entry.text == "Past words").unwrap();
+        assert_eq!(entry.of.as_deref(), Some("Helper"));
+        assert_eq!(engine.records().len(), 1, "only root is in records; replayed child is not active");
+        assert_eq!(root(&engine), "idle");
     }
 
     #[test]
@@ -1598,11 +1630,18 @@ mod tests {
             extensions: Vec::new(),
         });
         engine.hear(Event::Update("s".into(), said(Speaker::Person, "Mend it")));
+        engine.hear(Event::Update(
+            "s".into(),
+            Update::Subagent { session: "c".into(), title: Some("Reviewer".to_owned()), doing: Some(Doing::Working) },
+        ));
+        engine.hear(Event::Update("c".into(), said(Speaker::Agent, "Checked")));
         engine.hear(Event::Update("s".into(), said(Speaker::Agent, "Done")));
         assert_eq!(root(&engine), "none");
         assert_eq!(why(engine.say(By::Person, "Go", Vec::new())), "fake is not ready yet.");
         engine.hear(Event::Opened("s".into(), Vec::new()));
-        assert_eq!((root(&engine), engine.transcript().entries().len()), ("idle".to_owned(), 3));
+        assert_eq!((root(&engine), engine.transcript().entries().len()), ("idle".to_owned(), 4));
+        assert_eq!(engine.transcript().entries()[2].of.as_deref(), Some("Reviewer"));
+        assert_eq!(engine.records().len(), 1, "replayed subagents are not active now");
 
         engine.open(None).unwrap();
         assert_eq!(told.take()[1..], [Command::Close("s".into()), Command::Open(None, Terms::default())]);

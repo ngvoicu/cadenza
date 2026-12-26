@@ -6,7 +6,9 @@ mod unix;
 use std::path::PathBuf;
 
 #[cfg(unix)]
-pub use unix::{ask_terminal, connect, make_closed_folder, program, remove_closed_folder, watch_for_end};
+pub use unix::{
+    ask_terminal, connect, make_closed_folder, make_private_folder, program, remove_private_folder, watch_for_end,
+};
 
 #[cfg(not(unix))]
 compile_error!("cadenza-acp runs on macOS and Linux so far: on Windows its terminal is still to be written");

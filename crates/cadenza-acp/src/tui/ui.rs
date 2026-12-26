@@ -229,6 +229,8 @@ fn lay_prompt(app: &mut App, agent: &AgentProfile, width: u16, most: usize) -> (
         let marked = choice.is_current && has_keys;
         let (mark, style) = if marked { ("→", Style::new().fg(theme::ACCENT)) } else { (" ", Style::new()) };
         rows.extend(lay(&format!("{mark} {}", choice.text), style));
+        let muted = Style::new().fg(theme::MUTED);
+        rows.extend(choice.details.iter().flat_map(|detail| lay(&format!("    {detail}"), muted)));
         current = current.or(marked.then(|| rows.len() - 1));
     }
     let runs = runs.map(|with| sign_in::preview(agent, with)).unwrap_or_default();

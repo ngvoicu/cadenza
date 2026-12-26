@@ -20,6 +20,8 @@ pub struct Form {
 pub struct Field {
     pub name: String,
     pub label: String,
+    /// What is said of it besides its label; empty when nothing is.
+    pub detail: String,
     pub is_required: bool,
     pub input: Input,
 }
@@ -43,6 +45,8 @@ pub enum Holds {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Choice {
     pub label: String,
+    /// What is said of it besides its label; empty when nothing is.
+    pub detail: String,
     pub value: Value,
 }
 
@@ -83,6 +87,8 @@ pub enum Outcome {
 pub struct Row {
     pub text: String,
     pub is_current: bool,
+    /// What is said of it, each to be shown on a line of its own under it.
+    pub details: Vec<String>,
 }
 
 const SEND: &str = "Send";
@@ -142,12 +148,19 @@ impl Form {
     }
 
     pub fn rows(&self) -> Vec<Row> {
-        let fields = self.fields.iter().map(|field| {
+        let fields = self.fields.iter().enumerate().map(|(at, field)| {
             let mark = if field.is_required { "*" } else { "" };
-            format!("{}{mark}: {}", field.label, field.input.shown())
+            let mut details = Vec::new();
+            details.extend((!field.detail.is_empty()).then(|| field.detail.clone()));
+            // Those of the choices are needed to choose, and would fill the screen if every field had them.
+            if at == self.at {
+                details.extend(field.input.details_of_choices());
+            }
+            (format!("{}{mark}: {}", field.label, field.input.shown()), details)
         });
-        let rows = fields.chain([SEND, DECLINE].map(|button| format!("[ {button} ]")));
-        rows.enumerate().map(|(at, text)| Row { text, is_current: at == self.at }).collect()
+        let buttons = [SEND, DECLINE].map(|button| (format!("[ {button} ]"), Vec::new()));
+        let rows = fields.chain(buttons).enumerate();
+        rows.map(|(at, (text, details))| Row { text, is_current: at == self.at, details }).collect()
     }
 
     /// What is filled in, or the field that is not right and why.
@@ -169,7 +182,13 @@ impl Form {
 
 impl Field {
     pub fn new(name: &str, label: &str, is_required: bool, input: Input) -> Self {
-        Self { name: name.to_owned(), label: text::line(label), is_required, input }
+        Self { name: name.to_owned(), label: text::line(label), detail: String::new(), is_required, input }
+    }
+
+    /// It with `detail` said of it besides its label.
+    pub fn detailed(mut self, detail: &str) -> Self {
+        self.detail = text::line(detail);
+        self
     }
 }
 
@@ -265,6 +284,13 @@ impl Input {
         }
     }
 
+    /// What is said of each choice that something is said of.
+    fn details_of_choices(&self) -> Vec<String> {
+        let (Self::One { choices, .. } | Self::Many { choices, .. }) = self else { return Vec::new() };
+        let told = choices.iter().filter(|choice| !choice.detail.is_empty());
+        told.map(|choice| format!("{}: {}", choice.label, choice.detail)).collect()
+    }
+
     fn shown(&self) -> String {
         match self {
             Self::Text { value, .. } => format!("{value}▏"),
@@ -321,7 +347,13 @@ fn within<T: PartialOrd + std::fmt::Display>(value: T, least: T, most: T, of: &s
 
 impl Choice {
     pub fn new(label: &str, value: Value) -> Self {
-        Self { label: text::line(label), value }
+        Self { label: text::line(label), detail: String::new(), value }
+    }
+
+    /// It with `detail` said of it besides its label.
+    pub fn detailed(mut self, detail: &str) -> Self {
+        self.detail = text::line(detail);
+        self
     }
 }
 

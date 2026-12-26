@@ -16,6 +16,8 @@ pub const METHOD: &str = "_x.ai/ask_user_question";
 #[serde(rename_all = "camelCase")]
 pub struct Request {
     pub session_id: SessionId,
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
     questions: Vec<Question>,
 }
 
@@ -31,6 +33,8 @@ struct Question {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Choice {
     label: String,
+    #[serde(default)]
+    description: Option<String>,
 }
 
 /// The names of a question's two fields: its choices, and the person's own words. Claude's adapter has the same.
@@ -58,7 +62,10 @@ impl Request {
             _ => "Please answer the following questions.".to_owned(),
         };
         let fields = self.questions.into_iter().enumerate().flat_map(|(at, asked)| {
-            let choice = |it: Choice| form::Choice::new(&it.label, form::Value::Text(it.label.clone()));
+            let choice = |it: Choice| {
+                let detail = it.description.unwrap_or_default();
+                form::Choice::new(&it.label, form::Value::Text(it.label.clone())).detailed(&detail)
+            };
             let choices = asked.options.into_iter().map(choice).collect();
             let input =
                 if asked.multi_select { Input::many(choices, &[], 0, usize::MAX) } else { Input::one(choices, None) };
@@ -209,6 +216,19 @@ mod tests {
         assert_eq!(message, "Which environment?");
         let labels: Vec<_> = form.fields().iter().map(|field| field.label.as_str()).collect();
         assert_eq!(labels, ["Which environment?", "Other"]);
+    }
+
+    #[test]
+    fn what_is_said_of_an_option_goes_with_its_choice_where_it_is_said() {
+        let options = json!([
+            {"label": "Staging", "description": "The test servers"},
+            {"label": "Production", "description": null},
+            {"label": "Local"},
+        ]);
+        let (_, form, _) = parse(json!([{"question": "Where?", "options": options}])).unwrap().into_form();
+        let Input::One { choices, .. } = &form.fields()[0].input else { panic!("one of the choices") };
+        let details: Vec<_> = choices.iter().map(|choice| choice.detail.as_str()).collect();
+        assert_eq!(details, ["The test servers", "", ""]);
     }
 
     #[test]

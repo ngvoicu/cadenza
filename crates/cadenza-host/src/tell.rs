@@ -304,8 +304,12 @@ fn fields(form: &Form) -> Json {
         form::Value::Boolean(is_so) => json!(is_so),
         form::Value::Many(all) => json!(all),
     };
+    let detail = |detail: &str| json!((!detail.is_empty()).then_some(detail));
     let choices = |choices: &[form::Choice]| {
-        choices.iter().map(|choice| json!({"value": value(&choice.value), "name": choice.label})).collect::<Vec<_>>()
+        let choice = |choice: &form::Choice| {
+            said(json!({"value": value(&choice.value), "name": choice.label, "detail": detail(&choice.detail)}))
+        };
+        choices.iter().map(choice).collect::<Vec<_>>()
     };
     let field = |field: &Field| {
         let mut told = match &field.input {
@@ -337,6 +341,7 @@ fn fields(form: &Form) -> Json {
         };
         told["name"] = json!(field.name);
         told["label"] = json!(field.label);
+        told["detail"] = detail(&field.detail);
         told["required"] = json!(field.is_required);
         said(told)
     };
