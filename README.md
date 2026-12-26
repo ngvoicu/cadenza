@@ -23,7 +23,14 @@ More: [Host API](crates/cadenza-host/README.md) ·
 
 ## Install
 
-You need Rust 1.95 or later, and at least one [agent](#agents).
+You need at least one [agent](#agents).
+
+Download the [latest release](https://github.com/ngvoicu/cadenza/releases/latest) for your computer, unpack it and put
+`cadenza-acp` in a folder of your `PATH`. There is one for macOS on Apple silicon, one for macOS on Intel and one for
+Linux on x86_64. They are not signed with an Apple certificate: if macOS refuses to start the program, run
+`xattr -d com.apple.quarantine cadenza-acp`.
+
+Or build it, with Rust 1.95 or later:
 
 ```sh
 cargo install --git https://github.com/ngvoicu/cadenza cadenza-acp --locked
