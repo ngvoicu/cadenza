@@ -111,7 +111,7 @@ pub fn way(agent: &str) -> Option<String> {
 fn antigravity(policy: &Policy) -> Native {
     let far = "by address, one that asks the agent something in the middle of a call, as a browser's does, may wait \
                for good (seen in 1.6.3): give such a server as a command";
-    let mut native = Native { tested: ("Antigravity ACP Server", &["1.6.3"]), far, ..Native::default() };
+    let mut native = Native { tested: ("Antigravity ACP Server", &["1.6.3", "1.6.4"]), far, ..Native::default() };
     if let Some(text) = prompt(policy, PromptMode::Append) {
         native.say("antigravity", json!({"systemPrompt": {"append": text}}));
         native.sees_to(Part::SystemPrompt, ASIDE);
@@ -178,7 +178,7 @@ fn claude(policy: &Policy) -> Native {
 /// Its other parts cannot be had: it reads the person's rules and starts their servers whatever it
 /// is told.
 fn codex(policy: &Policy, folder: &Path) -> Native {
-    let tested = ("@agentclientprotocol/codex-acp", &["2.17.0"][..]);
+    let tested = ("@agentclientprotocol/codex-acp", &["2.17.0", "2.18.0"][..]);
     let aside = "its notes on skills and permissions stay beside it; what it asks a model besides, such as a title or \
                  whether a tool may run, goes without it";
     let mut native = Native { aside, tested, ..Native::default() };
@@ -365,7 +365,7 @@ const SCREEN: [&str; 34] = [
 fn qwen(policy: &Policy, folder: &Path) -> Native {
     /// Those it has even so.
     const BUILT_IN: [&str; 6] = ["edit", "get_goal", "notebook_edit", "read_file", "run_shell_command", "update_goal"];
-    let mut native = Native { tested: ("qwen-code", &["0.21.10", "0.31.0"]), ..Native::default() };
+    let mut native = Native { tested: ("qwen-code", &["0.21.10", "0.31.0", "0.31.1"]), ..Native::default() };
     if let Some(text) = prompt(policy, PromptMode::Override) {
         let file = native.write(folder, "system.md", text.to_owned());
         native.set("QWEN_SYSTEM_MD", file);

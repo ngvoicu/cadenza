@@ -9,7 +9,9 @@ The first part says what each agent can do through Cadenza, and how much of it a
 
 Checked from 22 to 26 December 2026 on macOS. The header has the versions that were tried, which are not the only ones
 that work: a newer one [is not refused](#when-an-agent-is-updated). Where two versions of an agent gave different
-results, each has its column. The links lead to what was done and what came out.
+results, each has its column. A column with two versions is of the first, unless a note says otherwise; with the second,
+the options that a program sets [were tried](EVALUATION.md#new-versions-of-an-agent) and worked as well. The links lead
+to what was done and what came out.
 
 In short, a program can set:
 
@@ -35,7 +37,7 @@ and page reading with all of these but Codex and Grok.
 | – | the agent was not seen to have such a tool |
 | ❔ | not tried |
 
-| Tried on | Antigravity<br>1.6.3 <sup>47</sup> | Claude Code<br>2.1.355,<br>adapter 0.119.2 | Codex<br>0.179.0,<br>adapter 2.17.0 | Devin<br>3000.18.2 | Grok<br>2.0.25 | Kimi<br>2.10.2 | Muse<br>1.5.4 | OpenCode<br>2.6.7 | Qwen<br>0.21.10 | Qwen<br>0.31.0 | Vibe<br>3.2.7 |
+| Tried on | Antigravity<br>1.6.3, 1.6.4 <sup>47</sup> | Claude Code<br>2.1.355,<br>adapter 0.119.2 | Codex<br>0.179.0,<br>adapter 2.17.0, 2.18.0 | Devin<br>3000.18.2 <sup>49</sup> | Grok<br>2.0.25 | Kimi<br>2.10.2 | Muse<br>1.5.4 <sup>49</sup> | OpenCode<br>2.6.7 | Qwen<br>0.21.10 | Qwen<br>0.31.0, 0.31.1 | Vibe<br>3.2.7 |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | **Checked with**, December 2026 | S 23, 25–26<br>R 23 | S 23<br>R 23 | S 23<br>R 23 | R 22–23 | S 23, 25<br>R 22–23 | S 23 | S 23 <sup>1</sup><br>R 23 | S 23, 25<br>R 22 | S 23 | S 23 | S 23<br>R 22 |
 | **System prompt** | | | | | | | | | | | |
@@ -198,6 +200,8 @@ What stands behind each ❌ that has no note of its own:
 48. Its tool calls and permission requests are shown under the subagent, without a title, a start or an end, and the
     policy's rules for approving hold for them. Antigravity says whose they are only in the id of each call. It does
     not send what the subagent says, and after resuming it does not send the subagent's calls. Seen with 1.6.4.
+49. A later version was tried only in part: [what Devin 3000.18.13 costs](EVALUATION.md#with-real-agents), and
+    [how Muse 1.5.5 asks for permission](EVALUATION.md#muse-grok--23-december).
 
 For what a policy can ask for, the [report of `start`](crates/cadenza-host/README.md#the-report) says `cadenza` for 🔒,
 `agent` or `profile` for ✅, `given` for ➡️ and `none` for ❌ and –. On a version newer than those in the header, `profile`

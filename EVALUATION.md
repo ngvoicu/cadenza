@@ -757,7 +757,7 @@ fails with its stderr reason before any prompt), and unknown new tools on a newe
 `approve`, refused under `tools`). The prompt was looked for in the command line, the environment, the files given to
 the agent and every message, and was never sent in two ways.
 
-**With the real Antigravity 1.6.4** and a simulated model, 25 December. The profile was tried with 1.6.3 only:
+**With the real Antigravity 1.6.4** and a simulated model, 25 December, when Cadenza knew only 1.6.3 as tried:
 
 - 1.6.4 announces in `_meta` that it takes an added prompt. The report said `agent`, and the prompt reached the model
   once, also after resuming.
@@ -769,6 +769,9 @@ the agent and every message, and was never sent in two ways.
 **With two versions that came out later,** the Codex adapter 2.18.0 and Qwen 0.31.1, 25 December: `verify.py` started them
 with a Cadenza that knows neither, and saw every option work. As with 0.31.0, nothing can be said of the browser and the
 screen with Qwen 0.31.1, because it has neither.
+
+These three were checked again on 26 December, with the same result. Cadenza now takes them as tried: the options that
+were `expected` are `profile`.
 
 **With the real Codex 2.17.0 and OpenCode 2.6.7,** behind a relay that announced the replacement: the first process ended,
 the second had no trace of the prompt in what it was started with, and the prompt came with the session. Other options,

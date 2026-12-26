@@ -1887,7 +1887,7 @@ fn unsure_parts_wait_for_accept_at_release_on_tested_and_newer_versions() {
     }
 
     // Codex web_fetch with web_search is unsure (given), waiting for accept at release when required.
-    for version in ["2.17.0", "2.18.0"] {
+    for version in ["2.18.0", "9.0.0"] {
         let (mut host, config) = known_as("codex", &["--named", CODEX, "--version", version]);
         let policy = json!({"turn_off": {"web_search": "required", "web_fetch": "required"}});
         let begun =
@@ -1897,7 +1897,7 @@ fn unsure_parts_wait_for_accept_at_release_on_tested_and_newer_versions() {
             |name: &str| applied.iter().find(|it| it["requirement"] == name).unwrap()["source"].as_str().unwrap();
         assert_eq!(
             source_of("turn_off.web_search"),
-            if version == "2.17.0" { "profile" } else { "expected" },
+            if version == "2.18.0" { "profile" } else { "expected" },
             "{begun}"
         );
         assert_eq!(source_of("turn_off.web_fetch"), "given", "{begun}");
@@ -2486,7 +2486,7 @@ fn a_tool_is_not_approved_where_it_is_not_known_that_the_agent_says_whose_it_is(
     // Codex approve is unsure: given on tested and newer versions, waiting for accept at release, and none when older.
     let codex_read =
         json!({"call": {"_meta": {"is_mcp_tool_call": true}, "rawInput": {"server": "docs", "tool": "read"}}});
-    for version in ["2.17.0", "2.18.0"] {
+    for version in ["2.18.0", "9.0.0"] {
         let args = ["--named", CODEX, "--version", version];
         let (mut host, begun, config) = with_docs("codex", &args, &approve("required"));
         let applied = begun["applied"].as_array().unwrap().iter().find(|it| it["requirement"] == "approve").unwrap();
