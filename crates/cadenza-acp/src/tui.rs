@@ -163,7 +163,7 @@ fn follow(
                 Some(Event::Terminal(Input::Key(key))) => {
                     app.key(key);
                     if let Some(with) = app.engine.sign_in() {
-                        app.agent(sign_in::run(terminal, events, agent, with)?);
+                        app.agent(sign_in::run(terminal, agent, with)?);
                     }
                 }
                 Some(Event::Terminal(Input::Paste(pasted))) => app.paste(&pasted),

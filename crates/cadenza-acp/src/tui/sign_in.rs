@@ -11,8 +11,6 @@ use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use ratatui::crossterm::execute;
 
-use super::events::Events;
-
 /// Stands for what is not to be seen on a screen.
 const HIDDEN: &str = "•••";
 
@@ -64,21 +62,17 @@ fn quoted(arg: &str) -> String {
     if shown.is_empty() || shown.contains(' ') { format!("'{shown}'") } else { shown }
 }
 
-/// Runs the command that starts `agent` with what `with` adds to it. Gives how it ended, as the
-/// agent would have told of it.
-pub fn run(
-    terminal: &mut DefaultTerminal,
-    events: &Events,
-    agent: &AgentProfile,
-    with: SignInCommand,
-) -> io::Result<Event> {
+/// Runs the command that starts `agent` with what `with` adds to it. It is to be called for an Enter, before
+/// the next event is asked for, so that no key is read meanwhile. Gives how it ended, as the agent would have
+/// told of it.
+pub fn run(terminal: &mut DefaultTerminal, agent: &AgentProfile, with: SignInCommand) -> io::Result<Event> {
     execute!(terminal.backend_mut(), DisableBracketedPaste)?;
     terminal.show_cursor()?;
     ratatui::try_restore()?;
 
     let mut command = Command::new(&agent.command);
     command.args(&agent.args).args(with.args).envs(&agent.env).envs(with.env).env_remove(TOKEN);
-    let ended = events.lend(|| command.status());
+    let ended = command.status();
 
     // A new one, that takes nothing to be on the screen.
     *terminal = ratatui::try_init()?;

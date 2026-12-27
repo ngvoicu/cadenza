@@ -2,8 +2,6 @@
 
 use std::cell::Cell;
 use std::io;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
@@ -33,8 +31,6 @@ pub struct Events {
     events: Receiver<Event>,
     go_on: Sender<()>,
     is_held: Cell<bool>,
-    /// The terminal is another command's now.
-    is_lent: Arc<AtomicBool>,
 }
 
 impl Events {
@@ -52,15 +48,6 @@ impl Events {
     pub fn ready(&self) -> Option<Event> {
         self.release();
         self.events.try_recv().ok().map(|event| self.hold(event))
-    }
-
-    /// Runs `command` with the terminal to itself. It is to be called for an Enter, before the next
-    /// event is asked for. A Ctrl+C is then for the command alone.
-    pub fn lend<T>(&self, command: impl FnOnce() -> T) -> T {
-        self.is_lent.store(true, Ordering::Relaxed);
-        let ended = command();
-        self.is_lent.store(false, Ordering::Relaxed);
-        ended
     }
 
     fn hold(&self, event: Event) -> Event {
@@ -83,11 +70,10 @@ fn is_enter(event: &Event) -> bool {
 pub fn watch() -> io::Result<(Sender<Event>, Events)> {
     let (sender, events) = mpsc::channel();
     let (go_on, may_go_on) = mpsc::channel();
-    let is_lent = Arc::new(AtomicBool::new(false));
-    let (ends, is_others) = (sender.clone(), Arc::clone(&is_lent));
-    platform::watch_for_end(move |is_from_keys| {
-        is_from_keys && is_others.load(Ordering::Relaxed) || ends.send(Event::End).is_ok()
-    })?;
+    let ends = sender.clone();
+    // Here a Ctrl+C is a key. As a signal it was for a command that had the terminal, and it may be heard of
+    // only once that has ended.
+    platform::watch_for_end(move |is_from_keys| is_from_keys || ends.send(Event::End).is_ok())?;
     let input = sender.clone();
     std::thread::spawn(move || {
         loop {
@@ -98,5 +84,5 @@ pub fn watch() -> io::Result<(Sender<Event>, Events)> {
             }
         }
     });
-    Ok((sender, Events { events, go_on, is_held: Cell::new(false), is_lent }))
+    Ok((sender, Events { events, go_on, is_held: Cell::new(false) }))
 }

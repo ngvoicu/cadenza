@@ -465,6 +465,8 @@ fn signing_in_by_a_command_has_the_terminal_until_it_ends() {
     };
     sign_in(&mut terminal, "The code?", "wrong\r");
     terminal.wait_screen("did not finish: exit status: 1");
+    // A Ctrl+C for the command may be heard of only after it has ended. It still does not end the client.
+    std::process::Command::new("kill").args(["-INT", &terminal.pid().to_string()]).status().unwrap();
     // Each asks beneath what was there from the one before.
     sign_in(&mut terminal, "wrong\nThe code?", "\x03");
     terminal.wait_screen("did not finish: signal: 2");
