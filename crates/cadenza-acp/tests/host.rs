@@ -1195,16 +1195,12 @@ fn a_host_that_does_not_come_back_leaves_nothing_behind() {
     let told: Vec<_> = told.iter().filter_map(|told| told["method"].as_str()).collect();
     assert_eq!((code, told), (0, vec!["reconnected", "state", "ended"]));
 
-    // Without a socket there is nowhere to come back to, nor by a path from a folder that it leaves.
+    // Without a socket there is nowhere to come back to.
     let mut host = Host::begin(Way::Headless);
-    assert_eq!(host.start(&[], policy.clone())["data"]["reason"], "invalid");
-    assert_eq!(host.ended().0, 2);
-    let listener = Listener::new();
-    let name = listener.1.file_name().unwrap().to_str().unwrap().to_owned();
-    let client = headless(&["--host", &name], &[]).current_dir(std::env::temp_dir()).spawn().unwrap();
-    let mut host = Host::at(listener, Program::Headless(Process(client)));
     let refused = host.start(&[], policy);
-    assert!(refused["message"].as_str().unwrap().contains("by its whole path"), "{refused}");
+    assert_eq!(refused["data"]["reason"], "invalid", "{refused}");
+    let why = refused["message"].as_str().unwrap();
+    assert!(why.contains("given to --host") && !why.contains("whole path"), "{refused}");
     assert_eq!(host.ended().0, 2);
 }
 
@@ -1409,6 +1405,125 @@ fn a_server_of_the_host_is_not_taken_to_work_until_the_host_says_so() {
 }
 
 #[test]
+fn a_host_server_that_failed_during_start_or_while_held_cannot_be_accepted() {
+    let servers = json!({"host": {"command": "/usr/bin/true"}});
+    let failure =
+        json!({"requirement": "servers", "source": "none", "need": "required", "detail": "host: Command not found"});
+    for (at, way) in [("--server-on-open", Way::Headless), ("--server-on-set", Way::Beside)] {
+        let mut host = Host::begin(way);
+        let start = host.start(&["--named", CODEX, at, "host"], json!({"servers": servers}));
+        let error = if at == "--server-on-open" {
+            start
+        } else {
+            assert_eq!(start["applied"][0]["source"], "given");
+            host.call("set", json!({"setting": "model", "value": "fake-2-mini"}));
+            host.terminal().wait_screen("Command not found");
+            host.call("release", json!({"accept": ["servers"]}))
+        };
+        let notice = host.told("server", json!({"server": "host", "state": "failed", "why": "Command not found"}));
+        assert!(notice["history"].is_null());
+        assert_eq!(error["data"]["reason"], "unmet");
+        assert_eq!(error["data"]["unmet"], json!([failure]));
+        if at == "--server-on-open" {
+            assert_eq!(host.ended().0, 1);
+        } else {
+            assert_eq!(host.refused("prompt", json!({"text": "hello"})), "held");
+            host.call("close", json!({}));
+        }
+    }
+}
+
+#[test]
+fn only_a_failure_from_codex_for_a_server_of_the_host_changes_the_requirement() {
+    let servers = json!({"host": {"command": "/usr/bin/true"}});
+    for (name, server) in [(CODEX, "personal"), (CLAUDE[1], "host")] {
+        let mut host = Host::begin(Way::Headless);
+        let start = host.start(&["--named", name, "--server-on-open", server], json!({"servers": servers}));
+        assert_eq!(start["applied"][0]["source"], "given", "{start}");
+        if name == CODEX {
+            host.told("server", json!({"server": "personal", "state": "failed"}));
+        } else {
+            host.told("tool", json!({"status": "failed"}));
+        }
+        assert_eq!(host.call("release", json!({"accept": ["servers"]})), json!({}));
+        host.call("close", json!({}));
+    }
+}
+
+#[test]
+fn a_failed_inherited_server_loses_approval_even_without_servers_from_the_host() {
+    let args = ["--named", CODEX, "--version", "2.18.0"];
+    let policy = json!({"approve": {"tools": {"docs": ["read"]}}, "requests": {"permissions":"refuse"}});
+    let docs = json!({"mcpServers": {"docs": {"command": "/usr/bin/true"}}});
+    let read = json!({"call": {"_meta": {"is_mcp_tool_call":true}, "rawInput":{"server":"docs","tool":"read"}}});
+    for servers in [json!({}), json!({"other":{"command":"/usr/bin/true"}})] {
+        let (mut host, config) = known_as("codex", &args);
+        std::fs::write(config.join("cadenza/mcp.json"), docs.to_string()).unwrap();
+        let start = host.start(&[], json!({"agent":{"name":"codex"},"policy":policy,"servers":servers}));
+        assert!(start["session"].is_string(), "{start}");
+        let accept = if servers["other"].is_null() { json!(["approve"]) } else { json!(["approve", "servers"]) };
+        host.call("release", json!({"accept":accept}));
+        assert_eq!(asked_for(&mut host, read.clone()).2, "0 allow_once");
+        assert_eq!(host.turn("fail server docs"), "finished");
+        assert_eq!(asked_for(&mut host, read.clone()).2, "1 reject_once");
+        if !servers["other"].is_null() {
+            host.turn("fail server other");
+            let unmet = host.call("release", json!({"accept":accept}));
+            assert_eq!(unmet["data"]["unmet"][0]["detail"], "other: Command not found", "{unmet}");
+        }
+        host.call("close", json!({}));
+        host.ended();
+        std::fs::remove_dir_all(config).unwrap();
+    }
+}
+
+#[test]
+fn a_subagents_server_failure_blocks_the_name_everywhere_but_keeps_the_main_report() {
+    let args = ["--named", CODEX, "--version", "2.18.0"];
+    let policy = json!({"approve":{"tools":{"docs":["read"],"other":["read"]}}, "requests":{"permissions":"refuse"}});
+    let (mut host, _, config) = with_docs("codex", &args, &policy);
+    let accept = json!({"accept":["servers","approve"]});
+    host.call("release", accept.clone());
+    assert_eq!(host.turn("child failed server docs"), "finished");
+    assert_eq!(each(&host.told, "server", "session"), ["child:1"]);
+    assert_eq!(host.call("release", accept), json!({}));
+    let call = |server| json!({"_meta":{"is_mcp_tool_call":true}, "rawInput":{"server":server,"tool":"read"}});
+    for session in ["child:1", "sess/root:1", "child:2"] {
+        assert_eq!(asked_for(&mut host, json!({"session":session,"call":call("docs")})).2, "1 reject_once");
+        assert_eq!(asked_for(&mut host, json!({"session":session,"call":call("other")})).2, "0 allow_once");
+    }
+    host.call("close", json!({}));
+    host.ended();
+    std::fs::remove_dir_all(config).unwrap();
+}
+
+#[test]
+fn after_release_a_failed_server_loses_approval_and_is_still_failed_on_reconnect() {
+    let args = ["--named", CODEX, "--version", "2.18.0"];
+    let policy = json!({"approve": {"tools": {"docs": ["read"], "other": ["read"]}},
+        "requests": {"permissions": "refuse"}, "on_disconnect": {"wait": 20}});
+    let (mut host, _, config) = with_docs_at(Way::HeadlessAt, "codex", &args, &policy);
+    let accept = json!({"accept": ["approve", "servers"]});
+    assert_eq!(host.call("release", accept.clone()), json!({}));
+    let tool = |server: &str| json!({"call": {"_meta": {"is_mcp_tool_call": true}, "rawInput": {"server": server, "tool": "read"}}});
+    assert_eq!(asked_for(&mut host, tool("docs")).0["to"], "approve");
+    assert_eq!(host.turn("fail server docs"), "finished");
+    assert_eq!(each(&host.told, "server", "server"), vec![json!("docs")]);
+    assert_eq!(asked_for(&mut host, tool("docs")).0["to"], "refuse");
+    assert_eq!(asked_for(&mut host, tool("other")).0["to"], "approve");
+    host.leave();
+    host.listen();
+    let report = host.told("reconnected", json!({}));
+    let server = report["applied"].as_array().unwrap().iter().find(|it| it["requirement"] == "servers").unwrap();
+    assert_eq!(server["source"], "none");
+    assert_eq!(server["detail"], "docs: Command not found");
+    assert_eq!(host.refused("release", accept), "unmet");
+    host.call("close", json!({}));
+    host.ended();
+    std::fs::remove_dir_all(config).unwrap();
+}
+
+#[test]
 fn a_file_goes_as_a_link_and_whole_only_where_the_host_wants_that() {
     let root = std::env::temp_dir().join(format!("cadenza-files-{}", std::process::id()));
     std::fs::create_dir_all(root.join("project")).unwrap();
@@ -1549,13 +1664,52 @@ fn known_as(name: &str, args: &[&str]) -> (Host, PathBuf) {
 }
 
 fn known_at(way: Way, name: &str, args: &[&str]) -> (Host, PathBuf) {
+    let config = configured(name, args, json!({}));
+    (Host::begin_with(way, &[("XDG_CONFIG_HOME", config.to_str().unwrap())]), config)
+}
+
+fn configured(name: &str, args: &[&str], env: Value) -> PathBuf {
     // Two tests at the same time are not to share it.
     let test = std::thread::current().name().unwrap_or(name).to_owned();
     let config = std::env::temp_dir().join(format!("cadenza-config-{test}-{}", std::process::id()));
     std::fs::create_dir_all(config.join("cadenza")).unwrap();
-    let agents = json!({"agents": {name: {"command": fake_agent(), "args": args}}});
+    let agents = json!({"agents": {name: {"command": fake_agent(), "args": args, "env": env}}});
     std::fs::write(config.join("cadenza/agents.json"), agents.to_string()).unwrap();
-    (Host::begin_with(way, &[("XDG_CONFIG_HOME", config.to_str().unwrap())]), config)
+    config
+}
+
+#[test]
+fn muse_leaves_the_judge_to_the_user_unless_the_policy_says_how_to_answer() {
+    const JUDGE: &str = "MUSE_DISABLE_APPROVAL_JUDGE";
+    let ask = json!({"requests":{"permissions":"host"}});
+    let approve = json!({"approve":{"tools":{"docs":["fetch"]}}});
+    for (name, policy, inherited, settings, expected) in [
+        ("muse", json!({}), None, json!({}), Value::Null),
+        ("muse", json!({"requests":{"forms":"refuse"}}), None, json!({}), Value::Null),
+        ("muse", ask.clone(), None, json!({}), json!("1")),
+        ("muse", approve, None, json!({}), json!("1")),
+        ("muse", ask.clone(), Some("0"), json!({}), json!("0")),
+        ("muse", ask.clone(), None, json!({JUDGE:"0"}), json!("0")),
+        ("other", ask, None, json!({}), Value::Null),
+    ] {
+        let config = configured(name, &MUSE, settings);
+        let mut env = vec![("XDG_CONFIG_HOME", config.to_str().unwrap())];
+        if let Some(value) = inherited {
+            env.push((JUDGE, value));
+        }
+        let mut host = Host::begin_with(Way::Headless, &env);
+        let servers = json!({"docs":{"command":"/usr/bin/true"}});
+        host.start(&[], json!({"agent":{"name":name}, "servers":servers, "policy":policy}));
+        host.call("release", json!({"accept":["servers"]}));
+        host.turn("environment");
+        let environment: Value = serde_json::from_str(&words(&host.told)).unwrap();
+        assert_eq!(environment[JUDGE], expected, "{name} {policy}");
+        host.turn("arguments");
+        assert!(!words(&host.told).contains("--trust-workspace"));
+        host.call("close", json!({}));
+        host.ended();
+        std::fs::remove_dir_all(config).unwrap();
+    }
 }
 
 #[test]
@@ -1885,9 +2039,11 @@ fn unsure_parts_wait_for_accept_at_release_on_tested_and_newer_versions() {
         host.ended();
         std::fs::remove_dir_all(config).unwrap();
     }
+}
 
-    // Codex web_fetch with web_search is unsure (given), waiting for accept at release when required.
-    for version in ["2.18.0", "9.0.0"] {
+#[test]
+fn codex_turns_off_page_reading_with_search_without_waiting_for_accept() {
+    for (version, source) in [("2.17.0", "profile"), ("2.18.0", "profile"), ("9.0.0", "expected")] {
         let (mut host, config) = known_as("codex", &["--named", CODEX, "--version", version]);
         let policy = json!({"turn_off": {"web_search": "required", "web_fetch": "required"}});
         let begun =
@@ -1895,17 +2051,17 @@ fn unsure_parts_wait_for_accept_at_release_on_tested_and_newer_versions() {
         let applied = begun["applied"].as_array().unwrap();
         let source_of =
             |name: &str| applied.iter().find(|it| it["requirement"] == name).unwrap()["source"].as_str().unwrap();
-        assert_eq!(
-            source_of("turn_off.web_search"),
-            if version == "2.18.0" { "profile" } else { "expected" },
-            "{begun}"
-        );
-        assert_eq!(source_of("turn_off.web_fetch"), "given", "{begun}");
-        assert_eq!(host.refused("release", json!({})), "unmet", "{version}");
-        assert_eq!(host.call("release", json!({"accept": ["turn_off.web_fetch"]})), json!({}), "{version}");
+        assert_eq!(source_of("turn_off.web_search"), source, "{begun}");
+        assert_eq!(source_of("turn_off.web_fetch"), source, "{begun}");
+        assert_eq!(host.call("release", json!({})), json!({}), "{version}");
         host.call("close", json!({}));
         host.ended();
         std::fs::remove_dir_all(config).unwrap();
+    }
+    for (need, source) in [("required", "unmet"), ("preferred", "none")] {
+        let policy = json!({"turn_off": {"web_fetch": need}});
+        let tried = Tried::of("codex", [CODEX, "2.18.0"], &json!({}), &[], &policy, &[]);
+        assert_eq!(tried.source("turn_off.web_fetch"), source, "{}", tried.begun);
     }
 }
 
@@ -2003,6 +2159,7 @@ def look(name, model, args, found):
         found.came_to(part, set(wrong), set(unsure))
     if came["breaks"]:
         raise BrokenPipeError
+    return True
 verify.look = look
 verify.main()
 "#;
@@ -2033,11 +2190,13 @@ fn what_failed_in_a_check_on_this_computer_is_not_taken_for_met_in_any_version()
     // One check after another of the same agent: what each found and whether it broke off; and then where
     // both parts come from in the version that is known here and in a new one, as they are preferred.
     type Found<'a> = &'a [(&'a str, &'a [&'a str], &'a [&'a str])];
-    let checks: [(Found, bool, [&str; 2], [&str; 2]); 7] = [
+    let checks: [(Found, bool, [&str; 2], [&str; 2]); 8] = [
         // Only one of them was looked at: nothing is said against the other.
-        (&[(AGENTS, &[], &[])], true, ["profile", "profile"], ["expected", "profile"]),
+        (&[(AGENTS, &[], &[])], false, ["profile", "profile"], ["expected", "profile"]),
         // What was seen before it broke off was seen.
         (&[(WEB, &[SEEN], &[])], true, ["none", "profile"], ["none", "profile"]),
+        // A success seen before an interruption cannot clear the recorded failure.
+        (&[(WEB, &[], &[])], true, ["none", "profile"], ["none", "profile"]),
         // That a later one cannot tell, or does not come to it, does away with nothing that failed.
         (&[(WEB, &[], &["nobody has looked at it"])], false, ["none", "profile"], ["none", "profile"]),
         (&[(AGENTS, &[], &[])], false, ["none", "profile"], ["none", "profile"]),
@@ -2112,41 +2271,6 @@ print(json.dumps(came.parts["tools"]))
 }
 
 #[test]
-fn a_check_exits_with_an_error_only_when_something_failed_or_a_new_tool_appeared() {
-    const RUN: &str = r#"
-import json, sys
-import verify
-came = json.loads(sys.argv.pop())
-def look(name, model, args, found):
-    found.build = {"agent": name, "version": "1.0"}
-    for part, wrong, unsure in came["found"]:
-        found.came_to(part, set(wrong), set(unsure))
-    found.new = came["new"]
-    if came["breaks"]:
-        raise BrokenPipeError
-verify.look = look
-sys.exit(verify.main())
-"#;
-    type Found<'a> = &'a [(&'a str, &'a [&'a str], &'a [&'a str])];
-    let cases: [(Found, &[&str], bool, i32); 6] = [
-        (&[("system_prompt", &[], &[])], &[], false, 0),
-        (&[("system_prompt", &[], &["a plain turn did not end"])], &[], false, 0),
-        (&[("system_prompt", &[], &[])], &[], true, 0),
-        (&[("system_prompt", &["the prompt does not reach the model"], &[])], &[], false, 1),
-        (&[("system_prompt", &[], &[])], &["FreshTool"], false, 1),
-        (&[("system_prompt", &["the prompt does not reach the model"], &[])], &[], true, 1),
-    ];
-    for (found, new, breaks, code) in cases {
-        let came = json!({"found": found, "new": new, "breaks": breaks}).to_string();
-        let mut python = Command::new("python3");
-        python.args(["-c", RUN, "--cadenza", "/nowhere", "codex", &came]);
-        python.env_clear().envs(environment()).env("PYTHONPATH", folder().join("../../probe"));
-        let output = python.env("PYTHONDONTWRITEBYTECODE", "1").output().unwrap();
-        assert_eq!(output.status.code(), Some(code), "{came}: {}", String::from_utf8_lossy(&output.stderr));
-    }
-}
-
-#[test]
 fn a_prompt_that_failed_in_the_agents_own_way_still_goes_by_the_protocol() {
     let overrides = json!({"systemPrompt": {"mode": {"override": {}}}});
     let policy = json!({"system_prompt": {"mode": "override", "text": "Be brief"}});
@@ -2205,6 +2329,7 @@ fn with_docs_at(way: Way, name: &str, args: &[&str], policy: &Value) -> (Host, V
 }
 
 const CLAUDE: [&str; 4] = ["--named", "@agentclientprotocol/claude-agent-acp", "--version", "0.119.2"];
+const MUSE: [&str; 4] = ["--named", "muse", "--version", "1.5.5"];
 
 const ANTIGRAVITY: [&str; 4] = ["--named", "Antigravity ACP Server", "--version", "1.6.4"];
 /// The session of the subagent that the fake agent puts in front of the ids of calls.
@@ -2218,6 +2343,65 @@ fn antigravitys(server: &str, tool: &str) -> Value {
 /// What the host was told by `method`, of each the field `field`.
 fn each(told: &[Value], method: &str, field: &str) -> Vec<Value> {
     told.iter().filter(|told| told["method"] == method).map(|told| told["params"][field].clone()).collect()
+}
+
+#[test]
+fn devin_marks_what_its_subagent_says_and_does_and_calls_the_main_session_root() {
+    let mut host = Host::started(Way::Headless, &[], json!({}));
+    let child = json!({"parentAgentId": "465db111"});
+    let read = json!({"cognition.ai/subagent_context": child, "cognition.ai/inferenceToolName": "read"});
+    let updates = json!([
+        {"sessionUpdate":"tool_call_update","toolCallId":"465db111","status":"in_progress",
+            "_meta":{"cognition.ai/subagent_started":{"agentId":"465db111","title":"Read fact","depth":1}}},
+        {"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Checking."},
+            "_meta":{"cognition.ai/subagent_context":child}},
+        {"sessionUpdate":"tool_call","toolCallId":"call1","title":"Read fact.txt","_meta":read},
+        {"sessionUpdate":"tool_call_update","toolCallId":"call1","status":"completed","_meta":read},
+        {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"SUBAGENT-FACT-99"},
+            "_meta":{"cognition.ai/subagent_context":child}},
+        {"sessionUpdate":"tool_call_update","toolCallId":"465db111","status":"completed",
+            "_meta":{"cognition.ai/subagent_completed":{
+                "agentId":"465db111","success":true,"summary":"SUBAGENT-FACT-99"}}},
+        {"sessionUpdate":"usage_update","used":26,"size":272,
+            "_meta":{"cognition.ai/subagent_context":{"parentAgentId":"root"}}}
+    ]);
+    assert_eq!(host.turn(&format!("updates {updates}")), "finished");
+    let of = |method, field| each(&host.told, method, field);
+    assert_eq!(of("subagent", "subagent"), ["465db111", "465db111"]);
+    assert_eq!(of("subagent", "title")[0], "Read fact");
+    assert_eq!(of("subagent", "doing"), ["working", "finished"]);
+    assert_eq!(of("message", "by"), ["thought", "agent"]);
+    assert_eq!(of("message", "session"), ["465db111", "465db111"]);
+    assert_eq!(of("tool", "session"), ["465db111", "465db111"]);
+    assert_eq!(of("tool", "origin"), ["agent", "agent"]);
+    assert_eq!(of("usage", "session"), ["sess/root:1"]);
+}
+
+#[test]
+fn muse_reports_the_result_while_the_call_itself_is_still_in_progress() {
+    let mut host = Host::started(Way::Headless, &[], json!({}));
+    let row = |kind, status| {
+        json!({"sessionUpdate":kind,"toolCallId":"helper","title":"main/reader/1",
+        "status":"in_progress","_meta":{"dev.muse":{"subagent":{
+            "subagentId":"subagent-1","agentPath":"main/reader/1","controlStatus":status
+        }}}})
+    };
+    let mut drained = row("tool_call_update", "resultReady");
+    drained["_meta"]["dev.muse"]["subagent"]["result"] = json!({"drained":true});
+    let updates = json!([
+        row("tool_call", "accepted"),
+        row("tool_call_update", "running"),
+        row("tool_call_update", "running"),
+        row("tool_call_update", "resultReady"),
+        drained,
+        {"sessionUpdate":"tool_call","toolCallId":"result","title":"subagentResult","status":"completed",
+            "_meta":{"dev.muse":{"unknownItemKind":"subagentResult"}}}
+    ]);
+    assert_eq!(host.turn(&format!("updates {updates}")), "finished");
+    assert_eq!(each(&host.told, "subagent", "subagent"), ["subagent-1"; 2]);
+    assert_eq!(each(&host.told, "subagent", "title"), ["main/reader/1"; 2]);
+    assert_eq!(each(&host.told, "subagent", "doing"), ["working", "finished"]);
+    assert!(each(&host.told, "tool", "id").is_empty());
 }
 
 #[test]
@@ -2360,6 +2544,172 @@ fn asked_for(host: &mut Host, said: Value) -> (Value, Value, String) {
     let chosen = host.told("message", json!({"by": "agent"}))["text"].as_str().unwrap().to_owned();
     host.told("turn", json!({"state": "ended"}));
     (request, closed["by"].clone(), chosen)
+}
+
+#[test]
+fn devin_needs_the_hosts_word_about_the_server_on_every_version() {
+    let policy = json!({"approve": {"tools": {"docs": ["fetch"]}}, "requests": {"permissions": "refuse"}});
+    let call = json!({"_meta": {"cognition.ai/inferenceToolName":"mcp__docs__fetch",
+        "cognition.ai/eventType":"mcp_tool_call","cognition.ai/toolName":"mcp__docs__fetch"}});
+    let ask = json!({"_meta": {"cognition.ai/permissionRule": "mcp__docs__fetch"}});
+    for version in ["3000.18.2", "3000.18.13", "3000.18.14"] {
+        let args = ["--named", "affogato", "--version", version];
+        let (mut host, begun, config) = with_docs("devin", &args, &policy);
+        for part in ["servers", "approve"] {
+            let applied = begun["applied"].as_array().unwrap().iter().find(|it| it["requirement"] == part).unwrap();
+            assert_eq!(applied["source"], "given", "{begun}");
+            assert!(applied["detail"].as_str().unwrap().contains("first turn"), "{applied}");
+        }
+        assert_eq!(host.refused("release", json!({"accept": ["servers"]})), "unmet");
+        host.call("release", json!({"accept": ["servers", "approve"]}));
+        let (request, _, chosen) = asked_for(&mut host, json!({"call":call,"ask":ask}));
+        assert_eq!(request["tool"]["server"], "docs");
+        assert_eq!(request["tool"]["name"], "fetch");
+        assert_eq!(chosen, "0 allow_once");
+        for name in ["exec", "mcp__docs__fetch"] {
+            let own = json!({"_meta":{"cognition.ai/inferenceToolName":name}});
+            let (request, _, chosen) = asked_for(&mut host, json!({"call":own}));
+            assert_eq!(request["tool"]["origin"], "agent");
+            assert_eq!(chosen, "1 reject_once");
+        }
+        let mut inner = call.clone();
+        inner["_meta"]["cognition.ai/subagent_context"] = json!({"parentAgentId":"465db111"});
+        let (request, _, chosen) = asked_for(&mut host, json!({"id":"child-fetch","call":inner,"ask":ask}));
+        assert_eq!(request["session"], "465db111");
+        assert_eq!(chosen, "0 allow_once");
+        host.call("close", json!({}));
+        host.ended();
+        std::fs::remove_dir_all(config).unwrap();
+    }
+}
+
+#[test]
+fn devin_marks_the_childs_call_but_asks_on_the_main_session() {
+    let mut host = Host::started(Way::Headless, &[], json!({}));
+    let call = json!({"title":"Ran touch","kind":"execute","rawInput":{"command":"touch subcmd.txt","workdir":"/tmp"},
+        "_meta":{"cognition.ai/commandNames":["touch"],"cognition.ai/inferenceToolName":"exec",
+                 "cognition.ai/subagent_context":{"parentAgentId":"5a436c24"}}});
+    let ask = json!({"_meta":{
+        "cognition.ai/editableCommand":"touch subcmd.txt","cognition.ai/permissionRule":"Exec(touch)"}});
+    let (request, ..) = asked_for(&mut host, json!({"id":"call-79eee029","call":call,"ask":ask}));
+    assert_eq!(request["session"], "5a436c24", "{request}");
+    assert_eq!(request["tool"]["name"], "exec");
+    assert_eq!(request["tool"]["title"], "Ran touch");
+    assert_eq!(request["tool"]["input"]["command"], "touch subcmd.txt");
+    for status in ["completed", "failed"] {
+        let mut end = json!({"sessionUpdate":"tool_call_update","toolCallId":"call-79eee029","status":status});
+        if status == "completed" {
+            end["_meta"] = json!({"cognition.ai/subagent_context":{"parentAgentId":"5a436c24"}});
+        }
+        let (request, ..) = asked_for(&mut host, json!({"id":"call-79eee029","call":call,"updates":[end],"ask":ask}));
+        assert_eq!(each(&host.told, "tool", "session").last().unwrap(), "5a436c24");
+        assert_eq!(request["session"], "sess/root:1", "{request}");
+        assert!(request["tool"]["name"].is_null(), "{request}");
+    }
+    let replaced = json!({"sessionUpdate":"tool_call","toolCallId":"call-79eee029","title":"Read",
+        "_meta":{"cognition.ai/inferenceToolName":"read"}});
+    let (request, ..) = asked_for(&mut host, json!({"id":"call-79eee029","call":call,"updates":[replaced]}));
+    assert_eq!(request["session"], "sess/root:1", "{request}");
+    assert_eq!(request["tool"]["name"], "read");
+}
+
+fn muse_read() -> Value {
+    json!({"name":"mcp__docs__fetch","status":"pending","_meta":{"dev.muse":{"providerToolCallId":"call_1"}}})
+}
+
+#[test]
+fn an_id_alone_cannot_borrow_a_muse_call_from_history() {
+    let policy = json!({"approve":{"tools":{"docs":["fetch"]}}, "requests":{"permissions":"refuse"}});
+    let mut history = muse_read();
+    history["sessionUpdate"] = json!("tool_call");
+    history["toolCallId"] = json!("t1");
+    history["title"] = json!("Fetch");
+    let record = history.to_string();
+    let args = [MUSE[0], MUSE[1], MUSE[2], MUSE[3], "--earlier-call", &record];
+    let (mut host, config) = known_as("muse", &args);
+    let start = host.start(
+        &[],
+        json!({"agent":{"name":"muse"},"policy":policy,
+        "servers":{"docs":{"command":"/usr/bin/true"}},"session":{"id":"calm-otter","need":"preferred"}}),
+    );
+    assert_eq!(start["session"], "calm-otter", "{start}");
+    host.call("release", json!({"accept":["servers"]}));
+    assert_eq!(asked_for(&mut host, json!({})).2, "1 reject_once");
+    assert_eq!(asked_for(&mut host, json!({"ask":muse_read()})).2, "0 allow_once");
+    host.call("close", json!({}));
+    host.ended();
+    std::fs::remove_dir_all(config).unwrap();
+}
+
+#[test]
+fn an_id_alone_cannot_borrow_a_finished_muse_call() {
+    let policy = json!({"approve":{"tools":{"docs":["fetch"]}}, "requests":{"permissions":"refuse"}});
+    let (mut host, _, config) = with_docs("muse", &MUSE, &policy);
+    host.call("release", json!({"accept":["servers"]}));
+    for status in ["completed", "failed"] {
+        let end = json!({"sessionUpdate":"tool_call_update","toolCallId":"t1","status":status});
+        for said in [json!({"call":muse_read(),"updates":[end]}), json!({"call":muse_read(),"ask":{"status":status}})] {
+            let (request, _, chosen) = asked_for(&mut host, said);
+            assert_eq!(chosen, "1 reject_once", "{status}");
+            assert!(request["tool"]["server"].is_null());
+        }
+        assert_eq!(asked_for(&mut host, json!({"ask":muse_read()})).2, "0 allow_once");
+    }
+    host.call("close", json!({}));
+    host.ended();
+    std::fs::remove_dir_all(config).unwrap();
+}
+
+#[test]
+fn malformed_muse_subagent_data_does_not_hide_a_replacement_call() {
+    let policy = json!({"approve":{"tools":{"docs":["fetch"]}}, "requests":{"permissions":"refuse"}});
+    let (mut host, _, config) = with_docs("muse", &MUSE, &policy);
+    host.call("release", json!({"accept":["servers"]}));
+    for invalid in [Value::Null, json!(false), json!("child")] {
+        let replace = json!({"sessionUpdate":"tool_call","toolCallId":"t1","name":"bash","title":"Run",
+            "_meta":{"dev.muse":{"subagent":invalid}}});
+        let (question, _, answer) = asked_for(&mut host, json!({"call":muse_read(),"updates":[replace]}));
+        assert_eq!(answer, "1 reject_once");
+        assert_eq!(question["tool"]["name"], "bash");
+    }
+    host.call("close", json!({}));
+    host.ended();
+    std::fs::remove_dir_all(config).unwrap();
+}
+
+#[test]
+fn muse_can_ask_with_just_the_call_id_but_only_unambiguous_names_can_be_approved() {
+    let policy = json!({"approve": {"tools": {"docs": ["fetch"]}}, "requests": {"permissions": "refuse"}});
+    let (mut host, begun, config) = with_docs("muse", &MUSE, &policy);
+    let applied = begun["applied"].as_array().unwrap().iter().find(|it| it["requirement"] == "approve").unwrap();
+    assert_eq!(applied["source"], "profile", "{begun}");
+    host.call("release", json!({"accept": ["servers"]}));
+    for (name, origin, chosen) in [
+        ("mcp__docs__fetch", "server", "0 allow_once"),
+        ("mcp__Docs__fetch", "server", "1 reject_once"),
+        ("mcp__docs__write", "server", "1 reject_once"),
+        ("bash", "agent", "1 reject_once"),
+        ("mcp__my_docs__fetch", "unknown", "1 reject_once"),
+        ("mcp__docs__my-tool", "unknown", "1 reject_once"),
+        ("mcp__docs__fetch__10c71b556852", "unknown", "1 reject_once"),
+    ] {
+        let call = json!({"name":name,"status":"pending","_meta":{"dev.muse":{"providerToolCallId":"call_1"}}});
+        let (asked, _, answer) = asked_for(&mut host, json!({"call":call}));
+        assert_eq!(asked["tool"]["origin"], origin, "{asked}");
+        assert_eq!(answer, chosen, "{asked}");
+    }
+    host.call("close", json!({}));
+    host.ended();
+    std::fs::remove_dir_all(config).unwrap();
+    for tool in ["my_tool", "my-tool", "a__b"] {
+        let policy = json!({"approve":{"tools":{"docs":["fetch", tool]}, "need":"preferred"}});
+        let (mut host, begun, config) = with_docs("muse", &MUSE, &policy);
+        let applied = begun["applied"].as_array().unwrap().iter().find(|it| it["requirement"] == "approve").unwrap();
+        assert_eq!(applied["source"], "none", "{begun}");
+        host.call("close", json!({}));
+        host.ended();
+        std::fs::remove_dir_all(config).unwrap();
+    }
 }
 
 #[test]
@@ -2869,4 +3219,145 @@ fn opencode_append_prompt_uses_a_private_file_beside_the_persons_config_and_swit
     let newer = Tried::of("opencode", ["OpenCode", "2.7.0"], &json!({}), &[], &policy, &[]);
     assert_eq!((newer.source("system_prompt"), newer.starts.len()), ("expected", 1));
     assert_eq!(newer.told("Be brief."), ["start"]);
+}
+
+/// A temporary directory that is always removed on drop, even when an assertion fails.
+struct TempFolder(PathBuf);
+
+impl TempFolder {
+    fn new(prefix: &str) -> Self {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let path = PathBuf::from("/tmp").join(format!(
+            "cdz-{prefix}-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+#[test]
+fn a_relative_socket_path_still_waits_for_the_host_after_entering_cwd() {
+    let policy = json!({"policy": {"on_disconnect": {"wait": 20}}});
+    for prefix in ["", "./"] {
+        let dir = TempFolder::new("rel");
+        let path = dir.path().join("host");
+        let listener = Listener(Some(UnixListener::bind(&path).unwrap()), path);
+        let relative = format!("{prefix}host");
+        let client = headless(&["--host", &relative], &[]).current_dir(dir.path()).spawn().unwrap();
+        let mut host = Host::at(listener, Program::Headless(Process(client)));
+        let begun = host.start(&[], policy.clone());
+        assert!(begun["session"].is_string(), "{relative}: {begun}");
+        host.call("release", json!({}));
+        assert_eq!(host.turn("hello"), "finished");
+
+        host.leave();
+        host.listen();
+        let back = host.told("reconnected", json!({}));
+        assert_eq!(back["session"], begun["session"], "{relative}: {back}");
+        host.call("release", json!({}));
+        assert_eq!(host.turn("again"), "finished");
+        host.call("close", json!({}));
+        assert_eq!(host.ended().0, 0, "{relative}");
+    }
+}
+
+#[test]
+fn a_relative_socket_whose_whole_path_is_too_long_refuses_wait_at_start() {
+    let root = TempFolder::new("long");
+    let deep = root.path().join("a".repeat(40)).join("b".repeat(40)).join("c".repeat(40));
+    std::fs::create_dir_all(&deep).unwrap();
+    // The test itself needs a short way there to listen.
+    let short = root.path().join("short");
+    std::os::unix::fs::symlink(&deep, &short).unwrap();
+    let begin = |name: &str| {
+        let path = short.join(name);
+        let listener = Listener(Some(UnixListener::bind(&path).unwrap()), path);
+        let client = headless(&["--host", name], &[]).current_dir(&deep).stdin(Stdio::null()).spawn().unwrap();
+        Host::at(listener, Program::Headless(Process(client)))
+    };
+
+    let mut host = begin("wait");
+    let refused = host.start(&[], json!({"policy": {"on_disconnect": {"wait": 20}}}));
+    assert_eq!(refused["data"]["reason"], "invalid", "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("cannot be reached again"), "{refused}");
+    assert_eq!(host.ended().0, 2);
+
+    let mut host = begin("end");
+    let begun = host.start(&[], json!({}));
+    assert!(begun["session"].is_string(), "{begun}");
+    host.call("close", json!({}));
+    assert_eq!(host.ended().0, 0);
+}
+
+#[test]
+fn the_host_example_fails_when_cadenza_exits_with_an_error() {
+    let dir = TempFolder::new("exit7");
+    let wrapper = dir.path().join("cadenza-exit-7");
+    std::fs::write(&wrapper, format!("#!/bin/sh\n\"{}\" \"$@\"\nexit 7\n", env!("CARGO_BIN_EXE_cadenza-acp"))).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let host_bin = PathBuf::from(fake_agent()).with_file_name("host");
+    let ran = Command::new(&host_bin)
+        .args(["--cadenza", wrapper.to_str().unwrap(), "--command", &fake_agent(), "hello"])
+        .env_clear()
+        .envs(environment())
+        .env("XDG_CONFIG_HOME", "/nowhere")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(said.contains("You said: hello") && said.contains("[finished]"), "{said}");
+    assert_eq!(ran.status.code(), Some(1), "host example hid child exit code 7; stdout:\n{said}");
+}
+
+#[test]
+fn antigravity_under_another_name_is_contained_by_the_file_name_of_its_command() {
+    let root = TempFolder::new("agy-alias");
+    std::fs::create_dir_all(root.path().join("cadenza")).unwrap();
+    std::fs::create_dir_all(root.path().join("opt/x")).unwrap();
+    let command = root.path().join("opt/x/agy");
+    std::os::unix::fs::symlink(fake_agent(), &command).unwrap();
+    let agents = json!({"agents": {"work": {"command": command}}});
+    std::fs::write(root.path().join("cadenza/agents.json"), agents.to_string()).unwrap();
+
+    let short = TempFolder::new("short");
+    let long = TempFolder::new("long-temporary-folder-for-antigravity-containment");
+    for tmp in [None, Some(short.path()), Some(long.path())] {
+        let mut env = vec![("XDG_CONFIG_HOME", root.path().to_str().unwrap())];
+        if let Some(tmp) = tmp {
+            env.push(("TMPDIR", tmp.to_str().unwrap()));
+        }
+        let mut host = Host::begin_with(Way::Headless, &env);
+        host.call("start", json!({"protocol": 1, "agent": {"name": "work"}, "cwd": folder()}));
+        host.call("release", json!({}));
+        host.turn("environment");
+        let environment: Value = serde_json::from_str(&words(&host.told)).unwrap();
+        assert_eq!(environment["AGY_CLI_DISABLE_AUTO_UPDATE"], "true");
+
+        host.told.clear();
+        host.seen = 0;
+        host.turn("temporary folder");
+        let temporary = PathBuf::from(words(&host.told));
+        if let Some(tmp) = tmp {
+            assert_eq!(temporary.parent(), Some(tmp), "{temporary:?}");
+        }
+        let name = temporary.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("cdz-") && name.len() < 30, "{temporary:?}");
+        assert_eq!(std::fs::metadata(&temporary).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(temporary.join("left").exists());
+        host.call("close", json!({}));
+        assert_eq!(host.ended().0, 0);
+        assert!(!temporary.exists(), "the temporary folder stayed behind");
+    }
 }

@@ -18,6 +18,7 @@ use cadenza_core::agent::{
 use cadenza_core::config::{McpServer, ServerAt};
 use cadenza_core::form::{self, Field, Form, Holds, Input};
 use cadenza_core::policy::{PromptMode, SystemPrompt};
+use cadenza_core::profile;
 use cadenza_core::settings::Value;
 use cadenza_core::tool::{CallId, Origin, Tool, ToolCall, ToolChange, ToolContent, ToolInput, ToolStatus};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_encode};
@@ -102,7 +103,7 @@ pub fn value(value: Value) -> SessionConfigOptionValue {
 }
 
 /// The subagent marked on `meta` by OpenCode: its parent session (when told), its session, and its title.
-pub fn opencode_child(meta: Option<&acp::Meta>) -> Option<(Option<SessionId>, SessionId, Option<String>)> {
+fn opencode_child(meta: Option<&acp::Meta>) -> Option<(Option<SessionId>, SessionId, Option<String>)> {
     let child = meta?.get("opencode/child-session")?;
     let id = child.get("id")?.as_str()?.into();
     let parent = child.get("parentID").and_then(serde_json::Value::as_str).map(Into::into);
@@ -110,20 +111,43 @@ pub fn opencode_child(meta: Option<&acp::Meta>) -> Option<(Option<SessionId>, Se
     Some((parent, id, title.map(str::to_owned)))
 }
 
-/// The subagent that says `update`, with its parent (when told) and its title, where the agent tells it
-/// as said by the session itself and only marks it: OpenCode with the subagent's session, Qwen with the
-/// tool call it is for. With `child_updates`, OpenCode's marked tool updates belong to that session too.
-pub fn marked(update: &SessionUpdate, child_updates: bool) -> Option<(Option<SessionId>, SessionId, Option<String>)> {
-    match update {
-        SessionUpdate::AgentMessageChunk(chunk) | SessionUpdate::AgentThoughtChunk(chunk) => mark(chunk.meta.as_ref()),
-        SessionUpdate::ToolCall(call) if child_updates => opencode_child(call.meta.as_ref()),
-        SessionUpdate::ToolCallUpdate(call) if child_updates => opencode_child(call.meta.as_ref()),
-        _ => None,
+/// Devin puts the id of the agent that spoke in the same place for the main session and its children.
+pub fn devin_child(meta: Option<&acp::Meta>) -> Option<SessionId> {
+    let id = meta?.get("cognition.ai/subagent_context")?.get("parentAgentId")?.as_str()?;
+    (!id.is_empty() && id != "root").then(|| id.into())
+}
+
+/// The subagent making a call. OpenCode marks calls that belong to a separate session only when it
+/// has agreed to send child updates.
+pub fn caller(meta: Option<&acp::Meta>, child_updates: bool) -> Option<(Option<SessionId>, SessionId, Option<String>)> {
+    if child_updates && let Some(child) = opencode_child(meta) {
+        return Some(child);
     }
+    Some((None, devin_child(meta)?, None))
+}
+
+/// The subagent that says `update`, with its parent (when told) and its title.
+pub fn marked(update: &SessionUpdate, child_updates: bool) -> Option<(Option<SessionId>, SessionId, Option<String>)> {
+    let meta = match update {
+        SessionUpdate::AgentMessageChunk(chunk) | SessionUpdate::AgentThoughtChunk(chunk) => {
+            return mark(chunk.meta.as_ref());
+        }
+        SessionUpdate::ToolCall(call) => return caller(call.meta.as_ref(), child_updates),
+        SessionUpdate::ToolCallUpdate(call) => return caller(call.meta.as_ref(), child_updates),
+        SessionUpdate::UserMessageChunk(it) => it.meta.as_ref(),
+        SessionUpdate::UsageUpdate(it) => it.meta.as_ref(),
+        SessionUpdate::Plan(it) => it.meta.as_ref(),
+        SessionUpdate::Notice(it) => it.meta.as_ref(),
+        SessionUpdate::SessionMessage(it) => it.meta.value(),
+        SessionUpdate::SessionMessageChunk(it) => it.meta.as_ref(),
+        SessionUpdate::SubagentUpdate(it) => it.meta.value(),
+        _ => return None,
+    };
+    Some((None, devin_child(meta)?, None))
 }
 
 fn mark(meta: Option<&acp::Meta>) -> Option<(Option<SessionId>, SessionId, Option<String>)> {
-    opencode_child(meta).or_else(|| {
+    caller(meta, true).or_else(|| {
         let meta = meta?;
         // Grok says it of what a subagent asks, and then of the session itself too.
         let id = meta.get("parentToolCallId").or(meta.get("x.ai/requestingSessionId"))?.as_str()?;
@@ -132,8 +156,84 @@ fn mark(meta: Option<&acp::Meta>) -> Option<(Option<SessionId>, SessionId, Optio
     })
 }
 
+/// Devin sends these two updates separately from the tool that starts the subagent.
+fn devin_subagent(meta: Option<&acp::Meta>) -> Option<Update> {
+    let meta = meta?;
+    let (child, doing) = if let Some(start) = meta.get("cognition.ai/subagent_started") {
+        (start, Doing::Working)
+    } else {
+        let end = meta.get("cognition.ai/subagent_completed")?;
+        let ending = match end["success"].as_bool()? {
+            true => Ending::Finished,
+            false => Ending::Failed(end["summary"].as_str().unwrap_or_default().to_owned()),
+        };
+        (end, Doing::Ended(ending))
+    };
+    let title = child["title"].as_str().map(str::to_owned);
+    Some(Update::Subagent { session: child["agentId"].as_str()?.into(), title, doing: Some(doing) })
+}
+
+/// Muse keeps the call in progress, repeating the result once it has been read.
+fn muse_subagent(child: &serde_json::Value, failed: bool) -> Option<Update> {
+    let result = &child["result"];
+    let error = result["errorKind"].as_str();
+    let doing = match child["controlStatus"].as_str() {
+        _ if failed => Doing::Ended(Ending::Failed(error.unwrap_or_default().to_owned())),
+        Some("accepted") => Doing::Working,
+        Some("resultReady") if result["drained"] != true => {
+            Doing::Ended(error.map_or(Ending::Finished, |why| Ending::Failed(why.to_owned())))
+        }
+        // A closed child has stopped. That alone says nothing about the outcome.
+        Some("closed") => Doing::Ended(Ending::Unsaid),
+        _ => return None,
+    };
+    // childSessionId is missing when the work is accepted.
+    let session = child["subagentId"].as_str()?.into();
+    let title = child["agentPath"].as_str().map(str::to_owned);
+    Some(Update::Subagent { session, title, doing: Some(doing) })
+}
+
+/// Codex reports a startup failure as a tool call. Only its id and status identify the failure.
+pub fn codex_server_failed(update: &SessionUpdate) -> Option<Update> {
+    let SessionUpdate::ToolCall(call) = update else { return None };
+    if call.status != ToolCallStatus::Failed {
+        return None;
+    }
+    let id = call.tool_call_id.to_string();
+    let (server, suffix) = id.strip_prefix("mcp_startup.")?.rsplit_once('.')?;
+    if server.is_empty() || !crate::is_uuid(suffix) {
+        return None;
+    }
+    let why = call.content.iter().find_map(|block| match block {
+        ToolCallContent::Content(it)
+            if let ContentBlock::Text(text) = &it.content
+                && !text.text.is_empty() =>
+        {
+            Some(text.text.clone())
+        }
+        _ => None,
+    });
+    Some(Update::ServerFailed { server: server.to_owned(), why: why.unwrap_or_else(|| "failed to start".to_owned()) })
+}
+
 /// None when there is nothing in it for the core.
 pub fn update(update: SessionUpdate) -> Option<Update> {
+    let (meta, failed) = match &update {
+        SessionUpdate::ToolCall(call) => (call.meta.as_ref(), call.status == ToolCallStatus::Failed),
+        SessionUpdate::ToolCallUpdate(call) => (call.meta.as_ref(), call.fields.status == Some(ToolCallStatus::Failed)),
+        _ => (None, false),
+    };
+    if let Some(child) = devin_subagent(meta) {
+        return Some(child);
+    }
+    if let Some(muse) = meta.and_then(|it| it.get("dev.muse")) {
+        if muse["subagent"].is_object() {
+            return muse_subagent(&muse["subagent"], failed);
+        }
+        if muse["unknownItemKind"] == "subagentResult" {
+            return None;
+        }
+    }
     let said = |by: Speaker, chunk: acp::ContentChunk| Update::Said {
         by,
         message: chunk.message_id.as_ref().map(message),
@@ -172,8 +272,15 @@ pub fn update(update: SessionUpdate) -> Option<Update> {
             // Claude says in full whose server it is only as it asks, and then in short again.
             let claude = update.meta.as_ref().and_then(|meta| meta.get("claudeCode"));
             let is_in_short = claude.is_some_and(|claude| claude.get("mcpServer").is_none());
+            // Devin repeats the server tool's name without the event type on later updates.
+            let short_devin = update.meta.as_ref().is_some_and(|meta| {
+                meta.contains_key("cognition.ai/inferenceToolName") && !meta.contains_key("cognition.ai/eventType")
+            });
             let (id, mut change) = change(update);
-            change.tool.take_if(|tool| is_in_short && matches!(tool.origin, Origin::Server(_)));
+            change.tool.take_if(|tool| {
+                (short_devin && tool.name.starts_with("mcp__"))
+                    || (is_in_short && matches!(tool.origin, Origin::Server(_)))
+            });
             Update::ToolChanged(id, change)
         }
         SessionUpdate::SessionMessage(it) => Update::Message {
@@ -264,6 +371,24 @@ fn tool(name: Option<String>, meta: Option<&acp::Meta>, input: Option<&serde_jso
     let of_server =
         |(server, name): (&str, &str)| Tool { name: name.to_owned(), origin: Origin::Server(server.to_owned()) };
     let own = |name: &str| Tool { name: name.to_owned(), origin: Origin::Own };
+
+    if let Some(devin) = place("cognition.ai/inferenceToolName").and_then(|it| it.as_str()) {
+        // Devin itself splits at the first separator, even when a server was named with two underscores.
+        let parts = devin.strip_prefix("mcp__").and_then(|names| names.split_once("__"));
+        let server = parts.filter(|_| place("cognition.ai/eventType").is_some_and(|kind| kind == "mcp_tool_call"));
+        return Some(server.map_or_else(|| own(devin), of_server));
+    }
+    if place("dev.muse").is_some_and(|meta| meta.is_object()) {
+        let name = name?;
+        let Some(names) = name.strip_prefix("mcp__") else { return Some(own(&name)) };
+        if let Some((server, tool)) = names.split_once("__")
+            && profile::muse_name(server)
+            && profile::muse_name(tool)
+        {
+            return Some(of_server((server, tool)));
+        }
+        return Some(Tool { name, origin: Origin::Unsaid });
+    }
 
     // Antigravity, Codex and Grok call them by one tool of their own, which is given both names.
     if name.as_deref() == Some("call_mcp_tool") {
@@ -422,8 +547,16 @@ pub fn form(schema: &ElicitationSchema) -> Option<Form> {
 fn field(property: &ElicitationPropertySchema) -> Option<(&Option<String>, &Option<String>, Input)> {
     let choice = |label: &str, value: &str| form::Choice::new(label, form::Value::Text(value.to_owned()));
     let titled = |options: &[acp::EnumOption]| -> Vec<form::Choice> {
-        let detail = |option: &acp::EnumOption| option.description.clone().unwrap_or_default();
-        options.iter().map(|option| choice(&option.title, &option.value).detailed(&detail(option))).collect()
+        options
+            .iter()
+            .map(|option| {
+                let detail = option
+                    .description
+                    .as_deref()
+                    .or_else(|| option.meta.as_ref()?.get("cognition.ai/description")?.as_str());
+                choice(&option.title, &option.value).detailed(detail.unwrap_or_default())
+            })
+            .collect()
     };
     let plain = |values: &[String]| -> Vec<form::Choice> { values.iter().map(|value| choice(value, value)).collect() };
     Some(match property {
@@ -494,6 +627,40 @@ mod tests {
 
     fn text(text: &str) -> Json {
         json!({"type": "text", "text": text})
+    }
+
+    #[test]
+    fn a_muse_child_can_end_without_a_successful_result() {
+        let row = |control, status, result| {
+            sent(json!({
+                "sessionUpdate":"tool_call_update", "toolCallId":"helper", "status":status,
+                "_meta":{"dev.muse":{"subagent":{"subagentId":"subagent-1", "controlStatus":control, "result":result}}}
+            }))
+        };
+        let ended = |ending| {
+            Some(Update::Subagent { session: "subagent-1".into(), title: None, doing: Some(Doing::Ended(ending)) })
+        };
+        let failure = json!({"errorKind":"timeout"});
+        assert_eq!(row("resultReady", "in_progress", failure), ended(Ending::Failed("timeout".to_owned())));
+        assert_eq!(row("closed", "in_progress", Json::Null), ended(Ending::Unsaid));
+        assert_eq!(row("running", "failed", Json::Null), ended(Ending::Failed(String::new())));
+        assert_eq!(row("closing", "in_progress", Json::Null), None);
+    }
+
+    #[test]
+    fn only_a_failed_startup_call_identifies_a_codex_server() {
+        let uuid = "6bb5d4f4-1f19-474d-bf2f-6d894f39de19";
+        let read = |id: &str, status: &str| {
+            let call = json!({"sessionUpdate": "tool_call", "toolCallId": id, "status": status, "title": "mcp__wrong__startup"});
+            codex_server_failed(&serde_json::from_value(call).unwrap())
+        };
+        let id = format!("mcp_startup.my.docs.{uuid}");
+        let failure = Update::ServerFailed { server: "my.docs".to_owned(), why: "failed to start".to_owned() };
+        assert_eq!(read(&id, "failed"), Some(failure));
+        assert_eq!(read(&id, "completed"), None);
+        for id in ["mcp_startup.docs.x", &format!("mcp_startup..{uuid}"), "mcp__docs__startup", uuid] {
+            assert_eq!(read(id, "failed"), None, "{id}");
+        }
     }
 
     #[test]
@@ -631,7 +798,7 @@ mod tests {
         let docs = || Origin::Server("docs".to_owned());
         let fetch = of(docs(), "fetch");
 
-        // Claude, Qwen, Vibe, Antigravity, Codex and Grok, as each was seen to say it.
+        // As each agent was seen to say it.
         let claude = |name: &str| json!({"name": name, "_meta": {"claudeCode": {"toolName": name}}});
         assert_eq!(tool(claude("mcp__docs__fetch")), fetch);
         assert_eq!(tool(claude("mcp__docs__re__fetch")), of(docs(), "re__fetch"));
@@ -656,6 +823,25 @@ mod tests {
         let grok = |name: &str, input: Json| json!({"_meta": {"x.ai/tool": {"name": name}}, "rawInput": input});
         assert_eq!(tool(grok("use_tool", json!({"tool_name": "docs__fetch"}))), fetch);
         assert_eq!(tool(grok("run_terminal_command", json!({}))), of(Origin::Own, "run_terminal_command"));
+        let devin = |name: &str| {
+            json!({"_meta": {
+                "cognition.ai/inferenceToolName":name, "cognition.ai/eventType":"mcp_tool_call"
+            }})
+        };
+        assert_eq!(tool(devin("mcp__my-docs__my-tool")), of(Origin::Server("my-docs".into()), "my-tool"));
+        assert_eq!(tool(devin("mcp__a__b__c")), of(Origin::Server("a".into()), "b__c"));
+        let mut own = devin("mcp__docs__fetch");
+        own["_meta"]["cognition.ai/eventType"] = json!("tool_call");
+        assert_eq!(tool(own), of(Origin::Own, "mcp__docs__fetch"));
+        let done = json!({"sessionUpdate":"tool_call_update","toolCallId":"1","status":"completed",
+            "_meta":{"cognition.ai/inferenceToolName":"mcp__docs__fetch"}});
+        let Some(Update::ToolChanged(_, change)) = sent(done) else { panic!("no change") };
+        assert_eq!(change.tool, None, "it stays a server's tool");
+        let muse = |name| json!({"name":name, "_meta":{"dev.muse":{"providerToolCallId":"call_1"}}});
+        assert_eq!(tool(muse("mcp__Docs2__Read1")), of(Origin::Server("Docs2".into()), "Read1"));
+        for ambiguous in ["mcp__dócs__fetch", "mcp__a__b__c", "mcp__docs__my_tool", "mcp____read", "mcp__docs__"] {
+            assert_eq!(tool(muse(ambiguous)), of(Origin::Unsaid, ambiguous));
+        }
 
         // A name alone does not say whose it is, and what is given or shown to people says nothing.
         assert_eq!(tool(json!({"name": "mcp__docs__fetch"})), of(Origin::Unsaid, "mcp__docs__fetch"));
@@ -839,6 +1025,19 @@ mod tests {
 
     fn press(form: &mut Form, keys: &[Key]) -> Outcome {
         keys.iter().map(|key| form.key(*key)).last().expect("a key")
+    }
+
+    #[test]
+    fn a_choice_has_the_detail_that_devin_puts_in_its_metadata() {
+        let properties = json!({"q0": {"type": "string", "title": "Choice", "oneOf": [
+            {"const": "Alpha", "title": "Alpha", "_meta": {"cognition.ai/description": "Choose Alpha."}},
+            {"const": "Beta", "title": "Beta", "description": "Choose Beta.",
+                "_meta": {"cognition.ai/description": "fallback"}}
+        ]}});
+        let form = asked(properties, json!(["q0"])).unwrap();
+        let Input::One { choices, .. } = &form.fields()[0].input else { panic!("no choices") };
+        assert_eq!(choices[0].detail, "Choose Alpha.");
+        assert_eq!(choices[1].detail, "Choose Beta.");
     }
 
     #[test]

@@ -22,7 +22,7 @@ use agent_client_protocol::v1::schema::{
     ElicitationAction, ElicitationCapabilities, ElicitationFormCapabilities, ElicitationMode, ElicitationScope,
     Implementation, InitializeRequest, ListSessionsRequest, LoadSessionRequest, Meta, NewSessionRequest,
     NoticeCapabilities, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionConfigOption, SessionId, SessionModeState, SessionNotification,
+    SelectedPermissionOutcome, SessionConfigOption, SessionId, SessionModeState, SessionNotification, SessionUpdate,
     SetSessionConfigOptionRequest, SetSessionModeRequest, SubagentCapabilities,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
@@ -35,6 +35,7 @@ use cadenza_core::config::AgentProfile;
 use cadenza_core::form::{self, Form};
 use cadenza_core::profile;
 use cadenza_core::settings::Setting;
+use cadenza_core::tool::{CallId, ToolChange, ToolStatus};
 use futures::channel::{mpsc, oneshot};
 use futures::{FutureExt as _, StreamExt as _};
 
@@ -42,6 +43,11 @@ use setup::Setups;
 
 /// The name by which an agent knows this client.
 const CLIENT: &str = "cadenza-acp";
+
+fn is_uuid(text: &str) -> bool {
+    let lengths = text.split('-').map(str::len);
+    lengths.eq([8, 4, 4, 4, 12]) && text.chars().all(|letter| letter == '-' || letter.is_ascii_hexdigit())
+}
 
 /// The way to an agent. When it is dropped the agent is asked to go.
 pub struct Handle(mpsc::UnboundedSender<Command>);
@@ -63,6 +69,8 @@ struct Shared {
     asked: AtomicU64,
     /// The subagents known only by the marks on what they say, or on what they call.
     marked: Mutex<HashSet<agent::SessionId>>,
+    /// Devin marks a child's call, then asks about its id in the main session.
+    devin_calls: Mutex<HashMap<(agent::SessionId, CallId), agent::SessionId>>,
     /// The open requests that the agent may end in a way of its own, by their numbers: the call that each is
     /// about, and how to say that the agent no longer waits.
     pending: Mutex<HashMap<u64, (PendingKey, oneshot::Sender<()>)>>,
@@ -71,6 +79,7 @@ struct Shared {
     child_updates: AtomicBool,
     /// Whether it is Antigravity that speaks, which says things in the ids of its tool calls.
     is_antigravity: AtomicBool,
+    is_codex: AtomicBool,
 }
 
 /// Starts `agent` in `cwd`, where it may ask for what is `askable`, and tells what it says, in order.
@@ -87,9 +96,11 @@ pub fn start(
         setups: Setups::default(),
         asked: AtomicU64::new(0),
         marked: Mutex::default(),
+        devin_calls: Mutex::default(),
         pending: Mutex::default(),
         child_updates: AtomicBool::new(false),
         is_antigravity: AtomicBool::new(false),
+        is_codex: AtomicBool::new(false),
     });
     let thread = std::thread::spawn(move || {
         let mut next = Ok(Some(agent));
@@ -119,10 +130,22 @@ async fn connect(
         .on_receive_notification(
             async move |notification: SessionNotification, _| {
                 let SessionNotification { session_id, update, .. } = notification;
+                if on_update.is_codex.load(Ordering::Relaxed)
+                    && let Some(failed) = convert::codex_server_failed(&update)
+                {
+                    on_update.tell(Event::Update(convert::session(&session_id), failed));
+                    return Ok(());
+                }
                 let settings = on_update.setups.follow(&session_id, &update);
+                let devin = match &update {
+                    SessionUpdate::ToolCall(call) => convert::devin_child(call.meta.as_ref()),
+                    _ => None,
+                };
                 let subagent = convert::marked(&update, on_update.child_updates.load(Ordering::Relaxed));
                 if let Some(mut update) = settings.or_else(|| convert::update(update)) {
                     let session = convert::session(&session_id);
+                    let marked = on_update.follow_devin(&session, &update, devin);
+                    let subagent = subagent.or_else(|| Some((None, marked?, None)));
                     if let Update::Subagent { session: child, .. } = &update {
                         on_update.remember(child);
                     }
@@ -189,14 +212,16 @@ async fn connect(
         )
         .on_receive_request(
             async move |request: RequestPermissionRequest, responder, cx: ConnectionTo<Agent>| {
-                let child = on_permission
-                    .child_updates
-                    .load(Ordering::Relaxed)
-                    .then(|| convert::opencode_child(request.tool_call.meta.as_ref()))
-                    .flatten();
+                let root = convert::session(&request.session_id);
+                let child = convert::caller(
+                    request.tool_call.meta.as_ref(),
+                    on_permission.child_updates.load(Ordering::Relaxed),
+                )
+                .or_else(|| Some((None, convert::devin_child(request.meta.as_ref())?, None)));
                 let (call, mut change) = convert::change(request.tool_call);
                 let options = request.options.into_iter().map(convert::permission).collect();
-                let root = convert::session(&request.session_id);
+                let marked = on_permission.devin_change(&root, &call, &change);
+                let child = child.or_else(|| Some((None, marked?, None)));
                 let child = child.or_else(|| {
                     let asks = on_permission.is_antigravity().then(|| antigravity::request(&root, &call, &mut change));
                     Some((None, asks.flatten()?, None))
@@ -238,7 +263,11 @@ async fn connect(
                     _ => return responder.respond_with_error(Error::invalid_params().data("this mode is not offered")),
                 };
                 let session = match form.scope {
-                    ElicitationScope::Session(scope) => Some(convert::session(&scope.session_id)),
+                    ElicitationScope::Session(scope) => {
+                        let root = convert::session(&scope.session_id);
+                        let child = convert::devin_child(request.meta.as_ref());
+                        Some(child.map(|id| on_question.introduce(&root, id, None)).unwrap_or(root))
+                    }
                     _ => None,
                 };
                 let (message, form) = (request.message, convert::form(&form.requested_schema));
@@ -340,6 +369,39 @@ impl Shared {
 
     fn clear_marked(&self) {
         self.marked.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.devin_calls.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
+    /// Permissions and updates can omit the mark. The last update belongs to the child too.
+    fn devin_change(&self, root: &agent::SessionId, id: &CallId, change: &ToolChange) -> Option<agent::SessionId> {
+        let key = (root.clone(), id.clone());
+        let mut calls = self.devin_calls.lock().unwrap_or_else(PoisonError::into_inner);
+        if change.ends_call() { calls.remove(&key) } else { calls.get(&key).cloned() }
+    }
+
+    fn follow_devin(
+        &self,
+        root: &agent::SessionId,
+        update: &Update,
+        child: Option<agent::SessionId>,
+    ) -> Option<agent::SessionId> {
+        let calls = || self.devin_calls.lock().unwrap_or_else(PoisonError::into_inner);
+        match update {
+            Update::Tool(call) => {
+                let key = (root.clone(), call.id.clone());
+                if let Some(child) = child.filter(|_| call.status == ToolStatus::UnderWay) {
+                    calls().insert(key, child);
+                } else {
+                    calls().remove(&key);
+                }
+            }
+            Update::ToolChanged(id, change) => return self.devin_change(root, id, change),
+            Update::Subagent { session, doing: Some(agent::Doing::Ended(_)), .. } => {
+                calls().retain(|_, child| child != session);
+            }
+            _ => {}
+        }
+        None
     }
 
     /// Tells of a `subagent` of `session` before it is first heard, as the agent does not. Gives it.
@@ -406,6 +468,8 @@ impl Shared {
     fn opened(&self, opened: Result<(SessionId, Option<Vec<SessionConfigOption>>, Option<SessionModeState>)>) {
         match opened {
             Ok((session, options, modes)) => {
+                // A replayed call can have the same id as one in the next turn.
+                self.devin_calls.lock().unwrap_or_else(PoisonError::into_inner).clear();
                 let settings = self.setups.opened(&session, options.unwrap_or_default(), modes);
                 self.tell(Event::Opened(convert::session(&session), settings));
             }
@@ -586,7 +650,8 @@ fn strip_subagent(update: &mut Update, session: &agent::SessionId) {
 }
 
 async fn greet(cx: ConnectionTo<Agent>, askable: Askable, shared: Arc<Shared>) -> Result<()> {
-    let meta = Meta::from_iter([(child::CAPABILITY.to_owned(), serde_json::Value::Bool(true))]);
+    let meta =
+        Meta::from_iter([child::CAPABILITY, "cognition.ai/subagentSupport"].map(|key| (key.to_owned(), true.into())));
     let capabilities = ClientCapabilities::new()
         .elicitation(askable.forms.then(|| ElicitationCapabilities::new().form(ElicitationFormCapabilities::new())))
         .subagents(SubagentCapabilities::new())
@@ -613,6 +678,7 @@ async fn greet(cx: ConnectionTo<Agent>, askable: Askable, shared: Arc<Shared>) -
         // Grok says only its version, and in a place of its own.
         None => Build { name: String::new(), version: agent.meta.and_then(version).unwrap_or_default() },
     };
+    shared.is_codex.store(build.name == "@agentclientprotocol/codex-acp", Ordering::Relaxed);
     shared.is_antigravity.store(build.name == antigravity::NAME, Ordering::Relaxed);
     let extensions = extensions(agent.agent_capabilities.meta.as_ref());
     let sessions = agent.agent_capabilities.session_capabilities;
@@ -678,9 +744,11 @@ mod tests {
             setups: Setups::default(),
             asked: AtomicU64::new(0),
             marked: Mutex::default(),
+            devin_calls: Mutex::default(),
             pending: Mutex::default(),
             child_updates: AtomicBool::new(false),
             is_antigravity: AtomicBool::new(false),
+            is_codex: AtomicBool::new(false),
         };
         (shared, told)
     }

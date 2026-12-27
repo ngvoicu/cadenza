@@ -506,10 +506,10 @@ impl Engine {
         {
             self.close(By::Agent, Outcome::Cancelled, |prompt, _| prompt.wait.session.as_ref() == Some(child));
         }
-        if self.session.id().is_some_and(|own| own != session) {
-            return None;
-        }
+        let main = self.session.id().is_none_or(|own| own == session);
         match update {
+            Update::ServerFailed { server, why } => self.server_failed(server, why, main),
+            _ if !main => return None,
             Update::Settings(settings) => {
                 self.settings = settings;
                 self.settings_changed();
@@ -626,6 +626,9 @@ impl Engine {
     }
 
     fn end_turn(&mut self, ending: Ending) {
+        if let Some(session) = self.session.id() {
+            self.transcript.end_calls(session);
+        }
         if let Some((turn, _)) = self.turn.take() {
             self.happened(|| Happening::TurnEnded { turn, ending });
         }
@@ -636,6 +639,7 @@ impl Engine {
     pub fn cancel(&mut self, by: By) {
         let asks = self.prompts.iter().any(|prompt| prompt.wait.id.is_some());
         if let Some(session) = self.session.id().filter(|_| self.session.is_working() || asks) {
+            self.transcript.end_calls(session);
             self.send(Command::Cancel(session.clone()));
             self.notify("Stopping…");
         }

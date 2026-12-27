@@ -129,7 +129,7 @@ pub fn happening(happening: Happening, is_history: bool) -> Option<(&'static str
             params["session"] = json!(session.to_string());
             params["turn"] = json!(turn);
             // These are of now, whenever they are told.
-            let is_history = is_history && !matches!(method, "commands" | "usage");
+            let is_history = is_history && !matches!(method, "commands" | "usage" | "server");
             params["history"] = json!(is_history.then_some(true));
             (method, params)
         }
@@ -164,6 +164,7 @@ fn update(update: Update) -> Option<(&'static str, Json)> {
             };
             ("notice", json!({"level": level, "text": text}))
         }
+        Update::ServerFailed { server, why } => ("server", json!({"server": server, "state": "failed", "why": why})),
         Update::Tool(call) => ("tool", tool(&call)),
         Update::ToolChanged(id, change) => {
             let ToolChange { tool, subagent, title, status, is_read, content, places, input } = change;

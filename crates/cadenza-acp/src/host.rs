@@ -40,8 +40,8 @@ pub struct Channel {
     input: Box<dyn BufRead + Send>,
     output: Box<dyn Write + Send>,
     close: Box<dyn Fn() + Send + Sync>,
-    /// Where the host can be found again, if it can.
-    socket: Option<PathBuf>,
+    /// Where the host can be found again, if it can, or why it cannot.
+    socket: Option<Result<PathBuf, String>>,
     /// Whether there is a terminal besides.
     has_terminal: bool,
 }
@@ -79,9 +79,15 @@ impl Channel {
         let (input, output, close) = platform::connect(path)
             .map_err(|error| format!("cadenza-acp: there is no program to reach at {}: {error}", path.display()))?;
         let (input, output) = (Box::new(BufReader::new(input)), Box::new(output));
-        // Where another path leads is another place once the session is in its own folder.
-        let socket = path.is_absolute().then(|| path.to_owned());
-        Ok(Self { input, output, close, socket, has_terminal })
+        // The session enters its own folder, so a relative path has to be made whole before then.
+        let socket = match std::path::absolute(path) {
+            Ok(whole) => match platform::check_socket_path(&whole) {
+                Ok(()) => Ok(whole),
+                Err(error) => Err(format!("on_disconnect: {} cannot be reached again: {error}", whole.display())),
+            },
+            Err(error) => Err(format!("on_disconnect: the whole path of {} cannot be found: {error}", path.display())),
+        };
+        Ok(Self { input, output, close, socket: Some(socket), has_terminal })
     }
 
     pub fn has_terminal(&self) -> bool {
@@ -181,8 +187,12 @@ fn prepare(start: Start, channel: &Channel) -> Result<Setup, String> {
         }
         all.push(entry.server(name, program)?);
     }
-    if matches!(policy.on_disconnect, OnDisconnect::Wait(_)) && channel.socket.is_none() {
-        return Err("on_disconnect: to wait for a host takes a socket, given to --host by its whole path".to_owned());
+    if matches!(policy.on_disconnect, OnDisconnect::Wait(_)) {
+        match &channel.socket {
+            None => return Err("on_disconnect: to wait for a host takes a socket, given to --host".to_owned()),
+            Some(Err(why)) => return Err(why.clone()),
+            Some(Ok(_)) => {}
+        }
     }
     policy.check(&all.iter().map(|server| &*server.name).collect::<Vec<_>>(), has_terminal)?;
 
@@ -223,7 +233,15 @@ fn tell(
     let native = profile::native(&agent.name, policy, &path);
     native.hold_mode(policy)?;
     make(path, &native)?;
-    let started = native.start(agent, env);
+    let mut started = native.start(agent, env);
+    // A model of Muse's own answers what the policy says who is to answer, unless it is off. A person's choice stays.
+    const JUDGE: &str = "MUSE_DISABLE_APPROVAL_JUDGE";
+    if agent.is("muse")
+        && (policy.approve.is_some() || policy.requests.permissions.is_some())
+        && std::env::var_os(JUDGE).is_none()
+    {
+        started.env.entry(JUDGE.to_owned()).or_insert_with(|| "1".to_owned());
+    }
 
     let mut by_protocol = None;
     if native.remark(Part::SystemPrompt).is_some() {
@@ -241,7 +259,8 @@ fn tell(
 impl Hosted {
     /// Hears and tells the host from now on, by `tell`, which gives false once nobody listens.
     pub fn begin(self, tell: impl Fn(Heard) -> bool + Send + Sync + 'static) -> (Setup, Link) {
-        let (tell, socket): (Tell, _) = (Arc::new(tell), self.channel.socket.clone());
+        let socket = self.channel.socket.as_ref().and_then(|socket| socket.as_ref().ok()).cloned();
+        let tell: Tell = Arc::new(tell);
         let queue = self.channel.follow(Arc::clone(&tell));
         let folder = std::env::current_dir().unwrap_or_default();
         let open = move |path: PathBuf, is_whole| {

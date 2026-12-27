@@ -26,9 +26,9 @@ More: [Host API](crates/cadenza-host/README.md) ·
 You need at least one [agent](#agents).
 
 Download the [latest release](https://github.com/ngvoicu/cadenza/releases/latest) for your computer, unpack it and put
-`cadenza-acp` in a folder of your `PATH`. There is one for macOS on Apple silicon, one for macOS on Intel and one for
-Linux on x86_64. They are not signed with an Apple certificate: if macOS refuses to start the program, run
-`xattr -d com.apple.quarantine cadenza-acp`.
+`cadenza-acp` in a folder of your `PATH`. There is one for macOS on Apple silicon, one for macOS on Intel, one for
+Linux on x86_64 (glibc 2.34 or newer) and one for Linux on ARM64 (glibc 2.39 or newer). Those for macOS are not signed
+with an Apple certificate: if macOS refuses to start the program, run `xattr -d com.apple.quarantine cadenza-acp`.
 
 Or build it, with Rust 1.95 or later:
 
@@ -46,7 +46,8 @@ cadenza-acp                       # choose from the agents you have installed
 cadenza-acp claude                # start one by name
 cadenza-acp -- my-agent acp       # any other ACP command
 cadenza-acp claude --resume ID    # go on with a session; the full command is printed when you quit
-cadenza-acp --version             # show the name and version
+cadenza-acp --help                # show usage (also -h)
+cadenza-acp --version             # show the name and version (also -V)
 ```
 
 | Key | Effect |
@@ -219,10 +220,10 @@ The agent decides when to ask for permission, and some rarely do:
   [rule to its configuration](EVALUATION.md#opencode) to make it ask.
 - **Grok** takes over the automatic mode of Claude Code if `defaultMode` is `auto` in
   `~/.claude/settings.json`.
-- **Muse** has a model that approves commands by itself. It also starts the servers it is given only in
-  folders it trusts. To trust every folder, [add an agent](#adding-your-own) with
-  `"command": "muse", "args": ["acp", "--trust-workspace"]`; Muse then also reads the project's rules and
-  skills.
+- **Muse** has a model that approves tools by itself. To be asked instead, [add an agent](#adding-your-own) with
+  `"env": {"MUSE_DISABLE_APPROVAL_JUDGE": "1"}`. [What it then asks](COMPATIBILITY.md#what-runs-without-a-question)
+  depends on its mode. It also starts the servers it is given only in folders it trusts. To trust every folder, the
+  agent's `args` are `["acp", "--trust-workspace"]`; Muse then also reads the project's rules and skills.
 
 ## Driving it from another program
 

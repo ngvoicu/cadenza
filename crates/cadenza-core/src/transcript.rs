@@ -1,13 +1,17 @@
 //! The conversation: what was said and done, by whom, in the order it began.
 
-use crate::agent::{Level, MessageId, SessionId, Speaker, Update};
+use std::collections::HashSet;
+
+use crate::agent::{Doing, Level, MessageId, SessionId, Speaker, Update};
 use crate::session::Session;
 use crate::text;
-use crate::tool::{CallId, ToolCall, ToolChange};
+use crate::tool::{CallId, ToolCall, ToolChange, ToolStatus};
 
 #[derive(Debug, Default)]
 pub struct Transcript {
     entries: Vec<Entry>,
+    /// Only a call seen since opening, and still under way, can identify a permission by id alone.
+    live: HashSet<usize>,
     /// How many times anything in it has changed.
     changes: u64,
 }
@@ -43,6 +47,7 @@ impl Transcript {
     /// Leaves all there is, and starts with the agent called `name` that is given `servers`.
     pub fn begin(&mut self, name: &str, servers: Vec<String>) {
         self.entries.clear();
+        self.live.clear();
         self.push(Kind::Opening(servers), name.to_owned());
     }
 
@@ -94,8 +99,25 @@ impl Transcript {
             Update::Notice(level, text) => {
                 self.entry(None, session, of, Kind::Notice(*level)).text = text::clean(text);
             }
-            Update::Tool(call) => *self.known(session, of, &call.id) = call.clone(),
-            Update::ToolChanged(id, change) => self.known(session, of, id).update(change.clone()),
+            Update::ServerFailed { server, why } => {
+                self.entry(None, session, of, Kind::Notice(Level::Warning)).text =
+                    text::clean(&format!("Server {server}: {why}"));
+            }
+            Update::Tool(call) => {
+                let at = self.place_of(session, &call.id);
+                let index = at.unwrap_or(self.entries.len());
+                if within.is_open() && call.status == ToolStatus::UnderWay {
+                    self.live.insert(index);
+                } else {
+                    self.live.remove(&index);
+                }
+                *self.known(at, session, of, &call.id) = call.clone();
+            }
+            Update::ToolChanged(id, change) => {
+                let at = self.changing(session, id, change);
+                self.known(at, session, of, id).update(change.clone());
+            }
+            Update::Subagent { session, doing: Some(Doing::Ended(_)), .. } => self.end_calls(session),
             Update::Message { id, from, to, text } => {
                 let between = match (from, to) {
                     (Some(from), Some(to)) if from == session => Some(format!("to {}", name(within, to))),
@@ -115,9 +137,24 @@ impl Transcript {
         }
     }
 
-    /// Takes in what a question says of a tool call. Gives its title.
+    /// Calls of a subagent may outlast the main turn.
+    pub(crate) fn end_calls(&mut self, session: &SessionId) {
+        self.live.retain(|at| self.entries[*at].session.as_ref() != Some(session));
+    }
+
+    /// The agent can give a call's status in a notification or in the permission request itself.
+    fn changing(&mut self, session: &SessionId, id: &CallId, change: &ToolChange) -> Option<usize> {
+        let at = self.place_of(session, id)?;
+        if change.ends_call() {
+            self.live.remove(&at);
+        }
+        Some(at)
+    }
+
+    /// A reused id must not lend a question an old call's name, server or input.
     pub fn ask(&mut self, session: &SessionId, within: &Session, id: &CallId, change: ToolChange) -> String {
-        let call = self.known(session, within.title_of(session), id);
+        let at = self.changing(session, id, &change).filter(|at| self.live.contains(at));
+        let call = self.known(at, session, within.title_of(session), id);
         call.update(change);
         text::line(&call.title)
     }
@@ -166,9 +203,9 @@ impl Transcript {
         self.entries.iter().rposition(|entry| entry.session.as_ref() == Some(session) && is_it(&entry.kind))
     }
 
-    fn known(&mut self, session: &SessionId, of: Option<&str>, id: &CallId) -> &mut ToolCall {
+    fn known(&mut self, at: Option<usize>, session: &SessionId, of: Option<&str>, id: &CallId) -> &mut ToolCall {
         let new = Kind::Tool(Box::new(ToolCall::unknown(id.clone())));
-        match &mut self.entry(self.place_of(session, id), session, of, new).kind {
+        match &mut self.entry(at, session, of, new).kind {
             Kind::Tool(call) => call,
             _ => unreachable!("it is found by being a tool call, or made as one"),
         }

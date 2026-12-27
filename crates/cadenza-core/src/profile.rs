@@ -66,7 +66,10 @@ pub fn native(agent: &str, policy: &Policy, folder: &Path) -> Native {
         "agy" => antigravity(policy),
         "claude" => claude(policy),
         "codex" => codex(policy, folder),
+        // Devin gives no proof of whose server it is on any version.
+        "devin" => Native { tested: ("affogato", &[]), ..Native::default() },
         "grok" => grok(policy),
+        "muse" => Native { tested: ("muse", &["1.5.5"]), ..Native::default() },
         "opencode" => opencode(policy, folder),
         "qwen" => qwen(policy, folder),
         "vibe" => vibe(policy, folder),
@@ -121,7 +124,7 @@ fn antigravity(policy: &Policy) -> Native {
 }
 
 fn claude(policy: &Policy) -> Native {
-    let tested = ("@agentclientprotocol/claude-agent-acp", &["0.119.2"][..]);
+    let tested = ("@agentclientprotocol/claude-agent-acp", &["0.119.2", "0.120.1"][..]);
     let mut native = Native { aside: ASIDE, tested, ..Native::default() };
     let mut options = json!({});
     if let Some(inherit) = policy.inherit {
@@ -187,8 +190,16 @@ fn codex(policy: &Policy, folder: &Path) -> Native {
         config["model_instructions_file"] = json!(native.write(folder, "system.md", text.to_owned()));
         native.sees_to(Part::SystemPrompt, aside);
     }
-    if native.goes_without_web(policy, "its web search is what reads pages too") {
+    let pages = "its web search is what reads pages too";
+    let fetch = Part::Off(Function::WebFetch);
+    if policy.turn_off.contains_key(&Function::WebSearch) {
         config["web_search"] = json!("disabled");
+        native.sees_to(Part::Off(Function::WebSearch), pages);
+        if policy.turn_off.contains_key(&Function::WebFetch) {
+            native.sees_to(fetch, pages);
+        }
+    } else if policy.turn_off.contains_key(&Function::WebFetch) {
+        native.amiss.push((fetch, pages));
     }
     if policy.turn_off.contains_key(&Function::Subagents) {
         native.sees_to(
@@ -221,8 +232,14 @@ fn grok(policy: &Policy) -> Native {
         native.say("systemPromptOverride", json!(text));
         native.sees_to(Part::SystemPrompt, seen);
     }
-    if native.goes_without_web(policy, "it has one switch for its web search and for reading pages") {
-        native.before.push("--disable-web-search".to_owned());
+    if policy.turn_off.contains_key(&Function::WebSearch) {
+        // --disable-web-search takes WebFetch away too.
+        native.before.extend(["--deny", "web_search"].map(str::to_owned));
+        native.sees_to(Part::Off(Function::WebSearch), "the search tool is offered to the model, and refused");
+    }
+    if policy.turn_off.contains_key(&Function::WebFetch) {
+        native.set("GROK_WEB_FETCH", "0");
+        native.sees_to(Part::Off(Function::WebFetch), "");
     }
     if policy.turn_off.contains_key(&Function::Subagents) {
         native.before.push("--no-subagents".to_owned());
@@ -365,7 +382,7 @@ const SCREEN: [&str; 34] = [
 fn qwen(policy: &Policy, folder: &Path) -> Native {
     /// Those it has even so.
     const BUILT_IN: [&str; 6] = ["edit", "get_goal", "notebook_edit", "read_file", "run_shell_command", "update_goal"];
-    let mut native = Native { tested: ("qwen-code", &["0.21.10", "0.31.0", "0.31.1"]), ..Native::default() };
+    let mut native = Native { tested: ("qwen-code", &["0.21.10", "0.31.0", "0.31.1", "0.32.0"]), ..Native::default() };
     if let Some(text) = prompt(policy, PromptMode::Override) {
         let file = native.write(folder, "system.md", text.to_owned());
         native.set("QWEN_SYSTEM_MD", file);
@@ -413,7 +430,7 @@ fn qwen(policy: &Policy, folder: &Path) -> Native {
 fn vibe(policy: &Policy, folder: &Path) -> Native {
     let far = "by address, each call is a new session with the server (seen in 3.2.7): give one that has to remember \
                something, as a browser's does, as a command";
-    let mut native = Native { tested: ("@mistralai/mistral-vibe", &["3.2.7"]), far, ..Native::default() };
+    let mut native = Native { tested: ("@mistralai/mistral-vibe", &["3.2.7", "3.2.9"]), far, ..Native::default() };
     let off = native.goes_without(
         policy,
         &[(Function::WebSearch, &["web_search"]), (Function::WebFetch, &["web_fetch"])],
@@ -507,6 +524,19 @@ fn of(part: Part, said: &[(Part, &'static str)]) -> Option<&'static str> {
     said.iter().find(|(about, _)| *about == part).map(|(_, what)| *what)
 }
 
+/// Muse rewrites punctuation to underscores. Only these names cannot be another name rewritten.
+pub fn muse_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|letter| letter.is_ascii_alphanumeric())
+}
+
+/// Devin first contacts the server after release, so the name is all the host can check before then.
+pub(crate) fn server_check(agent: &str) -> &'static str {
+    match agent {
+        "devin" => "give each server a unique name and check that it was asked for its tools in the first turn",
+        _ => "check that each server was asked for its tools",
+    }
+}
+
 impl Native {
     /// `agent`, started so that it is told. What is there already of a configuration in `env`ironment
     /// stays beside it, unless the person's settings are to be left out.
@@ -548,30 +578,19 @@ impl Native {
         names
     }
 
-    /// The same, where the agent searches the web and reads its pages by one switch. It is not thrown
-    /// for the pages alone.
-    fn goes_without_web(&mut self, policy: &Policy, why: &'static str) -> bool {
-        let [search, fetch] = [Function::WebSearch, Function::WebFetch].map(|it| policy.turn_off.contains_key(&it));
-        match (search, fetch) {
-            (true, _) => {
-                self.sees_to(Part::Off(Function::WebSearch), why);
-                if fetch {
-                    let unseen = "its switch for the web search is thrown; that it covers reading pages was not seen";
-                    self.sees_to(Part::Off(Function::WebFetch), unseen);
-                    self.unsure.push(Part::Off(Function::WebFetch));
-                }
-            }
-            (false, true) => self.amiss.push((Part::Off(Function::WebFetch), why)),
-            (false, false) => {}
-        }
-        search
-    }
-
     /// Sees to it that a tool to approve is known when it is asked for, of the agents that say whose it is.
     fn tells_tools(&mut self, agent: &str, approve: &Approve) {
         let mut names = approve.tools.iter().flat_map(|(server, names)| names.iter().chain([server]));
         match agent {
             "agy" | "claude" | "grok" => self.sees_to(Part::Approve, ""),
+            "devin" => {
+                self.sees_to(Part::Approve, server_check(agent));
+                self.unsure.push(Part::Approve);
+            }
+            "muse" if names.any(|name| !muse_name(name)) => {
+                self.amiss.push((Part::Approve, "Muse can tell names apart only for ASCII letters and digits"));
+            }
+            "muse" => self.sees_to(Part::Approve, ""),
             "qwen" => {
                 let review = "in its mode \"auto\", in which it begins, a model of its own decides. Where that cannot, it \
                               asks for a review, which is not approved here";
@@ -824,8 +843,6 @@ mod tests {
         let codex = told("codex", &without(&["subagents"]));
         let features = json!({"multi_agent": false, "multi_agent_v2": false});
         assert_eq!(json_in(&codex, "CODEX_CONFIG"), json!({"features": features, "agents": {"enabled": false}}));
-        let grok = told("grok", &without(&["web_search"]));
-        assert_eq!((grok.before, grok.env.len()), (vec!["--disable-web-search".to_owned()], 0));
         let grok = told("grok", &without(&["subagents"]));
         assert_eq!((&*grok.before, &*grok.env["GROK_WORKFLOWS"]), (&["--no-subagents".to_owned()][..], "0"));
         let qwen = told("qwen", &without(&["web_search", "browser"]));
@@ -838,13 +855,41 @@ mod tests {
     }
 
     #[test]
-    fn one_switch_for_two_functions_is_thrown_only_for_both() {
-        for agent in ["codex", "grok"] {
-            let native = told(agent, &without(&["web_fetch"]));
-            assert_eq!((off(&native), native.env.len(), native.before.len()), (vec![], 0, 0), "{agent}");
-            assert!(native.hindrance(Part::Off(Function::WebFetch)).is_some(), "{agent}");
-            let both = told(agent, &without(&["web_search", "web_fetch"]));
-            assert_eq!((off(&both).len(), both.unsure), (2, vec![Part::Off(Function::WebFetch)]), "{agent}");
+    fn codex_cannot_turn_off_page_reading_by_itself() {
+        let native = told("codex", &without(&["web_fetch"]));
+        assert_eq!((off(&native), native.env.len(), native.before.len()), (vec![], 0, 0));
+        assert!(native.hindrance(Part::Off(Function::WebFetch)).is_some());
+        let both = told("codex", &without(&["web_search", "web_fetch"]));
+        assert_eq!(json_in(&both, "CODEX_CONFIG"), json!({"web_search": "disabled"}));
+        assert_eq!(off(&both), [Function::WebSearch, Function::WebFetch]);
+        assert!(both.unsure.is_empty());
+    }
+
+    #[test]
+    fn grok_turns_off_search_and_page_reading_independently() {
+        use Function::{WebFetch, WebSearch};
+        for (functions, expected) in [
+            (vec!["web_search"], vec![WebSearch]),
+            (vec!["web_fetch"], vec![WebFetch]),
+            (vec!["web_search", "web_fetch"], vec![WebSearch, WebFetch]),
+        ] {
+            let native = told("grok", &without(&functions));
+            assert_eq!(off(&native), expected);
+            assert!(native.unsure.is_empty());
+            for value in ["0", "1"] {
+                let agent = AgentProfile {
+                    name: "grok".to_owned(),
+                    command: "grok".to_owned(),
+                    args: vec!["agent".to_owned(), "stdio".to_owned()],
+                    env: BTreeMap::from([("GROK_WEB_FETCH".to_owned(), value.to_owned())]),
+                    adapter: None,
+                };
+                let started = native.start(&agent, |_| None);
+                let search =
+                    if expected.contains(&WebSearch) { "--deny web_search agent stdio" } else { "agent stdio" };
+                assert_eq!(started.args.join(" "), search);
+                assert_eq!(started.env["GROK_WEB_FETCH"], if expected.contains(&WebFetch) { "0" } else { value });
+            }
         }
     }
 
@@ -982,15 +1027,18 @@ mod tests {
             let is_plain = native.env.is_empty() && native.args.is_empty() && native.meta.is_empty();
             assert!(is_plain && native.before.is_empty() && native.files.is_empty(), "{agent} is told nothing");
             let is_known = native.remark(Part::Approve).is_some();
-            assert!(is_known || native.hindrance(Part::Approve).is_some() || agent == "muse", "{agent}");
+            assert!(is_known || native.hindrance(Part::Approve).is_some(), "{agent}");
             (is_known, native.unsure.contains(&Part::Approve))
         };
-        for agent in ["agy", "claude", "grok", "qwen", "vibe"] {
+        for agent in ["agy", "claude", "grok", "muse", "qwen", "vibe"] {
             assert_eq!(of(agent, "docs"), (true, false), "{agent}");
         }
         assert_eq!(of("codex", "docs"), (true, true));
+        assert_eq!(of("devin", "my-docs"), (true, true));
+        assert_eq!(of("muse", "my-docs"), (false, false));
+        assert_eq!(of("muse", "my_docs"), (false, false));
         assert_eq!(of("vibe", "my-docs"), (false, false));
-        for agent in ["kimi", "muse", "opencode"] {
+        for agent in ["kimi", "opencode"] {
             assert_eq!(of(agent, "docs"), (false, false), "{agent}");
         }
     }

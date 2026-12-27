@@ -65,12 +65,26 @@ impl PrivateFolder {
     /// has a long one, so this is made in `/tmp` in place of that one.
     pub fn temporary(theirs: &Path) -> io::Result<Self> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        Self::temporary_from(theirs, now.subsec_nanos())
+    }
+
+    fn temporary_from(theirs: &Path, start: u32) -> io::Result<Self> {
+        const TRIES: u32 = 8;
         let is_of_macos = theirs.ends_with("T")
             && ["/var/folders", "/private/var/folders"].iter().any(|folders| theirs.starts_with(folders));
         let within = if is_of_macos { Path::new("/tmp") } else { theirs };
-        let path = within.join(format!("cdz-{:x}-{:x}", process::id(), now.subsec_nanos()));
-        platform::make_private_folder(&path)?;
-        Ok(Self(path))
+        let pid = process::id();
+        let make = |offset: u32| {
+            let path = within.join(format!("cdz-{pid:x}-{:x}", start.wrapping_add(offset)));
+            platform::make_private_folder(&path).map(|()| Self(path))
+        };
+        for offset in 0..TRIES - 1 {
+            match make(offset) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                result => return result,
+            }
+        }
+        make(TRIES - 1)
     }
 }
 
@@ -101,7 +115,7 @@ impl Setup {
         const NO_UPDATE: &str = "AGY_CLI_DISABLE_AUTO_UPDATE";
         // The temporary folder that the system sets for every program is not taken for one of theirs.
         const TEMPORARY: &str = "TMPDIR";
-        if self.agent.name != "agy" {
+        if !self.agent.is("agy") {
             return Ok(());
         }
         if std::env::var_os(NO_UPDATE).is_none() {
@@ -240,11 +254,11 @@ pub fn missing(agent: &AgentProfile) -> String {
     }
 }
 
-fn usage(agents: &Agents) -> String {
+pub fn usage(agents: &Agents) -> String {
     let names = agents.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
     format!(
-        "usage: cadenza-acp\n       cadenza-acp <agent> [--resume <session> [--mode <mode>]]\n       cadenza-acp [--resume <session> [--mode <mode>]] -- <command> [args…]\n       cadenza-acp --version\n\
-         \n       driven by another program:\n       cadenza-acp --headless\n       cadenza-acp --host <socket>\n\n\
+        "usage: cadenza-acp\n       cadenza-acp <agent> [--resume <session> [--mode <mode>]]\n       cadenza-acp [--resume <session> [--mode <mode>]] -- <command> [args…]\n       cadenza-acp --help | -h\n       cadenza-acp --version | -V\n\
+         \n       driven by another program:\n       cadenza-acp --headless\n       cadenza-acp --host <socket>\n       cadenza-acp --headless --host <socket>\n\n\
          agents: {names}"
     )
 }
@@ -286,6 +300,58 @@ mod tests {
         }
         drop(folder);
         assert!(!path.exists() && theirs.0.join("kept").exists());
+    }
+
+    #[test]
+    fn a_temporary_folder_tries_another_name_when_one_already_exists() {
+        let within = PrivateFolder::temporary(&std::env::temp_dir()).unwrap();
+        let pid = process::id();
+        let seed = 0x100_u32;
+        let name = |offset: u32| within.0.join(format!("cdz-{pid:x}-{:x}", seed.wrapping_add(offset)));
+        for offset in 0..2 {
+            std::fs::create_dir(name(offset)).unwrap();
+        }
+        let folder = PrivateFolder::temporary_from(&within.0, seed).unwrap();
+        assert_eq!(folder.0, name(2));
+        for offset in 3..8 {
+            std::fs::create_dir(name(offset)).unwrap();
+        }
+        let error = PrivateFolder::temporary_from(&within.0, seed).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        let missing = PrivateFolder::temporary_from(&within.0.join("missing"), seed).err().unwrap();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn antigravity_is_contained_by_name_or_by_the_file_name_of_its_command() {
+        let contain = |name: &str, command: &str| {
+            let agent = AgentProfile {
+                name: name.to_owned(),
+                command: command.to_owned(),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                adapter: None,
+            };
+            let mut setup = Setup { agent, servers: Vec::new(), resume: None, drive: None, folders: Vec::new() };
+            setup.contain().unwrap();
+            setup
+        };
+        for (name, command) in [("agy", "other"), ("work", "agy"), ("work", "/opt/x/agy")] {
+            let setup = contain(name, command);
+            assert_eq!(setup.folders.len(), 1, "{name} {command}");
+            assert!(setup.agent.env.contains_key("TMPDIR"), "{name} {command}");
+            if std::env::var_os("AGY_CLI_DISABLE_AUTO_UPDATE").is_none() {
+                assert_eq!(
+                    setup.agent.env.get("AGY_CLI_DISABLE_AUTO_UPDATE").map(String::as_str),
+                    Some("true"),
+                    "{name} {command}"
+                );
+            }
+        }
+        for (name, command) in [("work", "/opt/agy/other"), ("work", "agy-beta"), ("claude", "claude-agent-acp")] {
+            let setup = contain(name, command);
+            assert!(setup.folders.is_empty() && setup.agent.env.is_empty(), "{name} {command}");
+        }
     }
 
     #[test]

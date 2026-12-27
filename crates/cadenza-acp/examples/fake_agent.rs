@@ -165,6 +165,17 @@ fn update(session: &str, update: Value) {
     write(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": update}}));
 }
 
+/// What Codex sends instead of a tool when a server of the session did not start.
+fn server_failed(session: &str, server: &str) {
+    let id = format!("mcp_startup.{server}.6bb5d4f4-1f19-474d-bf2f-6d894f39de19");
+    let content = json!({"type": "content", "content": {"type": "text", "text": "Command not found"}});
+    update(
+        session,
+        json!({"sessionUpdate": "tool_call", "toolCallId": id, "kind": "other",
+        "title": format!("mcp__{server}__startup"), "status": "failed", "content": [content]}),
+    );
+}
+
 fn say(text: &str) {
     update(&current(), json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}));
 }
@@ -258,6 +269,9 @@ fn earlier() {
     };
     chunk("user_message_chunk", "Mend ");
     chunk("user_message_chunk", "the parser");
+    if let Some(history) = argument("--earlier-call") {
+        update(EARLIER, serde_json::from_str(&history).expect("a tool call"));
+    }
     if std::env::args().any(|arg| arg == "--child-history") {
         child_status(EARLIER, EARLIER, "ses_child_1", 1, "Shell Helper", "created", None);
         child_status(EARLIER, EARLIER, "ses_child_1", 1, "Shell Helper", "running", None);
@@ -340,6 +354,7 @@ impl Agent {
             Some("initialize") => {
                 let capabilities = &message["params"]["clientCapabilities"];
                 assert!(capabilities["subagents"].is_object() && capabilities["session"]["notices"].is_object());
+                assert_eq!(capabilities["_meta"]["cognition.ai/subagentSupport"], true);
                 self.has_forms = capabilities["elicitation"]["form"].is_object();
                 self.child_updates = capabilities["_meta"]["opencode/child-session-updates"] == true;
                 let has = |name: &str| std::env::args().any(|arg| arg == name);
@@ -379,6 +394,9 @@ impl Agent {
                 self.opened += 1;
                 open(&format!("sess/root:{}", self.opened));
                 commands(&current());
+                if let Some(server) = argument("--server-on-open") {
+                    server_failed(&current(), &server);
+                }
                 if std::env::args().any(|arg| arg == "--slow") {
                     update(
                         &current(),
@@ -451,6 +469,9 @@ impl Agent {
             }
             Some("session/close") => respond(id, json!({})),
             Some("session/set_config_option") => {
+                if let Some(server) = argument("--server-on-set") {
+                    server_failed(&current(), &server);
+                }
                 let value = message["params"]["value"].as_str().expect("a value").to_owned();
                 match message["params"]["configId"].as_str() {
                     _ if value == "locked" => return fail(id, -32602, "Not in your plan"),
@@ -511,11 +532,23 @@ impl Agent {
                 );
                 say("Mended.\nIt was a typo.");
             }
+            _ if let Some(server) = prompt.strip_prefix("fail server ") => server_failed(&current(), server),
+            _ if let Some(server) = prompt.strip_prefix("child failed server ") => {
+                server_failed("child:1", server);
+                subagent(&current(), "child:1", "Helper", json!({"state": "running"}));
+            }
             "servers" => say(&format!("Given: {}", self.servers)),
             "arguments" => say(&json!(std::env::args().skip(1).collect::<Vec<_>>()).to_string()),
+            _ if let Some(sent) = prompt.strip_prefix("updates ") => {
+                for item in serde_json::from_str::<Vec<Value>>(sent).expect("a list of session updates") {
+                    update(&current(), item);
+                }
+            }
             "environment" => {
-                let all = std::env::vars()
-                    .filter(|(name, _)| ["AGY_", "OPENCODE_", "QWEN_", "OSC"].iter().any(|of| name.starts_with(of)));
+                let all = std::env::vars().filter(|(name, _)| {
+                    name == "MUSE_DISABLE_APPROVAL_JUDGE"
+                        || ["AGY_", "OPENCODE_", "QWEN_", "OSC"].iter().any(|of| name.starts_with(of))
+                });
                 say(&json!(all.collect::<std::collections::BTreeMap<_, _>>()).to_string());
             }
             // Where it writes what is temporary, with something left there.
@@ -1104,10 +1137,15 @@ impl Agent {
             json!(whole)
         };
         let call = said["id"].as_str().unwrap_or("t1");
-        update(
-            &session,
-            with(&said["call"], json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "Read"})),
-        );
+        if let Some(item) = said.get("call") {
+            let title = item["title"].as_str().unwrap_or("Read");
+            update(&session, with(item, json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": title})));
+        }
+        if let Some(updates) = said["updates"].as_array() {
+            for item in updates {
+                update(&session, item.clone());
+            }
+        }
         let options: Vec<Value> = said["options"]
             .as_array()
             .map_or_else(|| vec![json!("allow_once"), json!("reject_once")], Clone::clone)

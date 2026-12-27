@@ -37,6 +37,13 @@ pub struct AgentProfile {
     pub adapter: Option<&'static str>,
 }
 
+impl AgentProfile {
+    /// Whether it is `agent`, by its name or by the file that starts it: a person may call it something else.
+    pub fn is(&self, agent: &str) -> bool {
+        self.name == agent || Path::new(&self.command).file_name().is_some_and(|file| file == agent)
+    }
+}
+
 /// The agents known by name, and the command that makes each speak ACP over its standard streams.
 const AGENTS: [(&str, &str, &[&str]); 10] = [
     // What serves one session has no part in another, nor in the servers that one is given.

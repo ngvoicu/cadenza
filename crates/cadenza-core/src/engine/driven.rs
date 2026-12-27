@@ -1,7 +1,7 @@
 //! A session that another program drives: it begins only as its policy has it, and what happens in
 //! it is told.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -59,6 +59,8 @@ pub struct Drive {
     build: Build,
     /// What each part of the policy came to, so far.
     applied: Vec<Applied>,
+    /// Any failure rules out approval. Only main-session failures of the host's servers go in the report.
+    failed_servers: BTreeMap<String, Option<String>>,
     /// What is still to be set before the session begins.
     to_set: VecDeque<(About, Part, Fixed)>,
     /// What the settings are to stay, once they were so.
@@ -189,6 +191,7 @@ impl Drive {
             wants,
             build: Build::default(),
             applied: Vec::new(),
+            failed_servers: BTreeMap::new(),
             kept: Vec::new(),
             prompt_by_protocol: false,
             has_begun: false,
@@ -245,7 +248,7 @@ impl Drive {
         let is_certain = self.applied.iter().any(|it| it.part == Part::Approve && is_vouched_for(it));
         let is_named = approve.tools.get(server).is_some_and(|names| names.iter().any(|it| it == name));
         let once = options.iter().filter(|option| option.effect == Effect::AllowOnce);
-        self.is_released && is_certain && is_named && once.count() == 1
+        self.is_released && is_certain && is_named && !self.failed_servers.contains_key(server) && once.count() == 1
     }
 
     pub(super) fn allows(&self, command: &str) -> bool {
@@ -499,13 +502,13 @@ impl Engine {
             let is_far = |server: &&McpServer| {
                 matches!(server.at, ServerAt::Address { .. }) && drive.wants.servers.contains(&server.name)
             };
-            const UNSAID: &str = "agents do not say when a server did not start";
+            let given = profile::server_check(&drive.wants.agent);
             let (source, why) = match (self.servers.iter().find(is_far), drive.wants.native.far) {
                 (Some(far), _) if !can.reach => {
                     (Source::None, format!("{name} cannot use {}: it takes no server by address", far.name))
                 }
-                (Some(_), limit) if !limit.is_empty() => (Source::Given, format!("{UNSAID}; {limit}")),
-                _ => (Source::Given, UNSAID.to_owned()),
+                (Some(_), limit) if !limit.is_empty() => (Source::Given, format!("{given}; {limit}")),
+                _ => (Source::Given, given.to_owned()),
             };
             drive.came_to(Part::Servers, Need::Required, source, why);
         }
@@ -522,6 +525,27 @@ impl Engine {
         drive.prompt_by_protocol = false;
         (prompt.source, prompt.why) = (Source::None, format!("the agent opened no session with it: {why}"));
         true
+    }
+
+    pub(super) fn server_failed(&mut self, server: String, why: String, main: bool) {
+        let Some(drive) = &mut self.drive else { return };
+        let report = main && drive.wants.servers.contains(&server);
+        let reason = drive.failed_servers.entry(server).or_default();
+        if !report {
+            return;
+        }
+        *reason = Some(why);
+        let Some(applied) = drive.applied.iter_mut().find(|it| it.part == Part::Servers) else { return };
+        applied.source = Source::None;
+        let reasons = drive
+            .failed_servers
+            .iter()
+            .filter_map(|(name, why)| why.as_ref().map(|why| format!("{name}: {why}")))
+            .collect::<Vec<_>>();
+        applied.why = reasons.join("; ");
+        if !drive.has_begun {
+            self.meets_all();
+        }
     }
 
     /// Goes on with what is to be set, now that the session is open, and then says that it begins.
@@ -708,7 +732,10 @@ impl Engine {
     pub fn release(&mut self, accepted: &[Part]) -> Result<(), Vec<Applied>> {
         let Some(drive) = &mut self.drive else { return Ok(()) };
         let is_open = |applied: &&Applied| {
-            applied.need == Need::Required && applied.source == Source::Given && !accepted.contains(&applied.part)
+            applied.is_unmet()
+                || (applied.need == Need::Required
+                    && applied.source == Source::Given
+                    && !accepted.contains(&applied.part))
         };
         let mut unmet: Vec<Applied> = drive.applied.iter().filter(is_open).cloned().collect();
         for kept in drive.kept.iter().filter(|kept| kept.need == Need::Required) {
@@ -1253,7 +1280,7 @@ mod tests {
         met.hear(Event::Opened("s".into(), Vec::new()));
         let open = met.release(&[]).unwrap_err();
         assert_eq!(open.iter().map(|it| (it.part, it.source)).collect::<Vec<_>>(), [(Part::Servers, Source::Given)]);
-        assert_eq!(open[0].why, "agents do not say when a server did not start", "its limit is of those by address");
+        assert_eq!(open[0].why, "check that each server was asked for its tools", "its limit is of those by address");
         assert_eq!(met.say(By::Host, "Go", Vec::new()).unwrap_err().reason, Reason::Held);
         assert_eq!(met.release(&[Part::Servers]), Ok(()));
 

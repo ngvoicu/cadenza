@@ -74,6 +74,11 @@ pub fn connect(path: &Path) -> io::Result<Connected> {
     Ok((input, socket, Box::new(move || drop(closed.shutdown(Shutdown::Both)))))
 }
 
+/// Checks that `path` can be the address of a Unix socket, without connecting to it.
+pub fn check_socket_path(path: &Path) -> io::Result<()> {
+    std::os::unix::net::SocketAddr::from_pathname(path).map(|_| ())
+}
+
 /// Calls `end` each time the terminal closes or the program is told to end, until it gives false. It
 /// is told whether that came from the keys, as it does while the terminal is not in raw mode.
 pub fn watch_for_end(end: impl Fn(bool) -> bool + Send + 'static) -> io::Result<()> {
@@ -142,5 +147,12 @@ mod tests {
         for (found, expected, what) in all {
             assert_eq!(found.map(|found| found.components().collect::<PathBuf>()), expected, "{what}");
         }
+    }
+
+    #[test]
+    fn a_socket_path_beyond_the_address_limit_is_rejected() {
+        assert!(check_socket_path(Path::new("/tmp/s")).is_ok());
+        let long = PathBuf::from("/tmp").join("a".repeat(200));
+        assert!(check_socket_path(&long).is_err());
     }
 }

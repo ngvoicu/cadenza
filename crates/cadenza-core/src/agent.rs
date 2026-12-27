@@ -168,6 +168,11 @@ pub enum Update {
     },
     /// Something the person is to know that is no part of what the agent says.
     Notice(Level, String),
+    /// A named MCP server that the agent says failed to start.
+    ServerFailed {
+        server: String,
+        why: String,
+    },
     /// A tool call, new or told of anew.
     Tool(ToolCall),
     ToolChanged(CallId, ToolChange),

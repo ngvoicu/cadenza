@@ -374,7 +374,7 @@ checksum = "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495"
 
 [[package]]
 name = "cadenza-acp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arboard",
  "base64 0.23.1",
@@ -402,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "cadenza-acp-v1"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "agent-client-protocol",
  "base64 0.23.1",
@@ -416,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "cadenza-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cadenza-osc7501",
  "pulldown-cmark",
@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "cadenza-host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cadenza-core",
  "cadenza-osc7501",
@@ -436,14 +436,14 @@ dependencies = [
 
 [[package]]
 name = "cadenza-osc7501"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
 ]
 
 [[package]]
 name = "cadenza-osc7577"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "sha2 0.11.3",

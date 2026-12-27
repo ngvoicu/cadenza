@@ -81,6 +81,12 @@ pub struct ToolChange {
     pub input: Option<ToolInput>,
 }
 
+impl ToolChange {
+    pub fn ends_call(&self) -> bool {
+        matches!(self.status, Some(ToolStatus::Completed | ToolStatus::Failed))
+    }
+}
+
 impl ToolCall {
     /// One of which nothing is known yet but that there is one.
     pub fn unknown(id: CallId) -> Self {

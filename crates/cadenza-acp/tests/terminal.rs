@@ -486,23 +486,105 @@ fn what_the_person_is_to_know_is_no_part_of_the_answer() {
 
 #[test]
 fn the_version_is_written_without_a_terminal() {
-    let client =
-        std::process::Command::new(env!("CARGO_BIN_EXE_cadenza-acp")).arg("--version").env_clear().output().unwrap();
-    assert_eq!(client.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8(client.stdout).unwrap(),
-        format!("{} {}\n", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))
-    );
-    assert!(client.stderr.is_empty());
+    let expected = format!("{} {}\n", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+    for flag in ["--version", "-V"] {
+        let client =
+            std::process::Command::new(env!("CARGO_BIN_EXE_cadenza-acp")).arg(flag).env_clear().output().unwrap();
+        assert_eq!(client.status.code(), Some(0), "{flag}");
+        assert_eq!(String::from_utf8(client.stdout).unwrap(), expected, "{flag}");
+        assert!(client.stderr.is_empty(), "{flag}");
 
-    let extra = std::process::Command::new(env!("CARGO_BIN_EXE_cadenza-acp"))
-        .args(["--version", "extra"])
+        let extra = std::process::Command::new(env!("CARGO_BIN_EXE_cadenza-acp"))
+            .args([flag, "extra"])
+            .env_clear()
+            .env("XDG_CONFIG_HOME", "/nowhere")
+            .output()
+            .unwrap();
+        assert_eq!(extra.status.code(), Some(2), "{flag}");
+        assert!(extra.stdout.is_empty(), "{flag}");
+    }
+}
+
+#[test]
+fn usage_is_written_without_a_terminal_even_when_agents_json_is_broken() {
+    struct TempFolder(PathBuf);
+    impl Drop for TempFolder {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    let unknown = std::process::Command::new(env!("CARGO_BIN_EXE_cadenza-acp"))
+        .arg("unknown")
         .env_clear()
         .env("XDG_CONFIG_HOME", "/nowhere")
         .output()
         .unwrap();
-    assert_eq!(extra.status.code(), Some(2));
-    assert!(extra.stdout.is_empty());
+    let expected = String::from_utf8(unknown.stderr).unwrap();
+    assert!(expected.starts_with("usage: cadenza-acp\n"), "{expected}");
+    for expected_text in ["--help | -h", "--version | -V", "cadenza-acp --headless --host <socket>"] {
+        assert!(expected.contains(expected_text), "{expected_text:?} missing from usage:\n{expected}");
+    }
+
+    for flag in ["--help", "-h"] {
+        let client = std::process::Command::new(env!("CARGO_BIN_EXE_cadenza-acp"))
+            .arg(flag)
+            .env_clear()
+            .env("XDG_CONFIG_HOME", "/nowhere")
+            .output()
+            .unwrap();
+        assert_eq!(client.status.code(), Some(0), "{flag}");
+        assert_eq!(String::from_utf8(client.stdout).unwrap(), expected, "{flag}");
+        assert!(client.stderr.is_empty(), "{flag}");
+
+        let extra = std::process::Command::new(env!("CARGO_BIN_EXE_cadenza-acp"))
+            .args([flag, "extra"])
+            .env_clear()
+            .env("XDG_CONFIG_HOME", "/nowhere")
+            .output()
+            .unwrap();
+        assert_eq!(extra.status.code(), Some(2), "{flag}");
+        assert!(extra.stdout.is_empty(), "{flag}");
+    }
+
+    let folder = TempFolder(installed("help-config", &[]));
+    std::fs::create_dir(folder.0.join("cadenza")).unwrap();
+    std::fs::write(folder.0.join("cadenza/agents.json"), r#"{"agents": {"\u001b[2Jwork": {"command": "my-agent"}}}"#)
+        .unwrap();
+    let sanitized_err = std::process::Command::new(env!("CARGO_BIN_EXE_cadenza-acp"))
+        .arg("unknown")
+        .env_clear()
+        .env("XDG_CONFIG_HOME", &folder.0)
+        .output()
+        .unwrap();
+    let sanitized = String::from_utf8(sanitized_err.stderr).unwrap();
+    assert!(!sanitized.contains('\x1b') && sanitized.contains("work"), "{sanitized:?}");
+    for flag in ["--help", "-h"] {
+        let custom = std::process::Command::new(env!("CARGO_BIN_EXE_cadenza-acp"))
+            .arg(flag)
+            .env_clear()
+            .env("XDG_CONFIG_HOME", &folder.0)
+            .output()
+            .unwrap();
+        let out = String::from_utf8(custom.stdout).unwrap();
+        assert_eq!(custom.status.code(), Some(0), "{flag}");
+        assert!(!out.contains('\x1b'), "control sequence leaked on {flag}: {out:?}");
+        assert_eq!(out, sanitized, "{flag}");
+        assert!(custom.stderr.is_empty(), "{flag}");
+    }
+
+    std::fs::write(folder.0.join("cadenza/agents.json"), "{broken").unwrap();
+    for flag in ["--help", "-h"] {
+        let broken = std::process::Command::new(env!("CARGO_BIN_EXE_cadenza-acp"))
+            .arg(flag)
+            .env_clear()
+            .env("XDG_CONFIG_HOME", &folder.0)
+            .output()
+            .unwrap();
+        assert_eq!(broken.status.code(), Some(0), "{flag}");
+        assert_eq!(String::from_utf8(broken.stdout).unwrap(), expected, "{flag}");
+        assert!(broken.stderr.is_empty(), "{flag}");
+    }
 }
 
 #[test]

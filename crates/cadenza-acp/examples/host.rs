@@ -164,6 +164,6 @@ fn main() -> Outcome<ExitCode> {
     if let Err(failure) = &done {
         println!("{failure}\n[failed]");
     }
-    cadenza.wait()?;
-    Ok(if done.unwrap_or(false) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    let status = cadenza.wait()?;
+    Ok(if done.unwrap_or(false) && status.success() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }

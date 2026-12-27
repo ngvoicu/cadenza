@@ -7,7 +7,8 @@ use std::path::PathBuf;
 
 #[cfg(unix)]
 pub use unix::{
-    ask_terminal, connect, make_closed_folder, make_private_folder, program, remove_private_folder, watch_for_end,
+    ask_terminal, check_socket_path, connect, make_closed_folder, make_private_folder, program, remove_private_folder,
+    watch_for_end,
 };
 
 #[cfg(not(unix))]

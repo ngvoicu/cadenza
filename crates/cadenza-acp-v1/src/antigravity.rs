@@ -40,15 +40,10 @@ pub fn request(session: &SessionId, call: &CallId, change: &mut ToolChange) -> O
 fn read(session: &SessionId, call: &CallId) -> (Option<SessionId>, bool) {
     let call = call.to_string();
     let (subagent, own) = match call.split_once(':') {
-        Some((front, own)) if is_uuid(front) && !own.is_empty() => (Some(SessionId::from(front)), own),
+        Some((front, own)) if crate::is_uuid(front) && !own.is_empty() => (Some(SessionId::from(front)), own),
         _ => (None, &*call),
     };
     (subagent.filter(|subagent| subagent != session), own.starts_with("interaction_"))
-}
-
-fn is_uuid(text: &str) -> bool {
-    let lengths = text.split('-').map(str::len);
-    lengths.eq([8, 4, 4, 4, 12]) && text.chars().all(|letter| letter == '-' || letter.is_ascii_hexdigit())
 }
 
 #[cfg(test)]

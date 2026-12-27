@@ -180,7 +180,7 @@ no other way, the requirement is reported as `none`.
 | `tools` | The only tools of the session, by server. Those in `allow` run without asking; those in `ask` ask every time. If `ask` is empty, every permission request is refused. |
 | `approve` | Tools of the session's MCP servers that Cadenza [says yes to](#approving-chosen-tools), once each time the agent asks. Everything else stays as it is without it. Not together with `tools`. |
 | `inherit` | What to keep of the user's: `settings`, `project`, `servers`. Without `inherit` everything is kept; with `{}` nothing is. Sign-in is always kept. |
-| `turn_off` | What the agent is not to do with its own tools: `web_search`, `web_fetch` (reading a page), `browser`, `screen`, `subagents`. Each is `required` or `preferred`, and has its own line in the report, such as `turn_off.web_search`. The rest of its tools stay, and so does an MCP server that does the same. |
+| `turn_off` | What the agent is not to do with its own tools: `web_search`, `web_fetch` (reading a page), `browser`, `screen`, `subagents`. Each is `required` or `preferred`, and has its own line in the report, such as `turn_off.web_search`. Some tools [go together](#what-each-agent-supports). An MCP server that does the same stays. |
 | `requests` | Who answers permissions, forms and sign-in: `terminal`, `host` or `refuse`. The default is the terminal, or the host when there is none. [What each choice means](#who-answers). `timeout` is how many seconds a request [waits for the host](#a-request-that-nobody-answers). |
 | `on_disconnect` | What happens [when the host goes away](#when-the-host-goes-away): `end`, `refuse` or `{"wait": seconds}`. |
 
@@ -196,36 +196,48 @@ project's rules:
 }
 ```
 
-- **Cadenza answers each request with `allow_once`.** It never gives a permanent answer and passes nothing to the
-  agent. The host still sees every `request`, with `"to": "approve"`, and its `request_closed` by `policy`.
+- **Cadenza answers each matching request with `allow_once`.** It never gives a permanent answer or sends the list to
+  the agent. The host still sees every `request`, with `"to": "approve"`, and its `request_closed` by `policy`.
 - **Only a tool that is certain to be the one is approved.** The agent has to say its name and its server in a field
   meant for programs. The same name on another server, one of the agent's own tools, a tool known only by its title,
   or a request with two different ways to say yes once, goes where `requests.permissions` says. So does everything
-  while the session is [held](#drift).
+  while the session is [held](#drift). A request with just a call ID can use the name and server of a call still
+  under way in the open session. Calls replayed from history do not count.
 - **It ends with the session,** and stops while the host is [away](#when-the-host-goes-away). A resumed session has only
   what its own `start` asks for; `approve` is not part of the `fingerprint`.
 - **Names** have only letters, digits, `-` and `_`. A server's name has no `__` and does not end in `_`, and a tool's
   does not begin with it: agents write the two in one, with `__` between them.
-- **It does not make the agent ask.** What the agent runs without asking still runs, and what the user has
-  forbidden in the agent's settings stays forbidden. If the user's settings say to ask for a tool, `approve` answers
-  that question too: agents do not say why they ask.
+- **An agent can still run tools without asking.** What the user has forbidden in the agent's settings stays
+  forbidden. If the user's settings say to ask for a tool, `approve` answers that question too. Agents do not say
+  why they ask.
 - **The agent's own tools are not in it,** because a name such as `Bash` would approve every command. With
   `"permissions": "host"` you get the name and the input of each, and answer one by one.
 
-Whether an agent asks at all depends on its mode: see [what runs without a
-question](../../COMPATIBILITY.md#what-runs-without-a-question).
+Whether an agent asks depends on its [mode](../../COMPATIBILITY.md#what-runs-without-a-question). **Muse** normally
+asks a model of its own. If you set `approve` or `requests.permissions`, Cadenza starts Muse with
+`MUSE_DISABLE_APPROVAL_JUDGE=1` so questions can reach you. A value in the environment or in `agents.json` stays.
+Muse needs a trusted folder to start servers. Cadenza never adds `--trust-workspace`.
 
-#### Approving with Codex
+#### Checking whose server it is
 
-If the user has a server of the same name in Codex's settings, Codex uses that one in place of yours, and its requests
-look the same. So `approve` is only `given`: if it is required, no prompt goes out until you name it in `release`.
-Accepting it proves nothing by itself. Before you do:
+With **Codex, Devin and Muse**, give the server a name nobody else would use, for example by adding random letters
+and digits for each session. Codex and Devin name the server without saying where it came from. Both report
+`approve` as `given`, so if you require it you must accept it along with `servers` at `release`.
 
-1. **Give the server a name that nobody else would use,** for example with a random part for each session.
-2. **Wait until your server is asked for its tools** (`tools/list`) in this session. When the user's server took its
-   place, Codex never contacted yours.
+- **Devin** first asks for the list of tools during the first turn. Before `release` you have only the name you
+  chose. Check that your own server receives `tools/list` in that turn. What Devin does on a name clash has
+  not been seen. Every version needs the host's judgment.
+- **Codex and Muse** ask for the list before the first prompt. Wait for `tools/list` at your server before
+  `release`. If it never comes, keep the prompts held and `close` the session.
 
-If your server is not asked, do not accept. The prompts then stay held, and you can `close` the session.
+Codex used the user's server in place of the host's on a name clash. It never contacted the host's. Adapters 2.17.0
+and 2.18.0 reported the clash as a startup failure before the first prompt. As soon as Cadenza receives the failure,
+it sends a `server` notification and stops approving tools of that name. Their requests follow `requests.permissions`.
+
+**Muse needs ASCII letters and digits only**, in both the server name and every tool name in `approve`. Otherwise
+`approve` is `none`. Muse 1.5.5 refused an exact name clash with a user's or project's server at session start. But
+it gave the project's `my.docs` the name of the host's `my_docs` even though **both** received `tools/list`.
+The [name check](../../EVALUATION.md#devin-and-muse) rules out that ambiguity.
 
 ### The report
 
@@ -246,10 +258,19 @@ relies on it, for example to keep tools away from the model, look at `source` be
 [check that version first](../../COMPATIBILITY.md#checking-a-new-version). `detail` names the versions that were tried
 and the one that runs.
 
-The host's MCP servers are always `given`, because agents do not say when a server failed to start.
-Your server can see whether the agent asked for its list of tools; send `release` after that. Qwen
-0.21.10, for one, opens the session before it connects to the servers, so a prompt sent at once goes
-out without their tools.
+Two options still need the host's judgment on a tried version. They are [`approve` with Codex and Devin](#checking-whose-server-it-is)
+and [`turn_off` with OpenCode](#what-each-agent-supports) when the user's or the project's settings are inherited.
+Both are `given`.
+
+A startup failure reported by Codex blocks approval of that name throughout the session, even when the server
+came from `mcp.json` or a subagent reported the failure. Only a failure of a host server in the main session
+changes `servers` from `given` to `none`. Its `detail` names the server and gives the reason. If the
+session has yet to begin, `start` fails with `unmet`. If it is held, `release` fails with `unmet` even with `servers`
+in `accept`. After release, the turn continues and `reconnected` carries the updated report.
+
+Claude adapters 0.119.2 and 0.120.1 give a first-turn `notice` for people. Its text does not change `servers` or
+`approve`. Confirm that your own server received `tools/list`. With [Devin](#checking-whose-server-it-is), check
+during the first turn. With the other agents tried, you can wait for it before `release`.
 
 If a server is given by address to Antigravity or Vibe, `detail` also says what does not work that way.
 With both, a server such as a browser's has to be given as a command:
@@ -268,21 +289,21 @@ those tried, or on one that failed a check on this computer: [how `source` is ch
 If the item is only preferred, it is passed on even so: as `given` in the first case, and as `none` in the
 second, where it was seen not to work.
 
-- **`turn_off`** works with Claude, Codex, Grok, OpenCode, Qwen and Vibe. Codex and Grok have one switch
-  for `web_search` and `web_fetch`: asked for `web_fetch` alone, they get `none`; asked for both,
-  `web_fetch` is only `given`. Grok loses its tool for running code together with `subagents`. With OpenCode
-  it is `given` unless you add `"inherit": {}`: an agent that the user or the project has defined could
-  otherwise be allowed the tool by name.
+- **`turn_off`** works with Claude, Codex, Grok, OpenCode, Qwen and Vibe. Codex opens pages through `web_search`,
+  so turning it off takes page reading with it. For `web_fetch` alone the report says `none`. Ask for both and
+  they follow the same version rules. Grok can turn off each separately. With `subagents` it loses its tool for running
+  code too. With OpenCode, `turn_off` is `given` unless you add `"inherit": {}`. An agent that the user or the
+  project has defined could otherwise be allowed the tool by name.
 - **`tools` with Claude and Qwen** also needs `inherit` without `settings` and without `project`.
   Otherwise whatever the user or the project has allowed would run too.
-- **`approve`** works with Antigravity, Claude, Grok, Qwen and Vibe, and with Codex once you have
-  [checked your server](#approving-with-codex). Kimi and OpenCode do not say for certain whose a tool is, and Cadenza
-  does not know how the others do, so it is `none`. With Vibe it is also `none` if the server or a tool has `-` in its
-  name.
+- **`approve`** works with Antigravity, Claude, Grok, Qwen and Vibe. With Codex, Devin and Muse,
+  [check your server](#checking-whose-server-it-is). Use only ASCII letters and digits in names with Muse, and
+  leave out `-` with Vibe. Kimi and OpenCode do not say for certain whose a tool is, so `approve` is `none`.
 - **The mode, with `tools`.** Claude and Qwen are kept in `default` and Vibe in `ask`, the only modes
   in which they ask before every tool that is not allowed. Another `mode` is refused with `invalid`.
-- **Unlisted tools can still be visible to the model:** the other tools of the host's servers with
-  Claude and Qwen, and Vibe's own tools. Calls to them are refused.
+- **Unlisted tools can still be visible to the model.** Claude and Qwen still show the other tools of the host's
+  servers, and Vibe its own tools. Calls to them are refused. With Grok, `turn_off.web_search`
+  leaves `WebSearch` visible too: a call to it is refused, and the turn goes on.
 - **Qwen** leaves out the user's and the project's settings together or not at all. Without them, its
   own tools are limited to files, commands and goals.
 - **Claude** cannot leave out `settings` while keeping `project`: it also looks for rules in the
@@ -328,6 +349,7 @@ at the requested value.
 | `turn` | `turn`, `state` (`began` or `ended`); `by` (`host` or `person`) and `text` when it begins; `ending` and `why` when it ends |
 | `message` | `by` (`agent`, `thought` or `person`), `text` in chunks, and `id` if the agent sends one |
 | `notice` | `level` (`info`, `warning`, `error`) and `text`: something for people that is not part of the answer |
+| `server` | `server` (the name), `state` (`failed`) and `why` when the agent reports a startup failure |
 | `tool` | `id`, [`name`, `origin`, `server`, `subagent`](#whose-a-tool-is), `title`, `status` (`running`, `completed`, `failed`), `only_reads`, `input`, `content`, `places`. A later one with the same `id` carries only what changed. |
 | `plan` | `steps`, each with `text` and `status` (`pending`, `running`, `completed`) |
 | `commands` | `commands`, each with `name`, `about` and `takes` |
@@ -355,16 +377,18 @@ meant for programs goes in them. Cadenza never guesses from the title.
 
 | Field | Content |
 |---|---|
-| `name` | the tool's name, without the server's. Left out if the agent does not give it. |
+| `name` | the tool's name, without the server's where the two can be told apart. Left out if the agent does not give it. |
 | `origin` | `server`: of an MCP server. `other_server`: of one that the agent has from elsewhere, such as the user's settings; only Claude says so. `agent`: the agent's own. `unknown`: the agent does not say. |
 | `server` | the name of that server |
-| `subagent` | the subagent that calls it, where the agent only marks the call (Grok's requests, Qwen). With Antigravity, Claude, Codex, OpenCode and Grok's other calls, the `session` is the subagent's own. Kimi and Vibe do not say. |
+| `subagent` | the subagent that calls it, where the agent only marks the call (Grok's requests, Qwen). With Antigravity, Claude, Codex, Devin, OpenCode and Grok's other calls, the `session` is the subagent's own. Kimi and Vibe do not say. |
 
 - **`origin` and `server` come together:** a later `tool` with an `origin` and no `server` is of no server.
 - **The reason** for a request, where the agent gives one, is in the `content` of its `tool`.
 - **A tool ran without a question** if its `id` never came in a `request`.
-- **A server's name does not prove which server it is** if the user has another of the same name in the agent's
-  settings. This was seen with Codex. A name that nobody else would use avoids it.
+- **Devin** marks a subagent's tools, thoughts and text. It asks for permission in the main session without that
+  mark. Cadenza uses the call ID to show the request under the subagent while the call is still open.
+- **Muse** sends only a subagent's title, start and end. For an ambiguous `mcp__` name, the host gets the full name
+  and `origin` is `unknown`. [Check whose server it is](#checking-whose-server-it-is) before approving tools.
 
 ### Agent requests
 
@@ -449,7 +473,7 @@ The host is gone when the channel closes. `on_disconnect` says what then happens
 |---|---|
 | `end` | The session ends. This is the default. |
 | `refuse` | Only next to a terminal: the user carries on, and whatever was for the host is refused. |
-| `{"wait": 60}` | Only with a socket, given as an absolute path: the host has that many seconds to come back. Then the session ends. |
+| `{"wait": 60}` | Only with a socket: the host has that many seconds to come back. Then the session ends. The whole path of the socket has to fit in an address, which is about 100 bytes. |
 
 While Cadenza waits:
 
@@ -509,5 +533,7 @@ send it. Call `release` once you have looked at the report. Until then new promp
 - **The effect of a tool that is already running** when the turn is stopped.
 - **That a prompt ran exactly once.** Cadenza sends it to the agent once for each [key](#sending-a-prompt-only-once), as
   long as its own process runs, and never by itself again. What the agent and the model did with it, it cannot know.
+- **That `finished` means the model answered.** When its provider fails, Antigravity can end the turn
+  as `finished` with the error as its message text.
 
 A host that stops reading is treated as gone once 64 MiB are waiting for it. Windows is not supported.

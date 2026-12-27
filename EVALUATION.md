@@ -1,6 +1,6 @@
 # Evaluation
 
-What was tried with Cadenza, on which versions, and what came out. The runs are from 20 to 26 December 2026, on
+What was tried with Cadenza, on which versions, and what came out. The runs are from 20 to 27 December 2026, on
 macOS and Apple silicon.
 
 For the short answer, agent by agent, see the [agent capability matrix](COMPATIBILITY.md#agent-capability-matrix).
@@ -18,7 +18,7 @@ Each section says which of these it used:
 **Contents:** [Why a new client](#why-a-new-client) · [Cost](#cost) ·
 [Turns on real accounts](#turns-on-real-accounts) · [The full flow](#the-full-flow-with-a-simulated-model) ·
 [Resuming after an effect](#resuming-after-an-effect) · [The mode after resuming](#the-mode-after-resuming) ·
-[OpenCode](#opencode) · [Driven by another program](#driven-by-another-program) ·
+[OpenCode](#opencode) · [Devin and Muse](#devin-and-muse) · [Driven by another program](#driven-by-another-program) ·
 [Checks for the matrix](#checks-for-the-capability-matrix) · [New versions](#new-versions-of-an-agent) · [Rex](#bringing-the-session-back-in-rex) ·
 [Configuration files](#configuration-files-are-left-alone) · [Files and images](#files-and-images) ·
 [Agent behaviour worth knowing](#agent-behaviour-worth-knowing) · [Not checked](#not-checked)
@@ -139,6 +139,108 @@ does not accept the option that turns it off, but it reads `MUSE_DISABLE_APPROVA
 **Grok 2.0.25** with `grok-4.7` opened the session and started the test server, but the account had reached its usage
 limit. One later turn went through: it ran `touch` without asking and created the file. The others ended with `failed`
 and Grok's reason. Started directly, without Cadenza, it gave the same message.
+
+## Devin and Muse
+
+27 December 2026 on macOS. Devin 3000.18.13 used SWE-2.1 Medium. Muse 1.5.5 used `muse-ember-1.1` except for the
+first row for Muse below, on `muse-spark-1.3`. The first tests used ACP directly and the Host API at `5b1d377`.
+The [follow-up with Devin](#devin-through-the-host) used the development build of 0.1.1.
+
+### When the host gets a say
+
+Each agent was asked to call `docs/fetch`, run `touch` and write a new file in the project. “Decided” means
+Muse asked its own model, which allowed the call. “Ran” means the tool ran without a question.
+
+| Agent and mode | Server | Command | Write |
+|---|---|---|---|
+| Devin `accept-edits` | asked | asked | ran |
+| Devin `smart` | ran | ran | ran |
+| Muse `onRequest` | decided | ran | ran |
+| Muse `promptUnmatched` | decided | decided | ran |
+| Muse `onRequest`, judge off | asked | ran | ran |
+| Muse `promptUnmatched`, judge off | asked | asked | ran |
+| Muse `denyUnmatched`, judge off | asked, then refused | asked, then refused | ran |
+
+Devin in `ask` disabled commands, writes and server tools that could make changes. In `plan` it could write plans
+and asked to leave the mode. Devin offered `plan_bypass` as a one-time answer. The host received only
+`plan_accept_edits` and `reject_once`. A refusal kept Devin in `plan`. No cloud setup form appeared.
+
+Muse ran in a trusted folder. Turning the judge off meant starting it with `MUSE_DISABLE_APPROVAL_JUDGE=1`. In
+`denyUnmatched`, even `allow_once` ended in a refusal. A separate [check on 25 December](#muse-grok--23-december)
+showed that both answers took effect in `promptUnmatched`.
+
+### Which server gets the call
+
+- **Devin** gave `_meta["cognition.ai/inferenceToolName"]`, for example `exec` or `mcp__docs__fetch`. A server call
+  also had `cognition.ai/eventType` set to `mcp_tool_call`. Hyphens survived. Given `a__b` and tool `c`, Devin
+  tried `b__c` on `a` and failed. Nothing said where the server came from. A clash with the user's settings was
+  not tried.
+- **Muse** put `mcp__docs__fetch` in `name` and `dev.muse` in `_meta`. The request gave just the call ID.
+  In a trusted project, the built-in `echo` provider showed what happens with two servers. For an exact name
+  clash in `.mcp.json`, `session/new` failed with `session_mcp_name_conflict`. For `my.docs` in the project and
+  `my_docs` in the session, both received `tools/list`. The project got `mcp__my_docs__fetch` and the session got
+  a suffix. A hyphen or a space caused the same problem, as did punctuation in tool names. Case was preserved.
+- **Muse's user settings** were tested separately, offline with `muse acp --provider echo` and a temporary home.
+  `muse mcp list --user --json` confirmed the entry in `.config/muse/settings.json`. The same name in `session/new`
+  gave the same error. A different name, a near match and no user entry all allowed the session to open. The
+  folder was untrusted, so no server ran in this check.
+
+### What came through
+
+- **Settings.** Through the Host API, Devin confirmed `effort` as `thought_level` set to `low`. Muse reported
+  `muse-ember-1.1` for the model requested by the host. Its export confirmed the model used.
+- **Questions.** Devin through the host and Muse directly over ACP asked for a choice and used the selected answer.
+  Devin gave the description of each choice in `_meta["cognition.ai/description"]`. Given the test server's
+  `elicitation/create`, Devin declined immediately. Muse left the server waiting until the 120 second timeout.
+  Neither passed that question to the client.
+- **Subagents.** Both started a reader that found the fact in a file. Devin sent `cognition.ai/subagent_started`
+  and `cognition.ai/subagent_completed`. Adding `cognition.ai/subagentSupport` to the client's `_meta` also
+  brought the reader's thoughts, tool calls and text, marked with `cognition.ai/subagent_context`. A usage update
+  with `parentAgentId` set to `root` belonged to the main session. Muse sent a
+  title and changes to `dev.muse.subagent.controlStatus`, with no messages or tools from inside. Its call stayed
+  `in_progress` even at `resultReady`.
+- **History.** Cadenza was killed at the first request for permission to call `docs/fetch`. Both agents replayed
+  the interrupted prompt through the host in a new process, without a new prompt. The server had listed its tools
+  but had no call to `fetch`.
+- **Files and browser.** Through the host, both agents returned the contents of a file sent with `embed` without
+  calling tools. Muse read a file sent with `files`. With the judge off in `promptUnmatched`, Muse navigated to a
+  local page, inspected it, clicked and inspected it again using Playwright MCP and headless Chrome. The host
+  allowed each of the four requests once. The web server recorded `/clicked`.
+
+### Devin through the host
+
+27 December, Devin 3000.18.13, SWE-2.1 Medium in `accept-edits`. The host supplied a server with a fresh name,
+required `approve` for `allow_tool` and set `requests.permissions` to `refuse`. Accepting just `servers` at `release`
+gave `unmet`. Accepting `approve` too let the turn begin. Asked to use both tools and run `touch`, Devin got
+`allow_once` for `allow_tool` and `reject_once` for `block_tool` and `exec`. The server recorded only the listing
+and one call to `allow_tool`. No file was created.
+
+The server saw no `tools/list` during the second the host waited before `release`. Devin first asked for the list
+during the first turn. In a separate check, the host called `start` with a server and sent no prompt. The server
+had the listing request within 0.1 seconds of the reply with Antigravity 1.6.4, Claude adapter 0.119.2, Codex
+adapter 2.17.0, Grok 2.0.25, Kimi 2.10.2, OpenCode 2.6.7, Qwen 0.21.10 and Vibe 3.2.7 with a simulated model,
+and Muse 1.5.5 with `echo` in a trusted folder.
+
+Asked to send a reader to `fact.txt`, Devin showed the host a subagent starting and finishing. The reader's
+thoughts, `read` call, usage and reply belonged to that subagent. The main reply and main usage stayed apart.
+
+A second subagent tried `touch subcmd.txt`. Devin marked the tool call with the child's ID but asked permission
+in the main session with only the call ID to connect the two. The host got the request there without the command
+or tool name. That was fixed and tried again the same day, with Devin sending the same messages. The request came
+under the subagent with `exec`, its title and the command. The host allowed it once and the file was there. Another
+subagent called the tool named in `approve`, with every other request refused. It got `allow_once` by the policy and
+the tool ran once.
+
+The host also sent `cancel` while a subagent waited for its answer. Devin marked the call as failed and ended the
+turn within 11 ms. The subagent went on in the background for 2.8 seconds and then withdrew the request, which the host
+saw as closed by the agent. The command never ran, and the next prompt in the session was answered.
+
+### Replaying the messages
+
+With the examples built, `cargo test --test host -- devin muse` replays shortened messages. An ID alone could
+identify a running call, including a simulated server call by a Devin subagent. A finished or replayed call could
+not identify a new request. Muse 1.5.5 got `profile` for `docs/fetch` and `none` for names with punctuation.
+Muse's automatic approvals were tested only by replay.
 
 ## The full flow, with a simulated model
 
@@ -297,7 +399,7 @@ Forms refused were compared with forms sent to the host, with a simulated model 
   Codex cancels it, without the host. Antigravity cancels it either way, and Kimi, Qwen 0.21.10 and Vibe do not support
   it.
 - **OpenCode** tells the server that it takes forms, but does not pass them on. The turn waits until it is cancelled.
-- **Devin and Muse** were only greeted. What they do without forms during a turn was not tried.
+- **Devin and Muse** were only greeted here. What they do with [a form](#what-came-through) was seen later.
 
 ### Whose a tool is, and approving it
 
@@ -327,7 +429,8 @@ ACP has a field for a tool's name, but none for whose it is. Each agent says it 
 - **A subagent's calls** were approved and refused in the same way with Claude, Codex, Grok and Vibe. With Qwen no
   subagent called a tool in this test.
 - **The same server name in the user's settings.** Antigravity, Claude, Grok, Qwen and Vibe called the host's server, and
-  Codex the user's. Nothing in Codex's messages tells them apart.
+  Codex the user's. Nothing in Codex's requests tells them apart, but it [says at the start](#mcp-server-startup-failures)
+  that the host's did not start.
 - **Almost the same name:** `my_docs` from the host, and `my docs` or `my.docs` in the user's settings. Claude writes all
   of them as `my_docs` in the tool's name, and sometimes called the user's server. It does say which one it is when it
   asks, in `_meta.claudeCode.mcpServer`. At first Cadenza did not read that and approved the wrong one; a review of the
@@ -339,7 +442,8 @@ ACP has a field for a tool's name, but none for whose it is. Each agent says it 
 - **Codex with `approve` required, and the user's server of the same name.** `release` failed with `unmet` until the host
   accepted `approve`, and the prompt with `held`. The host's server was never asked for its tools, and the user's was. So
   the host could see it, did not accept, and the model was asked nothing. Without the user's server, the host's was
-  asked for its tools before the first prompt; after `release` the tool was approved and ran.
+  asked for its tools before the first prompt; after `release` the tool was approved and ran. This was on 23 December.
+  Now the clash is [reported](#mcp-server-startup-failures), and `release` fails whatever the host accepts.
 
 With the simulated agent, tests also go through a name without a server, a name only in the title, a call that becomes
 another tool's by the time it is asked for, a question with only permanent answers, a session that is still held, a new
@@ -381,7 +485,7 @@ It listened on the socket again 3 seconds later. The eight agents above, Qwen in
 
 Then Cadenza was killed while a tool waited for its answer, and a new one resumed the session. `find` said `unknown` for
 that prompt and for one that had finished, and nothing was sent. With each of them the history had both prompts, also
-the one that was cut off. Devin and Muse were not tried: they need a real account.
+the one that was cut off. Devin and Muse [kept a prompt that was cut off](#what-came-through) too.
 
 With the simulated agent, tests also go through a running turn, `busy`, the same text under two keys, another call under
 the same key, a file that has changed since, tools to approve while the host is away, and a host that does not come back:
@@ -550,6 +654,88 @@ Each setting that an agent announced was changed, and the agent confirmed the ne
 Where the agent has the setting, asking for it as `locked` was accepted with every simulated agent. A locked setting
 that the agent changes by itself was checked with the agent of the tests: the host gets `drift` and the turn stops.
 
+**27 December, two models to choose from.** These profiles also cover [web tools](#web-browser-and-screen) and
+[Grok's images](#files-and-images). Run with each version on `PATH`, or add `--path` with its folder before the agent
+names. Qwen's local HTTPS service uses `openssl` to make a temporary certificate trusted only in its test profile.
+
+```sh
+cargo build --release
+python3 -B probe/agents.py --matrix --cadenza target/release/cadenza-acp codex grok kimi qwen
+```
+
+In each case the agent confirmed the second model and the higher effort over ACP. The next request to the simulated
+provider had both new values.
+
+| Agent | Where the choices came from | Model | Effort |
+|---|---|---|---|
+| Grok 2.0.25 | `reasoning_efforts` in `/v1/models` | `grok-4.7` to `grok-4.8` | low to high |
+| Kimi 2.10.2 and 2.11.0 | `capabilities = ["thinking"]` and `support_efforts` on each model | `sim/one` to `sim/two` | medium to high |
+| Qwen 0.21.10, 0.31.0, 0.31.1 and 0.32.0 | `modelProviders.openai` with reasoning enabled | `one` to `two` | default to high |
+
+### MCP server startup failures
+
+27 December 2026, real adapters and a simulated model. Each case had a fresh home and project. The server was named
+`host`. In the name-clash test the host and the user's configuration named different working servers, each of which
+recorded its own `tools/list` and `draw` calls.
+
+| Server sent over ACP | Codex 2.17.0 and 2.18.0 | Claude 0.119.2 and 0.120.1 |
+|---|---|---|
+| Command does not exist | Failed startup call after the response to `session/new`, before the first prompt | Warning notice in the first turn |
+| Command exits immediately (`/usr/bin/false`) | Same call, with an MCP handshake error | Same warning |
+| Working server, immediately or after a two-second delay | Host's tools listed, no failure | Host's tools listed, no failure |
+| Working server with the same name in the user's configuration | Failed startup call for the session's server. Only the user's server was listed and called. | Only the host's server was listed and called. No warning. |
+
+Codex sent `sessionUpdate: "tool_call"`, `status: "failed"` and IDs such as
+`mcp_startup.host.6bb5d4f4-1f19-474d-bf2f-6d894f39de19`. The text gave the reason, including
+`No such file or directory (os error 2)` for the missing command. For the name clash it said
+`the Codex config already defines an MCP server with this name`. The failure is visible **before** a permission request;
+the request itself still does not identify which configuration supplied the server. With delays of 2, 12 and 20
+seconds, both Codex adapters listed the working server and called its tool without sending a startup failure.
+
+Claude sent `{"sessionUpdate":"notice","severity":"warning","title":"MCP server \"host\" failed to start","description":"Its tools are unavailable in this session. Run /mcp for the error."}`.
+With `session.notices` omitted, both adapters sent an `agent_message_chunk` with
+`_meta.claudeCode = {"kind":"mcpServerStatus","server":"host","status":"failed"}` instead.
+That client loses the missing-subagent-history warning on resume and gets model fallbacks, hook messages and other
+advisories as transcript text. Cadenza keeps native notices.
+
+Through the host API, a missing executable failed validation before launch. The immediate exit and the Codex name
+clash both produced a `server` notification and `unmet` at release, even with `servers` accepted. Claude's first-turn
+warning reached the host as a `notice`. A simulated agent also tested a failure before `start` returned and one after
+release, including the terminal, the next permission request and the report on reconnect. A simulated failure of
+an inherited server or a failure reported by a subagent stopped approvals of that name for the whole session.
+Neither changed the main session's report on the host's servers.
+
+To repeat the wire check from the repository root, put the chosen adapter's bin folder first on `PATH` and set
+`AGENT` to `codex` or `claude`. This opens a session with an immediately exiting server and prints its raw updates.
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=probe python3 - <<'PY'
+import os, shutil
+from pathlib import Path
+from agents import bound, plant
+from box import Box, Rpc
+from provider import Provider
+
+name = os.environ["AGENT"]
+bins = Path(shutil.which({"codex": "codex-acp", "claude": "claude-agent-acp"}[name])).parent
+with Box(bins) as box, Provider() as model:
+    agent = bound(name, model.url, box, shutil.which)
+    plant(box, name, agent)
+    box.env.update(agent.env)
+    wire = Rpc(box.start(*agent.command))
+    caps = {"session": {"notices": {}}}
+    print(wire.call("initialize", protocolVersion=1, clientCapabilities=caps)["agentInfo"])
+    server = {"name": "host", "command": "/usr/bin/false", "args": [], "env": []}
+    session = wire.call("session/new", cwd=str(box.work), mcpServers=[server])["sessionId"]
+    wire.call("session/prompt", sessionId=session, prompt=[{"type": "text", "text": "PLAIN"}])
+    for message in wire.told:
+        update = message.get("params", {}).get("update", {})
+        if update.get("sessionUpdate") in ("tool_call", "notice") or "claudeCode" in update.get("_meta", {}):
+            print(update)
+    model.shutdown()
+PY
+```
+
 ### MCP servers
 
 **Given by address.** A server over HTTP was given by the host to Antigravity, Claude, Codex, Grok, Kimi, OpenCode, both
@@ -596,8 +782,8 @@ that they work: a search or a page fetch may need an account or a setting.
 |---|---|---|---|---|
 | Antigravity 1.6.3 | `search_web` | – | – | – |
 | Claude Code 2.1.355 | `WebSearch` | `WebFetch` | – | – |
-| Codex 0.179.0 | `web_search`, run by the provider | not known | – | – |
-| Grok 2.0.25 | `WebSearch` | says yes | – | – |
+| Codex 0.179.0 | `web_search`, run by the provider | through the same tool, seen on 27 December | – | – |
+| Grok 2.0.25 | `WebSearch` | `WebFetch` with a proxy, seen on 27 December | – | – |
 | Kimi 2.10.2 | – | `FetchURL` | – | – |
 | OpenCode 2.6.7 | `websearch` | `webfetch` | – | – |
 | Qwen 0.21.10 | – | `web_fetch` | `computer_use__page` | 35 `computer_use__*` tools |
@@ -610,12 +796,24 @@ screen. Devin, Grok and Muse said that they read pages.
 
 Qwen offers `web_search` only once a model is set up for it. With one set up, both versions offered it.
 
+**27 December, with the [simulated services](#model-effort-and-mode).**
+
+- Codex adapters 2.17.0 and 2.18.0 offered the provider `web_search`. The provider sent an `open_page` action
+  for `https://example.test/page`. The host saw “Open page” with that address and the completed call. With
+  `turn_off.web_search`, alone or together with `turn_off.web_fetch`, neither the tool nor the action was there.
+  The provider did no external browsing.
+- Kimi 2.10.2 and 2.11.0 called `FetchURL`. The local `moonshot_fetch` service got that address and the model got
+  the words from the page.
+- Qwen 0.31.0, 0.31.1 and 0.32.0 each sent one query to the local HTTPS service and gave its answer to the model.
+  With `turn_off.web_search` each sent none. Qwen 0.21.10 sent none in either case.
+
 ### Turning off one function
 
 A policy can [turn off](crates/cadenza-host/README.md#policy) web search, page reading, the browser, the screen or
-subagents. Each was turned off alone, and then all together. What was looked at, against the same agent without a policy:
+subagents. Each was turned off alone where possible, and then all together. Each result was compared with the same
+agent without a policy.
 
-- the tools of that function are gone from what the model is offered, and a call to them fails;
+- a call to a tool of that function fails, and the tool is gone from the offer except for Grok's search;
 - all of the agent's other tools are still there;
 - an MCP server with tools of the same names, `web_search` and `web_fetch`, is still there;
 - what the user has forbidden in the agent's settings stays forbidden.
@@ -623,11 +821,11 @@ subagents. Each was turned off alone, and then all together. What was looked at,
 | Agent | What Cadenza passes | Seen |
 |---|---|---|
 | Claude Code, adapter 0.119.2 | `disallowedTools` with the session | search, pages and subagents, each alone |
-| Codex, adapter 2.17.0 | `CODEX_CONFIG`: `web_search`; `agents.enabled` and both of its `features` for subagents | search and subagents. It has no tool of its own for pages that was seen. |
-| Grok 2.0.25 | `--disable-web-search`; `--no-subagents` and `GROK_WORKFLOWS=0` | search and subagents. Its help says that the first switch covers pages too, but no such tool was offered here, so that was not seen. |
+| Codex, adapters 2.17.0 and 2.18.0 | `CODEX_CONFIG` with `web_search`, `agents.enabled` and both of its `features` for subagents | search and subagents. Pages go with search and cannot be turned off alone. |
+| Grok 2.0.25 | `--deny web_search`, `GROK_WEB_FETCH=0`, `--no-subagents` and `GROK_WORKFLOWS=0` | search, pages and subagents, each alone |
 | OpenCode 2.6.7 | rules in `OPENCODE_CONFIG_CONTENT` | search, pages and subagents, each alone |
 | Qwen 0.21.10 | `--exclude-tools` | search, pages, `computer_use__page`, the 34 tools for the screen, and subagents, each alone |
-| Qwen 0.31.0 | the same | search, pages and subagents. It offered no browser and no screen. |
+| Qwen 0.31.0, 0.31.1 and 0.32.0 | the same | search, pages and subagents. It offered no browser and no screen. |
 | Vibe 3.2.7 | `VIBE_DISABLED_TOOLS`, `VIBE_ENABLE_SUBAGENTS` | search, pages and subagents, each alone |
 
 Leaving a tool out of the list was not always enough, because some agents also have a tool that runs code:
@@ -637,10 +835,29 @@ Leaving a tool out of the list was not always enough, because some agents also h
   code is refused as well.
 - **Vibe** starts agents only from code, so no list of tools stops them. A setting of its own does.
 
-**Codex** starts agents in one of two ways, and the model decides which. `gpt-6.3-astra` takes the newer one, and still
+**Grok** with `--disable-web-search` lost `WebFetch` too. On 27 December the [same probe](#model-effort-and-mode)
+started Grok with `GROK_WEB_FETCH=1`, a local proxy and the user's rules allowing search and `Shell` and denying `Read`.
+It asked for a search directly, from a `Task` and through the `deep-research` workflow in `Execute`.
+
+| `turn_off` | Search requests reaching the provider, in that order | Result of calling `WebFetch` |
+|---|---|---|
+| nothing | 1, 1, 2 | refused the local address |
+| `web_search` | 0, 0, 0 | refused the local address |
+| `web_fetch` | 1, 1, 2 | tool missing |
+| both | 0, 0, 0 | tool missing |
+
+With search off the model still saw the tool, got the refusal from the rule and went on to finish the turn.
+In all four cases `Shell` ran without asking and `Read` was refused. With the user's `GROK_WEB_FETCH=0`, the tool
+stayed absent in all four cases. Grok would not fetch from localhost, so no page content was seen.
+
+**Codex** on both adapters reported `profile` for search and pages when asked for both. The
+[host test](crates/cadenza-acp/tests/host.rs) also tried a simulated newer adapter. It got `expected` for both.
+Neither case needed `accept` at release. For pages alone the report said `none` when preferred and the start
+stopped with `unmet` when required.
+
+Codex starts agents in one of two ways, and the model decides which. `gpt-6.3-astra` takes the newer one, and still
 started an agent with both `features` off. `agents.enabled` stops that, but not where the user has turned on
-`multi_agent_v2`. Only all three together held in every case tried, on adapters 2.17.0 and 2.18.0. That turning off web
-search holds was seen with a model of the older kind; the newer one was offered no web search by a simulated provider.
+`multi_agent_v2`. Only all three together held in every case tried, on adapters 2.17.0 and 2.18.0.
 
 **OpenCode** has one limit: an agent defined by the user or the project can be allowed a tool by name, and that counts
 for more than a general rule. OpenCode's own agents are covered. Without the user's and the project's settings no other
@@ -682,8 +899,8 @@ with a unit test, not with Grok).
 
 ### Devin's bypass option and cloud forms
 
-Not tried with Devin, which needs a real account. What it sends was taken from the code of T3 Code (e4be48b9) and Orca
-(0255b727), and from the strings in Devin 3000.18.13, and tried with the agent of the tests:
+What Devin sends was taken from the code of T3 Code (e4be48b9) and Orca (0255b727), and from the strings in Devin
+3000.18.13, and tried with the agent of the tests. The first was later [seen with Devin](#when-the-host-gets-a-say):
 
 - **`plan_bypass`**, one of the `allow_once` answers to leaving plan mode. The host got only the other answers, and
   could not choose it; with no answer in time, or with permissions refused, the answer was `reject_once`. The user can
@@ -773,18 +990,31 @@ screen with Qwen 0.31.1, because it has neither.
 These three were checked again on 26 December, with the same result. Cadenza now takes them as tried: the options that
 were `expected` are `profile`.
 
+**27 December.** Cadenza now also takes Claude's adapter 0.120.1, Vibe 3.2.9 and Qwen 0.32.0 as tried.
+The [version check](COMPATIBILITY.md#checking-a-new-version) confirmed 7 options for Claude, 6 for Vibe and 8 for
+Qwen. As in 0.31.0 and 0.31.1, Qwen offered neither browser nor screen tools, so those two results remain uncertain.
+Kimi 2.11.0 has no such options to check. Its [model and effort](#model-effort-and-mode) and
+[page reading](#web-browser-and-screen) were tried separately.
+
 **With the real Codex 2.17.0 and OpenCode 2.6.7,** behind a relay that announced the replacement: the first process ended,
 the second had no trace of the prompt in what it was started with, and the prompt came with the session. Other options,
 such as turning off web search, stayed. A session made with the agent's own option, then resumed behind the relay, kept
 that option and its prompt. Without the relay's help, the Codex adapter refuses to replace its prompt over
 ACP, and Cadenza then did as in the last row.
 
-**The check itself** passed every option on the versions in the matrix, `approve` included. Only the browser and the screen with Qwen 0.31.0
-came out as not certain, because it has neither. It was also run on real agents that were made to misbehave, from the
-check to the next `start`:
+**The check itself** confirmed 40 options across the eight agents on 27 December and exited with 0. For Codex
+it looks for the completed `open_page` action. Offering `web_search` alone is insufficient. Neither search nor
+pages could be checked on `gpt-6.3-astra`, which offered no search. The model `one` confirmed both on each adapter.
+
+```sh
+python3 -B probe/verify.py --cadenza target/release/cadenza-acp agy claude codex grok kimi opencode qwen vibe
+```
+
+The check was also run on real agents that were made to misbehave, from the check to the next `start`:
 
 | What was wrong | The check | `start`, required | `start`, preferred |
 |---|---|---|---|
+| Codex 2.17.0 with `web_search` removed from `CODEX_CONFIG` | search and pages failed, exit 1 | stops with both `unmet` | both `none` |
 | Codex 2.17.0 ignores its web and subagent settings | both failed | stops, with what was seen | both `none` |
 | Grok 2.0.25 ignores its workflow switch | subagents failed | stops | subagents `none`, web search `profile` |
 | Qwen 0.21.10 ignores the name `web_fetch` | page reading failed | stops | page reading `none`, the other four `profile` |
@@ -868,8 +1098,12 @@ folder. What was looked for is what reached the model:
 | Antigravity, Claude, Codex | its path or a reference | complete |
 | Kimi, Vibe | its path or a reference | complete, with a model declared to take images |
 | OpenCode | its content | complete |
-| Grok | its content | not in the request; whether that depends on the model is not known |
+| Grok | its content | missing from this request |
 | Qwen 0.21.10 and 0.31.0 | its content, but not of every file | complete, with a model declared to take images |
+
+**Grok 2.0.25, 27 December.** In the [two-model profile](#model-effort-and-mode) a 64×64 PNG reached the model intact,
+as did 8×64 and 64×8. Grok left out 7×80, 8×63 and 8×8. It sent the model an `image_dropped_notice` and gave the
+host no warning. The limits were 8 pixels on each side and 512 pixels in all.
 
 **Qwen loses files without a word.** Given a link, as the other agents are, both versions read the file themselves and add
 its content to the prompt. They left it out, and said nothing, when:
@@ -965,11 +1199,12 @@ These belong to the agents, not to Cadenza:
   brings with other agents.
 - **Grok's added and replaced prompt** on a real account.
 - **Muse and Devin** in the configuration comparison, since they could not be connected to a simulated model.
-- **Attachments** with Muse, and with a real model for all but Devin and OpenCode.
-- **The browser** with Muse, and with a real model for all but Devin, OpenCode and Vibe.
+- **Images** with Muse, and attachments with a real model for all but Devin, Muse and OpenCode.
+- **The browser** with a real model for all but Devin, Muse, OpenCode and Vibe.
 - **Controlling the screen**, by an agent itself or through an MCP server.
-- **Questions, forms and subagents** with Devin and Muse.
-- **Devin's `plan_bypass` and cloud forms,** and what Devin does after its form is refused.
+- **`approve` with Muse** on a real account, and Devin with a server of the same name in the user's settings.
+- **Devin's cloud forms,** and what Devin does after one is refused.
+- **A page read by Grok,** which refuses the local addresses of the tests.
 - **Other paths:** a sign-in carried through to the end with a real agent, an expired one with OpenCode, and a model or
   effort value refused by a real agent.
 - **Terminals:** the graphical Rex app, another terminal with OSC 7577, and bringing a session back on a real account.

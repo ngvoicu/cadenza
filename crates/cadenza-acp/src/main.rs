@@ -23,8 +23,14 @@ const NO_TERMINAL: &str = "cadenza-acp runs in a terminal";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if matches!(args.as_slice(), [arg] if arg == "--version") {
+    if matches!(args.as_slice(), [arg] if arg == "--version" || arg == "-V") {
         writeln!(io::stdout(), "{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")).ok();
+        return ExitCode::SUCCESS;
+    }
+    if matches!(args.as_slice(), [arg] if arg == "--help" || arg == "-h") {
+        let file = platform::config_folder().map(|folder| folder.join("agents.json"));
+        let agents = config::agents(file.as_deref()).or_else(|_| config::agents(None)).unwrap_or_default();
+        writeln!(io::stdout(), "{}", text::block(&launch::usage(&agents))).ok();
         return ExitCode::SUCCESS;
     }
     let ended = match run(&args) {
