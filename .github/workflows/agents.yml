@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       agents:
-        description: "Space-separated agent names to check (empty for all installed)"
+        description: "Space-separated agent names to check (empty for all eight)"
         required: false
         default: ""
         type: string
@@ -22,6 +22,8 @@ jobs:
     name: Verify latest agents
     runs-on: macos-latest
     timeout-minutes: 45
+    env:
+      AGENTS: ${{ inputs.agents || 'agy claude codex grok kimi opencode qwen vibe' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,38 +43,49 @@ jobs:
       - name: Build cadenza-acp
         run: cargo build --release --locked
 
-      - name: Install npm agents
-        run: |
-          arch=$(uname -m)
-          case "$arch" in
-            arm64) opencode_pkg="@opencode/cli-darwin-arm64" ;;
-            x86_64) opencode_pkg="@opencode/cli-darwin-x64" ;;
-            *) echo "Unsupported architecture: $arch" >&2; exit 1 ;;
-          esac
-          mkdir -p "$RUNNER_TEMP/agents"
-          npm install --prefix "$RUNNER_TEMP/agents" --no-audit --no-fund --ignore-scripts \
-            @agentclientprotocol/claude-agent-acp@latest \
-            @agentclientprotocol/codex-acp@latest \
-            @qwen-code/qwen-code@latest \
-            "${opencode_pkg}@latest"
-          ln -sf "../${opencode_pkg}/bin/opencode" \
-            "$RUNNER_TEMP/agents/node_modules/.bin/opencode"
-
-      - name: Install Homebrew agents
+      - name: Install selected agents
         env:
           HOMEBREW_NO_ANALYTICS: "1"
         run: |
-          brew update
-          brew install kimi-code mistral-vibe
-          brew install --cask antigravity-cli grok-build
+          read -r -a selected <<< "$AGENTS"
+          if (( ${#selected[@]} == 0 )); then echo "No agents selected" >&2; exit 1; fi
+          packages=() formulae=() casks=()
+          for agent in "${selected[@]}"; do
+            case "$agent" in
+              claude) packages+=(@agentclientprotocol/claude-agent-acp@latest) ;;
+              codex) packages+=(@agentclientprotocol/codex-acp@latest) ;;
+              qwen) packages+=(@qwen-code/qwen-code@latest) ;;
+              opencode)
+                case "$(uname -m)" in
+                  arm64) opencode_pkg="@opencode/cli-darwin-arm64" ;;
+                  x86_64) opencode_pkg="@opencode/cli-darwin-x64" ;;
+                  *) echo "Unsupported architecture" >&2; exit 1 ;;
+                esac
+                packages+=("${opencode_pkg}@latest")
+                ;;
+              kimi) formulae+=(kimi-code) ;;
+              vibe) formulae+=(mistral-vibe) ;;
+              agy) casks+=(antigravity-cli) ;;
+              grok) casks+=(grok-build) ;;
+              *) echo "Unknown agent: $agent" >&2; exit 1 ;;
+            esac
+          done
+          if (( ${#packages[@]} )); then
+            npm install --prefix "$RUNNER_TEMP/agents" --no-audit --no-fund --ignore-scripts "${packages[@]}"
+          fi
+          if [[ -n "${opencode_pkg:-}" ]]; then
+            mkdir -p "$RUNNER_TEMP/agents/node_modules/.bin"
+            ln -sf "../${opencode_pkg}/bin/opencode" "$RUNNER_TEMP/agents/node_modules/.bin/opencode"
+          fi
+          if (( ${#formulae[@]} + ${#casks[@]} )); then brew update; fi
+          if (( ${#formulae[@]} )); then brew install "${formulae[@]}"; fi
+          if (( ${#casks[@]} )); then brew install --cask "${casks[@]}"; fi
 
       - name: Verify agents
-        env:
-          AGENTS: ${{ inputs.agents }}
         run: |
-          read -r -a selected <<< "${AGENTS:-}"
-          python3 probe/verify.py \
+          read -r -a selected <<< "$AGENTS"
+          python3 -B probe/verify.py \
             --cadenza target/release/cadenza-acp \
             --path "$RUNNER_TEMP/agents/node_modules/.bin" \
             --path "$(dirname "$(command -v node)")" \
-            ${selected[@]+"${selected[@]}"}
+            -- "${selected[@]}"

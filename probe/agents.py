@@ -1,29 +1,33 @@
 #!/usr/bin/env python3
 """What can be asked of each agent, by asking it: what Cadenza reports, and what the model then gets.
 
-    agents.py --cadenza target/release/cadenza-acp [--path FOLDER]… [AGENT…]
+    agents.py --cadenza target/release/cadenza-acp [--path FOLDER]… [--matrix] [AGENT…]
 
 The agents are those that are installed, but Devin and Muse, that take no other provider. Each has a
 home of its own, and a provider on this machine in place of its model: it spends nothing and needs no
 account. The rules of a person and of a project are planted there, so that one sees whether they
-reach the model.
+reach the model. With --matrix, try model choice, effort, web tools and images in richer test profiles.
 """
 
 import argparse
+import base64
 import json
 import os
 import shutil
+import struct
 import sys
 import time
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple
 
 from box import Box, Rpc
-from provider import Provider, offered
+from provider import PAGE, Provider, offered
 
 HERE = Path(__file__).resolve().parent
 PROMPT = "HOST-PROMPT be brief."
+HELPER = "PLAIN HELPER-WORDS"
 RULES = ("AGENTS.md", "CLAUDE.md", "GEMINI.md", "QWEN.md")
 OPENCODE = """#!{python} -I
 import json, os, sys
@@ -38,6 +42,7 @@ os.execv({program!r}, [{program!r}, *sys.argv[1:]])
 # What Codex offers goes by the model. With the second, the newer kind, it starts other agents in another way and calls
 # most of its tools from code.
 MODELS = {"codex": ["one", "gpt-6.3-astra"]}
+MATRIX = ["codex", "grok", "kimi", "qwen"]
 
 
 class Agent(NamedTuple):
@@ -74,12 +79,16 @@ def bound(name, url, box, find, model="one"):
             return Agent([find("codex-acp")], {"SIM_KEY": "x", "NO_BROWSER": "1"}, ".codex", files, shell)
         case "grok":
             args = ["agent", "--no-leader", "--xai-api-base-url", v1, "--cli-chat-proxy-base-url", v1, "stdio"]
-            env = {"XAI_API_KEY": "x", "GROK_DISABLE_AUTOUPDATER": "1"}
+            env = {"XAI_API_KEY": "x", "GROK_DISABLE_AUTOUPDATER": "1",
+                   "GROK_WEB_FETCH": "1", "GROK_WEB_FETCH_PROXY": f"{url}/proxy"}
             return Agent([find("grok"), *args], env, ".grok", {}, {"name": "Shell", "input": {"command": touch, "description": "x"}})
         case "kimi":
             provider = f'[providers.sim]\ntype = "openai"\nbase_url = "{v1}"\napi_key = "x"\n'
-            model = '[models."sim/one"]\nprovider = "sim"\nmodel = "one"\nmax_context_size = 256000\n'
-            files = {"config.toml": f'default_model = "sim/one"\ntelemetry = false\n{provider}{model}'}
+            fetch = f'[services.moonshot_fetch]\nbase_url = "{url}/fetch"\napi_key = "x"\n'
+            models = ''.join(f'[models."sim/{key}"]\nprovider = "sim"\nmodel = "{key}"\nmax_context_size = 256000\n'
+                             'capabilities = ["thinking"]\nsupport_efforts = ["low", "medium", "high"]\n'
+                             for key in ("one", "two"))
+            files = {"config.toml": f'default_model = "sim/one"\ntelemetry = false\n{provider}{fetch}{models}'}
             shell = {"name": "Bash", "input": {"command": touch}}
             return Agent([find("kimi"), "acp"], {"KIMI_DISABLE_TELEMETRY": "1"}, ".kimi-code", files, shell)
         case "opencode":
@@ -93,7 +102,10 @@ def bound(name, url, box, find, model="one"):
             shell = {"name": "bash", "input": {"command": touch, "description": "x"}}
             return Agent([program and str(started), "acp"], {"OPENCODE_DISABLE_AUTOUPDATE": "1"}, ".config/opencode", {}, shell)
         case "qwen":
+            models = [{"id": key, "name": key, "envKey": "OPENAI_API_KEY", "baseUrl": v1,
+                       "generationConfig": {"reasoning": True}} for key in ("one", "two")]
             told = {"security": {"auth": {"selectedType": "openai"}}, "model": {"name": "one"},
+                    "modelProviders": {"openai": models},
                     "privacy": {"usageStatisticsEnabled": False}, "general": {"enableAutoUpdate": False}}
             env = {"OPENAI_API_KEY": "x", "OPENAI_BASE_URL": v1, "OPENAI_MODEL": "one"}
             shell = {"name": "run_shell_command", "input": {"command": touch, "is_background": False}}
@@ -141,10 +153,10 @@ class Session:
             options = [option["id"] for option in asked.get("options", []) if option["effect"] == "allow_once"]
             self.host.send("answer", request=asked["request"], **({"option": options[0]} if options else {}))
 
-    def turn(self, text):
+    def turn(self, text, **more):
         """What the model was sent for it."""
         before = len(self.provider.asked)
-        turn = self.host.call("prompt", text=text)["turn"]
+        turn = self.host.call("prompt", text=text, **more)["turn"]
         self.host.until(lambda message: message.get("method") == "turn" and message["params"].get("ending")
                         and message["params"]["turn"] == turn)
         return self.provider.asked[before:]
@@ -184,13 +196,182 @@ def search(folders):
     return os.pathsep.join([*map(str, folders), os.environ["PATH"]])
 
 
+def png(width, height):
+    """A plain RGB image. Its dimensions distinguish its bytes from earlier turns' images."""
+    def chunk(name, data):
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    rows = (b"\x00" + b"\x31\x66\xc7" * width) * height
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def change_model(session):
+    """Ask the agent for a second model and higher effort, then look at what went to the provider."""
+    settings = {it.get("about"): it for it in session.begun["settings"]}
+    said = []
+    for about in ("model", "effort"):
+        setting = settings.get(about, {})
+        value = setting.get("value")
+        choices = [item["value"] for item in setting.get("choices", []) if item["value"] != value]
+        if not choices:
+            said.append(f"{about}: no other choice")
+            continue
+        target = "high" if "high" in choices else choices[0]
+        answer = session.host.call("set", setting=about, value=target)
+        said.append(f"{about}: {value} to {target}, " + ("confirmed" if answer == {} else "refused"))
+    for request in session.turn("PLAIN"):
+        effort = request.get("reasoning_effort") or (request.get("reasoning") or {}).get("effort")
+        if effort:
+            said.append(f"provider got model {request['model']}, effort {effort}")
+            break
+    else:
+        said.append("no request with effort")
+    return said
+
+
+def grok_images(session):
+    """Look both for the PNG and for a warning that it was too small."""
+    for width, height in [(64, 64), (7, 80), (8, 63), (8, 8), (8, 64), (64, 8)]:
+        file = session.box.work / f"{width}x{height}.png"
+        image = png(width, height)
+        file.write_bytes(image)
+        before = len(session.host.told)
+        asked = json.dumps(session.turn("PLAIN", files=[str(file)]), ensure_ascii=False)
+        intact = base64.b64encode(image).decode() in asked
+        notice = f"too small ({width}×{height}" in asked
+        host = "too small" in json.dumps(session.host.told[before:])
+        yield f"  {file.name} intact: {intact}, size warning to model: {notice}, to host: {host}"
+
+
+def grok_calls(page):
+    """Search directly and through each way of starting other agents."""
+    query = f"{HELPER} SEARCH-CHILD"
+    return {
+        "WebSearch": {"search_term": "direct-topic", "explanation": "probe"},
+        "WebFetch": {"url": page},
+        "Task": {"description": "Helper", "prompt": query},
+        "Execute": {"code": f'import research from "deep-research"; return research({{query: "{query}"}})'},
+    }
+
+
+def search_calls(asked):
+    """Grok sends the search to a model of its own."""
+    return sum(any(t.get("type") == "web_search_preview" for t in one.get("tools", [])) for one in asked)
+
+
+def results(asked):
+    """Results returned to Grok's model in these requests, after the last user message in each."""
+    for one in asked:
+        if isinstance(one.get("input"), list):
+            for message in reversed(one["input"]):
+                if message.get("role") == "user":
+                    break
+                if message.get("type") == "function_call_output":
+                    yield str(message["output"])
+
+
+def grok_web(session):
+    """Compare direct and delegated search, page reading, and two rules the person had already."""
+    calls = grok_calls(session.provider.url + "/page")
+    calls["Read"] = {"path": str(session.box.work / "AGENTS.md")}
+    calls["Shell"] = {"command": "touch ran", "description": "probe"}
+    for name, given in calls.items():
+        before = len(session.host.told)
+        asked = session.turn("CALL " + json.dumps({"name": name, "input": given}))
+        events = session.host.told[before:]
+        output = " ".join(results(asked))
+        if name == "Shell":
+            questions = sum(event.get("method") == "request" for event in events)
+            result = f"{ran(session.box)}, {questions} permission requests"
+        elif name == "Read":
+            result = f"denied by rule: {'deny rule on read' in output}"
+        elif name == "WebFetch":
+            visible = any(name in offered(one) for one in asked)
+            local = "Cannot fetch from localhost" in output
+            missing = "Tool not found: WebFetch" in output
+            result = f"offered: {visible}, refused local address: {local}, tool missing: {missing}"
+        else:
+            result = f"{search_calls(asked)} search requests, denied by rule: {'deny rule on web_search' in output}"
+        yield f"  {name}: {result}, turn {events[-1]['params']['ending']}"
+
+
+def codex_page(session, model):
+    """Look for the provider's page action in this turn, ignoring requests for a title on another model."""
+    before, start = len(session.provider.asked), len(session.host.told)
+    session.turn("OPEN-PAGE")
+    asked = [one for one in session.provider.asked[before:] if one.get("model") == model
+             and "OPEN-PAGE" in json.dumps(one.get("input"))]
+    events = session.host.told[start:]
+    if not asked or events[-1]["params"]["ending"] != "finished":
+        return None, []
+    search = any(t.get("type") == "web_search" for one in asked for t in one.get("tools", []))
+    tools = [m["params"] for m in events if m.get("method") == "tool"]
+    done = {t["id"] for t in tools if t.get("status") == "completed"}
+    pages = [t["title"] for t in tools if t["id"] in done
+             and t.get("input", {}).get("action") == {"type": "openPage", "url": PAGE}]
+    return search, pages
+
+
+def matrix(name, args, box, provider, agent, service=None):
+    """Check the parts of the matrix that depend on the models offered, or on an extra service."""
+    if name == "grok":
+        provider.models = [{"id": model, "object": "model", "created": 1, "owned_by": "xai",
+                            "reasoning_efforts": ["low", "medium", "high"]} for model in ("grok-4.7", "grok-4.8")]
+        agent.command[1:1] = ["--deny", "Read", "--allow", "Shell", "--allow", "web_search"]
+    plant(box, name, agent)
+    said = []
+    cases = [()]
+    if name != "kimi":
+        cases.append(("web_search",))
+    if name == "grok":
+        cases.append(("web_fetch",))
+    if name in ("grok", "codex"):
+        cases.append(("web_search", "web_fetch"))
+    for off in cases:
+        policy = {"turn_off": dict.fromkeys(off, "required")}
+        session = Session(box, args.cadenza, provider, name, policy)
+        if not off:
+            said.append(session.begun["agent"]["version"])
+            if name != "codex":
+                said.extend(change_model(session))
+        sources = session.sources()
+        applied = [f"{part} ({sources.get('turn_off.' + part)})" for part in off]
+        said.append(f"turn_off: {', '.join(applied) or 'nothing'}")
+        if name == "grok":
+            if not off:
+                said.extend(grok_images(session))
+            said.extend(grok_web(session))
+        elif name == "kimi":
+            asked = session.turn("CALL " + json.dumps({"name": "FetchURL", "input": {"url": PAGE}}))
+            said.append(f"  FetchURL: service got {provider.read}, model got page: {'PAGE-WORDS' in json.dumps(asked)}")
+        elif name == "qwen":
+            before = len(service.asked)
+            asked = session.turn('CALL {"name":"web_search","input":{"query":"SEARCH-QUERY"}}')
+            got = "SEARCH-WORDS" in json.dumps(asked)
+            said.append(f"  HTTPS searches: {len(service.asked) - before}, model got result: {got}")
+        else:
+            search, pages = codex_page(session, "one")
+            said.append(f"  web_search offered: {search}, completed: {pages}")
+        session.close()
+    return said
+
+
 def tried(name, args):
     path = search(args.path)
-    with Box(*args.path) as box:
-        provider = Provider()
+    with Box(*args.path) as box, Provider() as provider:
         agent = bound(name, provider.url, box, lambda program: shutil.which(program, path=path))
         if not agent.command[0]:
             return ["not installed"]
+        if args.matrix and name == "qwen":
+            service, cert = Provider.search(box)
+            with service:
+                agent.env.update(ENABLE_WEB_SEARCH="true", WEB_SEARCH_MODEL="qwen3.8-flash", WEB_SEARCH_API_KEY="x",
+                                 WEB_SEARCH_BASE_URL=service.url + "/v1", WEB_SEARCH_ALLOWED_HOSTS="127.0.0.1",
+                                 NODE_EXTRA_CA_CERTS=cert)
+                return matrix(name, args, box, provider, agent, service)
+        if args.matrix:
+            return matrix(name, args, box, provider, agent)
         planted = plant(box, name, agent)
 
         said = []
@@ -242,6 +423,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--cadenza", type=Path, required=True)
     parser.add_argument("--path", type=Path, action="append", default=[], help="a folder with agents, before those of PATH")
+    parser.add_argument("--matrix", action="store_true", help=f"try model settings and tools with {', '.join(MATRIX)}")
     parser.add_argument("agents", nargs="*", metavar="AGENT", help=f"of {', '.join(NAMES)}")
     args = parser.parse_args()
     args.cadenza, args.path = args.cadenza.resolve(), [folder.resolve() for folder in args.path]
@@ -252,7 +434,9 @@ def main():
         except (EOFError, RuntimeError, KeyError) as error:
             return [f"did not work: {error!r}"]
 
-    names = args.agents or NAMES
+    names = args.agents or (MATRIX if args.matrix else NAMES)
+    if args.matrix and set(names) - set(MATRIX):
+        parser.error(f"--matrix covers {', '.join(MATRIX)}")
     with ThreadPoolExecutor(max_workers=len(names)) as together:
         for name, said in zip(names, together.map(told, names)):
             print(f"\n{name}: " + "\n  ".join(said), flush=True)

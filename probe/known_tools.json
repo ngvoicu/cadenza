@@ -39,6 +39,7 @@
   "ScheduleWakeup",
   "SendMessage",
   "Skill",
+  "SubagentHandback",
   "TaskStop",
   "ToolSearch",
   "WebFetch",
@@ -96,9 +97,11 @@
   "Task",
   "TodoWrite",
   "UpdateGoal",
+  "WebFetch",
   "WebSearch",
   "Write",
-  "session_title"
+  "session_title",
+  "web_search_preview"
  ],
  "kimi": [
   "Agent",
@@ -199,6 +202,7 @@
   "read_mcp_resource",
   "record_artifact",
   "report_findings",
+  "respond_in_schema",
   "run_shell_command",
   "send_message",
   "skill",
@@ -222,6 +226,7 @@
   "read_file",
   "run_typescript",
   "search_tool_functions",
+  "skill",
   "todo",
   "unified_harness_scratchpad",
   "update_goal",
